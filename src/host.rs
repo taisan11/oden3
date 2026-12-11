@@ -295,7 +295,7 @@ fn compile_commonjs<'s>(
     code: Local<'s, v8::String>,
 ) -> Option<Local<'s, Value>> {
     v8::tc_scope!(let scope, scope);
-    let origin = origin(scope, filename)?;
+    let origin = origin(scope, filename, false)?;
     let mut source = v8::script_compiler::Source::new(code, Some(&origin));
     let params = ["exports", "require", "module", "__filename", "__dirname"]
         .map(|name| v8::String::new(scope, name).unwrap());

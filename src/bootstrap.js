@@ -123,14 +123,14 @@
     throw error;
   }
 
-  function load(filename, parent) {
+  function load(filename, parent, isMain = !parent) {
     if (Object.hasOwn(cache, filename)) return cache[filename].exports;
     const dirname = path.dirname(filename);
     const module = {
-      id: parent ? filename : '.', path: dirname, filename, exports: {}, loaded: false, parent, children: [],
+      id: isMain ? '.' : filename, path: dirname, filename, exports: {}, loaded: false, parent, children: [],
     };
-    if (!parent) main = module;
-    else parent.children.push(module);
+    if (isMain) main = module;
+    if (parent) parent.children.push(module);
     cache[filename] = module;
     const require = (request) => {
       const id = resolve(request, dirname);
@@ -161,8 +161,27 @@
     }
   }
 
-  load(argv[1], null);
-  return function step(operation) {
+  function resolveImport(request, referrer) {
+    const builtin = request.startsWith('node:') ? request.slice(5) : request;
+    if (Object.hasOwn(builtins, builtin)) return 'node:' + builtin;
+    if (request.startsWith('node:')) return resolve(request, path.dirname(referrer));
+    if (path.isAbsolute(request) || request.startsWith('./') || request.startsWith('../')) {
+      const filename = path.resolve(path.dirname(referrer), request);
+      if (!request.endsWith('/') && isFile(filename)) return host('realpath', filename);
+    }
+    const error = new Error(`Cannot import module '${request}' from '${referrer}'`);
+    error.code = 'ERR_MODULE_NOT_FOUND';
+    throw error;
+  }
+
+  return function step(operation, name, referrer) {
+    switch (operation) {
+      case 'entry': return load(argv[1], null);
+      case 'resolveImport': return resolveImport(name, referrer);
+      case 'builtinExports': return Object.keys(builtins[name]);
+      case 'importBuiltin': return builtins[name];
+      case 'importCommonJS': return load(name, undefined, false);
+    }
     if (microtaskFailed) throw microtaskError;
     if (operation === 'exit') return process.exitCode ?? 0;
     if (operation === 'ticks') {

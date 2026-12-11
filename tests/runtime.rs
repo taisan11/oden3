@@ -285,12 +285,141 @@ fn error_stacks_and_exit_status() {
     assert_eq!(output.status.code(), Some(9));
     assert!(stdout(&output).is_empty());
 
-    f.write("not-supported.mjs", "export default 1;");
-    let output = f.run(&["not-supported.mjs"]);
-    assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("Unsupported module type"));
-
     let output = f.run(&[]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("Usage: noderust"));
+}
+
+#[test]
+fn esm_static_imports_and_top_level_await() {
+    let f = Fixture::new();
+    f.write("pkg/legacy.cjs", "globalThis.legacyLoads = (globalThis.legacyLoads ?? 0) + 1; module.exports = { value: require('./number') };");
+    f.write("pkg/number.js", "module.exports = 40;");
+    f.write(
+        "pkg/peer.mjs",
+        "import { readCount } from './dep.mjs'; export const readThroughCycle = () => readCount();",
+    );
+    f.write(
+        "pkg/dep.mjs",
+        r#"
+        import { readThroughCycle } from './peer.mjs';
+        import legacy from './legacy.cjs';
+        import { setTimeout } from 'node:timers';
+        await new Promise((resolve) => setTimeout(resolve, 3));
+        export let count = legacy.value;
+        export const readCount = () => count;
+        export const increment = () => ++count;
+        export { readThroughCycle };
+        export default legacy;
+    "#,
+    );
+    f.write(
+        "forward.mjs",
+        "export { default as legacy, count, increment, readThroughCycle } from './pkg/dep.mjs';",
+    );
+    f.write("message.txt", "ready");
+    f.write("main.mjs", r#"
+        import { legacy, count, increment, readThroughCycle } from './forward.mjs';
+        import path, { join } from 'path';
+        import * as prefixedPath from 'node:path';
+        import { readFile } from 'node:fs/promises';
+        import { EventEmitter } from 'events';
+        import { Buffer as B } from 'node:buffer';
+        if (count !== 40 || increment() !== 41 || count !== 41 || readThroughCycle() !== 41) throw Error('live bindings');
+        if (typeof require !== 'undefined' || typeof module !== 'undefined') throw Error('ESM bindings');
+        if (path !== prefixedPath.default || join !== path.join || new EventEmitter().emit('missing')) throw Error('builtins');
+        if (B !== Buffer || legacy.value !== 40 || globalThis.legacyLoads !== 1) throw Error('commonjs bridge');
+        const message = await readFile(join(process.cwd(), 'message.txt'), 'utf8');
+        console.log(message, count, process.argv[2]);
+    "#);
+    let output = f.run(&["main.mjs", "arg"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ready 41 arg\n");
+}
+
+#[test]
+fn esm_dynamic_imports_and_shared_cache() {
+    let f = Fixture::new();
+    f.write(
+        "dir/legacy.js",
+        "globalThis.loads = (globalThis.loads ?? 0) + 1; module.exports = { key: 7 };",
+    );
+    f.write(
+        "dir/eager.mjs",
+        r#"
+        export const self = import('./eager.mjs');
+        await new Promise((resolve) => setImmediate(resolve));
+        export const answer = 42;
+    "#,
+    );
+    f.write(
+        "dir/failing.mjs",
+        "await Promise.resolve(); throw Error('rejected evaluation');",
+    );
+    f.write("dir/bad.mjs", "export const = 1;");
+    f.write("dir/start.cjs", r#"
+        const legacy = require('./legacy');
+        module.exports = async () => {
+            const a = import('./eager.mjs');
+            const b = import('./eager.mjs');
+            const [one, two] = await Promise.all([a, b]);
+            if (one !== two || await one.self !== one || one.answer !== 42) throw Error('dynamic TLA/cache');
+            if ((await import('./legacy.js')).default !== legacy || globalThis.loads !== 1) throw Error('shared CJS cache');
+            if (await import('path') !== await import('node:path')) throw Error('builtin namespace cache');
+            try { await import('./missing.mjs'); throw Error('not rejected'); }
+            catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; }
+            for (let i = 0; i < 2; i++) {
+                try { await import('./failing.mjs'); throw Error('not rejected'); }
+                catch (error) { if (error.message !== 'rejected evaluation') throw error; }
+            }
+            try { await import('./bad.mjs'); throw Error('not rejected'); }
+            catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+            console.log('dynamic ok');
+        };
+    "#);
+    f.write("main.js", "require('./dir/start.cjs')();");
+    f.write(
+        "main.mjs",
+        "const { default: start } = await import('./dir/start.cjs'); await start();",
+    );
+    for entry in ["main.js", "main.mjs"] {
+        let output = f.run(&[entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "dynamic ok\n");
+    }
+}
+
+#[test]
+fn esm_errors_and_idle_top_level_await() {
+    let f = Fixture::new();
+    f.write("legacy.cjs", "throw Error('CJS evaluation failed');");
+    f.write("dep.mjs", "export const present = 1;");
+    for (source, expected, code) in [
+        ("import './missing.mjs';", "Cannot import module", 1),
+        (
+            "import { missing } from './dep.mjs';",
+            "does not provide an export",
+            1,
+        ),
+        ("import './legacy.cjs';", "CJS evaluation failed", 1),
+        (
+            "await Promise.reject(Error('top-level error'));",
+            "Error: top-level error",
+            1,
+        ),
+        (
+            "await new Promise(() => {});",
+            "Unsettled top-level await",
+            13,
+        ),
+    ] {
+        f.write("main.mjs", source);
+        let output = f.run(&["main.mjs"]);
+        assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
+    }
+    f.write("main.js", "require('./dep.mjs');");
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("Unsupported module type"));
 }

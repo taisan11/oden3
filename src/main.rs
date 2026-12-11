@@ -1,3 +1,4 @@
+mod esm;
 mod host;
 
 use std::{
@@ -10,6 +11,7 @@ struct Runtime {
     start: Instant,
     rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
     io: host::AsyncIo,
+    modules: esm::Modules,
 }
 
 fn main() -> ExitCode {
@@ -41,10 +43,12 @@ fn main() -> ExitCode {
     let mut isolate = v8::Isolate::new(Default::default());
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_promise_reject_callback(on_rejection);
+    isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
     isolate.set_slot(Runtime {
         start: Instant::now(),
         rejections: Vec::new(),
         io: host::AsyncIo::default(),
+        modules: esm::Modules::default(),
     });
 
     v8::scope!(let scope, &mut isolate);
@@ -69,23 +73,33 @@ fn main() -> ExitCode {
 }
 
 fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
+    let entry = &argv[1];
+    let is_esm = entry.ends_with(".mjs");
     let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
-    let origin = origin(scope, "noderust:bootstrap")?;
+    let origin = origin(scope, "noderust:bootstrap", false)?;
     let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let init = Local::<v8::Function>::try_from(init).ok()?;
     let source = v8::String::new(scope, include_str!("builtins.js"))?;
-    let origin = crate::origin(scope, "noderust:builtins")?;
+    let origin = crate::origin(scope, "noderust:builtins", false)?;
     let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
-    let argv = v8::Array::new_with_elements(scope, &argv);
+    let js_argv = v8::Array::new_with_elements(scope, &argv);
     let nil = v8::undefined(scope).into();
     let step = Local::<v8::Function>::try_from(init.call(
         scope,
         nil,
-        &[host.into(), argv.into(), builtins],
+        &[host.into(), js_argv.into(), builtins],
     )?)
     .ok()?;
+    esm::install(scope, step);
+    let entry_promise = if is_esm {
+        Some(esm::run_entry(scope, entry)?)
+    } else {
+        let entry = js_string(scope, "entry");
+        step.call(scope, nil, &[entry])?;
+        None
+    };
     let ticks = js_string(scope, "ticks");
     let timers = js_string(scope, "timers");
     let exit = js_string(scope, "exit");
@@ -97,6 +111,13 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             if !step.call(scope, nil, &[])?.is_true() {
                 break;
             }
+        }
+        if let Some(promise) = entry_promise
+            && promise.state() == v8::PromiseState::Rejected
+        {
+            let error = promise.result(scope);
+            report_error(scope, error);
+            return Some(1);
         }
         if let Some((_, reason)) = scope.get_slot_mut::<Runtime>().unwrap().rejections.pop() {
             let reason = Local::new(scope, reason);
@@ -122,6 +143,10 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
         } else if let Some(timeout) = timeout {
             std::thread::sleep(timeout);
         } else {
+            if entry_promise.is_some_and(|promise| promise.state() == v8::PromiseState::Pending) {
+                eprintln!("Unsettled top-level await in {entry}");
+                return Some(13);
+            }
             return Some(step.call(scope, nil, &[exit])?.uint32_value(scope)? as u8);
         }
     }
@@ -139,7 +164,11 @@ pub fn throw_error<'s>(scope: &mut PinScope<'s, '_>, text: &str) -> Local<'s, Va
     scope.throw_exception(error)
 }
 
-pub fn origin<'s>(scope: &mut PinScope<'s, '_>, filename: &str) -> Option<v8::ScriptOrigin<'s>> {
+pub fn origin<'s>(
+    scope: &mut PinScope<'s, '_>,
+    filename: &str,
+    is_module: bool,
+) -> Option<v8::ScriptOrigin<'s>> {
     let name = v8::String::new(scope, filename)?;
     Some(v8::ScriptOrigin::new(
         scope,
@@ -151,7 +180,7 @@ pub fn origin<'s>(scope: &mut PinScope<'s, '_>, filename: &str) -> Option<v8::Sc
         None,
         false,
         false,
-        false,
+        is_module,
         None,
     ))
 }
