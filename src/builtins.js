@@ -84,19 +84,38 @@
   };
   path.posix = path;
 
-  function encodingName(encoding = 'utf8') {
+  function encodingName(encoding = 'utf8', strict = true) {
     switch (String(encoding || 'utf8').toLowerCase()) {
       case 'utf-8': case 'utf8': return 'utf8';
       case 'hex': return 'hex';
-      default: throw new TypeError('Unsupported encoding: ' + encoding);
+      case 'base64': return 'base64';
+      case 'base64url': return 'base64url';
+      case 'binary': case 'latin1': return 'latin1';
+      case 'ascii': return 'ascii';
+      default: if (strict) throw new TypeError('Unsupported encoding: ' + encoding);
     }
+  }
+  const base64 = Uint8Array.prototype.toBase64;
+  const fromBase64 = Uint8Array.fromBase64;
+  function decodeBase64(value) {
+    let clean = value.split('=', 1)[0].replace(/[^A-Za-z0-9+/_-]/g, '')
+      .replace(/-/g, '+').replace(/_/g, '/');
+    if (clean.length % 4 === 1) clean = clean.slice(0, -1);
+    return fromBase64(clean);
   }
   class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
       if (typeof value === 'string') {
-        if (encodingName(encodingOrOffset) === 'hex') {
+        const encoding = encodingName(encodingOrOffset);
+        if (encoding === 'hex') {
           const pairs = /^(?:[0-9a-f]{2})*/i.exec(value)[0].match(/../g) || [];
           return super.from(pairs.map((pair) => parseInt(pair, 16)));
+        }
+        if (encoding === 'base64' || encoding === 'base64url') return super.from(decodeBase64(value));
+        if (encoding === 'latin1' || encoding === 'ascii') {
+          const bytes = new Buffer(value.length);
+          for (let i = 0; i < value.length; i++) bytes[i] = value.charCodeAt(i);
+          return bytes;
         }
         return super.from(host('encode', value));
       }
@@ -108,20 +127,28 @@
     static alloc(size, fill = 0, encoding) {
       if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('Invalid Buffer size');
       const buffer = new Buffer(size);
-      if (typeof fill === 'string') {
-        const pattern = Buffer.from(fill, encoding);
+      if (typeof fill === 'string' || fill instanceof Uint8Array) {
+        const pattern = typeof fill === 'string' ? Buffer.from(fill, encoding) : fill;
+        if (!pattern.length && fill !== '' && size) throw new TypeError('Invalid empty fill');
         for (let i = 0; i < size; ++i) buffer[i] = pattern[i % pattern.length];
       } else buffer.fill(fill);
       return buffer;
     }
     static isBuffer(value) { return value instanceof Buffer; }
     static isEncoding(encoding) {
-      return typeof encoding === 'string' && /^(utf-?8|hex)$/i.test(encoding);
+      return typeof encoding === 'string' && encoding !== '' && encodingName(encoding, false) !== undefined;
     }
     static byteLength(value, encoding) {
-      return value instanceof Uint8Array ? value.byteLength : Buffer.from(value, encoding).length;
+      if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) return value.byteLength;
+      if (typeof value !== 'string') throw new TypeError('Expected a string or buffer');
+      return Buffer.from(value, encodingName(encoding, false) ?? 'utf8').length;
     }
-    static concat(list, length = list.reduce((sum, bytes) => sum + bytes.length, 0)) {
+    static concat(list, length) {
+      if (!Array.isArray(list) || !list.every((bytes) => bytes instanceof Uint8Array)) {
+        throw new TypeError('Expected an array of Uint8Arrays');
+      }
+      if (length === undefined) length = list.reduce((sum, bytes) => sum + bytes.length, 0);
+      if (list.length === 0) return Buffer.alloc(0);
       const result = Buffer.alloc(length);
       let i = 0;
       for (const bytes of list) {
@@ -132,10 +159,26 @@
       }
       return result;
     }
+    static compare(a, b) {
+      if (!(a instanceof Uint8Array) || !(b instanceof Uint8Array)) throw new TypeError('Expected Uint8Arrays');
+      for (let i = 0; i < Math.min(a.length, b.length); i++) {
+        if (a[i] !== b[i]) return Math.sign(a[i] - b[i]);
+      }
+      return Math.sign(a.length - b.length);
+    }
+    equals(other) { return Buffer.compare(this, other) === 0; }
     toString(encoding, start = 0, end = this.length) {
       const bytes = this.subarray(Math.max(0, start), Math.max(0, end));
-      if (encodingName(encoding) === 'hex') {
+      const kind = encodingName(encoding);
+      if (kind === 'hex') {
         return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+      }
+      if (kind === 'base64' || kind === 'base64url') {
+        return base64.call(bytes, kind === 'base64url' ? { alphabet: 'base64url', omitPadding: true } : undefined);
+      }
+      if (kind === 'latin1' || kind === 'ascii') {
+        const mask = kind === 'ascii' ? 127 : 255;
+        return Array.from(bytes, (byte) => String.fromCharCode(byte & mask)).join('');
       }
       return host('decode', bytes);
     }
@@ -236,11 +279,28 @@
 
   function inspect(value, options = {}) {
     const seen = new Set();
+    const refs = new Map();
     const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
+    const limit = options?.maxArrayLength === null ? Infinity : Math.max(0, options?.maxArrayLength ?? 100);
+    const breakLength = options?.breakLength ?? 80;
+    function collection(open, close, entries, level) {
+      if (!entries.length) return open + close;
+      const single = open + ' ' + entries.join(', ') + ' ' + close;
+      if (!single.includes('\n') && single.length + level * 2 <= breakLength) return single;
+      return open + '\n' + entries.map((entry) => '  '.repeat(level + 1) + entry).join(',\n') +
+        '\n' + '  '.repeat(level) + close;
+    }
     function repr(item, level) {
-      if (typeof item === 'string') return "'" + item.replace(/['\\\r\n\t]/g, (char) => ({
-        "'": "\\'", '\\': '\\\\', '\r': '\\r', '\n': '\\n', '\t': '\\t',
-      })[char]) + "'";
+      if (typeof item === 'string') {
+        const backtick = String.fromCharCode(96);
+        const quote = !item.includes("'") ? "'" : !item.includes('"') ? '"' :
+          !item.includes(backtick) && !item.includes('$' + '{') ? backtick : "'";
+        return quote + item.replace(/[\x00-\x1f\x60\x7f\\'"]/g, (char) =>
+          char === quote || char === '\\' ? '\\' + char : ({
+            '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
+          })[char] ?? (char.charCodeAt(0) < 32 || char === '\x7f'
+            ? '\\x' + char.charCodeAt(0).toString(16).padStart(2, '0') : char)) + quote;
+      }
       if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
       if (typeof item === 'bigint') return String(item) + 'n';
       if (typeof item === 'number' && Object.is(item, -0)) return '-0';
@@ -248,18 +308,58 @@
       if (item instanceof Error) return item.stack || String(item);
       if (item instanceof RegExp) return String(item);
       if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
-      if (seen.has(item)) return '[Circular]';
+      if (seen.has(item)) {
+        if (!refs.has(item)) refs.set(item, refs.size + 1);
+        return '[Circular *' + refs.get(item) + ']';
+      }
       const array = Array.isArray(item);
-      if (level > depth) return array ? '[Array]' : '[Object]';
+      const map = item instanceof Map;
+      const set = item instanceof Set;
+      if (level > depth) return array ? '[Array]' : map ? '[Map]' : set ? '[Set]' : '[Object]';
       if (Buffer.isBuffer(item)) return '<Buffer' + (item.length ? ' ' + Array.from(item.subarray(0, 50), (b) => b.toString(16).padStart(2, '0')).join(' ') : '') + (item.length > 50 ? ' ...' : '') + '>';
       seen.add(item);
-      const entries = Object.keys(item).map((key) => {
+      const entries = [];
+      const keys = Reflect.ownKeys(item).filter((key) => Object.prototype.propertyIsEnumerable.call(item, key));
+      const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
+      const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
+      const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
+      function property(key) {
         const descriptor = Object.getOwnPropertyDescriptor(item, key);
-        const value = descriptor?.get ? '[Getter]' : repr(descriptor?.value, level + 1);
-        return array && /^\d+$/.test(key) ? value : (/^[\w$]+$/.test(key) ? key : repr(key, 0)) + ': ' + value;
-      });
+        return descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
+          descriptor?.set ? '[Setter]' : repr(descriptor?.value, level + 1);
+      }
+      if (array) {
+        let next = 0;
+        for (const key of keys) {
+          if (!indexKey(key) || entries.length >= limit) break;
+          const index = Number(key);
+          if (next < index) {
+            entries.push(holes(index - next));
+            next = index;
+            if (entries.length >= limit) break;
+          }
+          entries.push(property(key));
+          next++;
+        }
+        if (next < item.length) entries.push((entries.length >= limit ? remaining : holes)(item.length - next));
+      } else if (map || set) {
+        for (const member of item) {
+          if (entries.length >= limit) {
+            entries.push(remaining(item.size - entries.length));
+            break;
+          }
+          entries.push(map ? repr(member[0], level + 1) + ' => ' + repr(member[1], level + 1) : repr(member, level + 1));
+        }
+      }
+      for (const key of keys) {
+        if (array && indexKey(key)) continue;
+        const label = typeof key === 'symbol' ? String(key) : /^[a-z_$][\w$]*$/i.test(key) ? key : repr(key, 0);
+        entries.push(label + ': ' + property(key));
+      }
       seen.delete(item);
-      return (array ? '[' : '{') + (entries.length ? ' ' + entries.join(', ') + ' ' : '') + (array ? ']' : '}');
+      const prefix = refs.has(item) ? '<ref *' + refs.get(item) + '> ' : '';
+      const open = array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' : '{';
+      return collection(prefix + open, array ? ']' : '}', entries, level);
     }
     return repr(value, 0);
   }
@@ -300,6 +400,99 @@
   promisify.custom = Symbol.for('nodejs.util.promisify.custom');
   const util = { format, inspect, promisify };
 
+  function deepStrict(a, b, active = new Map()) {
+    if (Object.is(a, b)) return true;
+    if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null ||
+        Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    if (active.has(a)) return active.get(a) === b;
+    if ([...active.values()].includes(b)) return false;
+    active.set(a, b);
+    try {
+      if (a instanceof Date && !Object.is(a.getTime(), b.getTime())) return false;
+      if (a instanceof RegExp && (a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex)) return false;
+      if (a instanceof Error && (a.name !== b.name || a.message !== b.message || !deepStrict(a.cause, b.cause, active))) return false;
+      if (Array.isArray(a) && a.length !== b.length) return false;
+      if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer) {
+        const view = (item) => item instanceof ArrayBuffer ? new Uint8Array(item) :
+          new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
+        if (Buffer.compare(view(a), view(b)) !== 0) return false;
+      }
+      if (a instanceof Map || a instanceof Set) {
+        if (a.size !== b.size) return false;
+        const map = a instanceof Map;
+        const unmatched = [...b];
+        for (const item of a) {
+          const index = unmatched.findIndex((other) => map
+            ? deepStrict(item[0], other[0], active) && deepStrict(item[1], other[1], active)
+            : deepStrict(item, other, active));
+          if (index === -1) return false;
+          unmatched.splice(index, 1);
+        }
+      }
+      if (a instanceof Promise || a instanceof WeakMap || a instanceof WeakSet) return false;
+      for (const type of [Number, String, Boolean, BigInt, Symbol]) {
+        if (a instanceof type && !Object.is(type.prototype.valueOf.call(a), type.prototype.valueOf.call(b))) return false;
+      }
+      const keys = (object) => Reflect.ownKeys(object).filter((key) => Object.prototype.propertyIsEnumerable.call(object, key));
+      const left = keys(a);
+      const right = keys(b);
+      return left.length === right.length &&
+        left.every((key) => right.includes(key) && deepStrict(a[key], b[key], active));
+    } finally {
+      active.delete(a);
+    }
+  }
+
+  class AssertionError extends Error {
+    constructor({ message, actual, expected, operator } = {}) {
+      super(message ?? (inspect(actual) + ' ' + operator + ' ' + inspect(expected)));
+      this.name = 'AssertionError';
+      this.code = 'ERR_ASSERTION';
+      Object.assign(this, { actual, expected, operator, generatedMessage: message == null });
+    }
+  }
+  function assertion(actual, expected, operator, message) {
+    if (message instanceof Error) throw message;
+    throw new AssertionError({ message, actual, expected, operator });
+  }
+  function ok(value, message) {
+    if (!value) assertion(value, true, '==', message);
+  }
+  const strictEqual = (a, b, message) => { if (!Object.is(a, b)) assertion(a, b, 'strictEqual', message); };
+  const notStrictEqual = (a, b, message) => { if (Object.is(a, b)) assertion(a, b, 'notStrictEqual', message); };
+  const deepStrictEqual = (a, b, message) => { if (!deepStrict(a, b)) assertion(a, b, 'deepStrictEqual', message); };
+  const notDeepStrictEqual = (a, b, message) => { if (deepStrict(a, b)) assertion(a, b, 'notDeepStrictEqual', message); };
+  function throws(fn, expected, message) {
+    if (typeof fn !== 'function') throw new TypeError('Expected a function');
+    if (typeof expected === 'string') [message, expected] = [expected, undefined];
+    try {
+      fn();
+    } catch (error) {
+      if (expected == null) return;
+      if (expected instanceof RegExp && expected.test(String(error))) return;
+      if (typeof expected === 'function') {
+        if ((expected.prototype && error instanceof expected) ||
+            (!(expected === Error || expected.prototype instanceof Error) && expected(error) === true)) return;
+      }
+      if (typeof expected === 'object' && !(expected instanceof RegExp) && error != null &&
+          Object.keys(expected).every((key) => expected[key] instanceof RegExp && typeof error[key] === 'string'
+            ? expected[key].test(error[key]) : deepStrict(error[key], expected[key]))) return;
+      assertion(error, expected, 'throws', message);
+    }
+    assertion(undefined, expected, 'throws', message ?? 'Missing expected exception');
+  }
+  const assert = Object.assign(ok, {
+    ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, throws,
+    equal(a, b, message) { if (a != b) assertion(a, b, '==', message); },
+    notEqual(a, b, message) { if (a == b) assertion(a, b, '!=', message); },
+    fail(message = 'Failed') { assertion(undefined, undefined, 'fail', message); },
+  });
+  const assertStrict = Object.assign((value, message) => ok(value, message), assert, {
+    equal: strictEqual, notEqual: notStrictEqual, deepEqual: deepStrictEqual, notDeepEqual: notDeepStrictEqual,
+  });
+  assert.strict = assertStrict;
+  assertStrict.strict = assertStrict;
+
   function stream(kind) {
     return {
       write(data, encoding, callback) {
@@ -335,7 +528,7 @@
   };
   const builtins = {
     console, process, path, 'path/posix': path, fs, 'fs/promises': promises, timers,
-    events: EventEmitter, util, os, buffer: { Buffer },
+    events: EventEmitter, util, os, buffer: { Buffer }, assert, 'assert/strict': assertStrict,
   };
   return { builtins, path, process, Buffer };
 })

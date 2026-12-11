@@ -22,6 +22,10 @@ pub fn run_entry<'s>(
     evaluate(scope, module)
 }
 
+pub fn is_module(scope: &mut PinScope<'_, '_>, name: &str) -> Option<bool> {
+    Some(bridge(scope, "isModule", name, None)?.is_true())
+}
+
 fn bridge<'s>(
     scope: &mut PinScope<'s, '_>,
     op: &str,
@@ -64,7 +68,7 @@ fn load<'s>(scope: &mut PinScope<'s, '_>, name: &str) -> Option<Local<'s, v8::Mo
         return Some(Local::new(scope, module));
     }
 
-    let module = if name.ends_with(".mjs") {
+    let module = if !name.starts_with("node:") && is_module(scope, name)? {
         let code = match fs::read(name) {
             Ok(bytes) => bytes,
             Err(error) => {

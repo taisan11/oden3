@@ -74,7 +74,6 @@ fn main() -> ExitCode {
 
 fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let entry = &argv[1];
-    let is_esm = entry.ends_with(".mjs");
     let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
     let origin = origin(scope, "noderust:bootstrap", false)?;
     let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
@@ -93,7 +92,7 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     )?)
     .ok()?;
     esm::install(scope, step);
-    let entry_promise = if is_esm {
+    let entry_promise = if esm::is_module(scope, entry)? {
         Some(esm::run_entry(scope, entry)?)
     } else {
         let entry = js_string(scope, "entry");

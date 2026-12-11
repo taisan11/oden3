@@ -78,18 +78,138 @@
       throw error;
     }
   }
-  function loadAsDirectory(dirname) {
-    if (!isDirectory(dirname)) return;
-    const manifest = path.join(dirname, 'package.json');
-    if (isFile(manifest)) {
-      const pkg = parseJSON(manifest);
-      if (typeof pkg?.main === 'string' && pkg.main) {
-        const target = path.resolve(dirname, pkg.main);
-        const found = loadAsFile(target) || loadIndex(target);
-        if (found) return found;
+  function manifest(dirname) {
+    const filename = path.join(dirname, 'package.json');
+    return isFile(filename) ? parseJSON(filename) : undefined;
+  }
+  function* ancestors(dirname) {
+    for (let dir = dirname;; dir = path.dirname(dir)) {
+      yield dir;
+      if (dir === path.dirname(dir)) break;
+    }
+  }
+  function scopeOf(dirname) {
+    for (const dir of ancestors(dirname)) {
+      if (path.basename(dir) === 'node_modules') break;
+      const pkg = manifest(dir);
+      if (pkg !== undefined) return { dir, pkg };
+    }
+  }
+  function isModule(filename) {
+    return filename.endsWith('.mjs') ||
+      (filename.endsWith('.js') && scopeOf(path.dirname(filename))?.pkg?.type === 'module');
+  }
+  function moduleError(code, message) {
+    const error = new Error(message);
+    error.code = code;
+    return error;
+  }
+  function badSegments(value) {
+    return value.split('/').some((part) => /^(?:\.{1,2}|node_modules)$/i.test(part));
+  }
+  function exportTarget(target, conditions, dir, star) {
+    if (target === null) return null;
+    if (typeof target === 'string') {
+      const filename = star === undefined ? target : target.replaceAll('*', () => star);
+      if (!target.startsWith('./') || badSegments(filename.slice(2)) ||
+          /[%\\]/.test(filename)) {
+        throw moduleError('ERR_INVALID_PACKAGE_TARGET', 'Invalid exports target ' + target + ' in ' + dir);
       }
+      return path.join(dir, filename);
+    }
+    if (Array.isArray(target)) {
+      let last;
+      for (const item of target) {
+        try {
+          const found = exportTarget(item, conditions, dir, star);
+          if (found !== undefined && found !== null) return found;
+          if (found === null) last = null;
+        } catch (error) {
+          if (error.code !== 'ERR_INVALID_PACKAGE_TARGET') throw error;
+          last = error;
+        }
+      }
+      if (last) throw last;
+      return last ?? null;
+    }
+    if (target && typeof target === 'object') {
+      for (const key of Object.keys(target)) {
+        if (key === 'default' || conditions.includes(key)) {
+          const found = exportTarget(target[key], conditions, dir, star);
+          if (found !== undefined) return found;
+        }
+      }
+      return;
+    }
+    throw moduleError('ERR_INVALID_PACKAGE_TARGET', 'Invalid exports target in ' + dir);
+  }
+  function packageExport(exports, subpath, dir, mode) {
+    const keys = exports && typeof exports === 'object' && !Array.isArray(exports)
+      ? Object.keys(exports) : [];
+    const subpaths = keys.some((key) => key.startsWith('.'));
+    let target, star;
+    if (subpaths) {
+      if (keys.some((key) => !key.startsWith('.'))) {
+        throw moduleError('ERR_INVALID_PACKAGE_CONFIG', 'Cannot mix exports subpaths and conditions in ' + dir);
+      }
+      if (!subpath.includes('*') && Object.hasOwn(exports, subpath)) {
+        target = exports[subpath];
+      } else {
+        const patterns = keys.filter((key) => key.indexOf('*') >= 0 && key.indexOf('*') === key.lastIndexOf('*'))
+          .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length);
+        for (const key of patterns) {
+          const [prefix, suffix] = key.split('*');
+          if (subpath.startsWith(prefix) && subpath.endsWith(suffix) &&
+              subpath.length >= key.length) {
+            star = subpath.slice(prefix.length, subpath.length - suffix.length);
+            target = exports[key];
+            break;
+          }
+        }
+      }
+    } else if (subpath === '.') target = exports;
+    const filename = target === undefined ? undefined : exportTarget(target, ['node', mode], dir, star);
+    if (!filename) {
+      throw moduleError('ERR_PACKAGE_PATH_NOT_EXPORTED', 'Package subpath ' + subpath + ' is not exported by ' + dir);
+    }
+    if (!isFile(filename)) {
+      throw moduleError(mode === 'import' ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND',
+        'Cannot find exported module ' + filename);
+    }
+    return filename;
+  }
+  function loadAsDirectory(dirname, pkg = manifest(dirname)) {
+    if (!isDirectory(dirname)) return;
+    if (typeof pkg?.main === 'string' && pkg.main) {
+      const target = path.resolve(dirname, pkg.main);
+      const found = loadAsFile(target) || loadIndex(target);
+      if (found) return found;
     }
     return loadIndex(dirname);
+  }
+  function resolvePackage(request, dirname, mode, candidate) {
+    const parts = request.split('/');
+    const count = request.startsWith('@') ? 2 : 1;
+    const name = parts.slice(0, count).join('/');
+    const subpath = parts.length > count ? './' + parts.slice(count).join('/') : '.';
+    if (parts.length < count || parts.slice(0, count).some((part) => !part || part.startsWith('.')) ||
+        /[%\\]/.test(name) || (subpath !== '.' && (badSegments(subpath.slice(2)) || /[%\\]/.test(subpath)))) return;
+    const own = scopeOf(dirname);
+    if (own?.pkg?.name === name && own.pkg.exports != null) {
+      return packageExport(own.pkg.exports, subpath, own.dir, mode);
+    }
+    for (const dir of ancestors(dirname)) {
+      if (path.basename(dir) === 'node_modules') continue;
+      const root = path.join(dir, 'node_modules');
+      const folder = path.join(root, name);
+      const pkg = manifest(folder);
+      if (pkg?.exports != null) return packageExport(pkg.exports, subpath, folder, mode);
+      const found = mode === 'import'
+        ? (subpath === '.' ? loadAsDirectory(folder, pkg) :
+          isFile(path.join(folder, subpath)) && path.join(folder, subpath))
+        : candidate(path.join(root, request));
+      if (found) return found;
+    }
   }
   function resolve(request, dirname) {
     if (typeof request !== 'string' || request.length === 0) throw new TypeError('require expects a nonempty string');
@@ -109,13 +229,7 @@
     if (relative || path.isAbsolute(request)) {
       found = candidate(path.resolve(dirname, request));
     } else {
-      for (let dir = dirname;; dir = path.dirname(dir)) {
-        if (path.basename(dir) !== 'node_modules') {
-          found = candidate(path.join(dir, 'node_modules', request));
-          if (found) break;
-        }
-        if (dir === path.dirname(dir)) break;
-      }
+      found = resolvePackage(request, dirname, 'require', candidate);
     }
     if (found) return host('realpath', found);
     const error = new Error(`Cannot find module '${request}' from '${dirname}'`);
@@ -145,9 +259,8 @@
       if (filename.endsWith('.json')) {
         module.exports = parseJSON(filename);
       } else {
-        if (/\.(?:mjs|node)$/.test(filename)) {
-          throw new Error('Unsupported module type: ' + filename);
-        }
+        if (isModule(filename)) throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename);
+        if (filename.endsWith('.node')) throw new Error('Unsupported module type: ' + filename);
         const source = readText(filename).replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
         const compiled = host('compile', filename, source);
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
@@ -168,6 +281,9 @@
     if (path.isAbsolute(request) || request.startsWith('./') || request.startsWith('../')) {
       const filename = path.resolve(path.dirname(referrer), request);
       if (!request.endsWith('/') && isFile(filename)) return host('realpath', filename);
+    } else {
+      const filename = resolvePackage(request, path.dirname(referrer), 'import');
+      if (filename) return host('realpath', filename);
     }
     const error = new Error(`Cannot import module '${request}' from '${referrer}'`);
     error.code = 'ERR_MODULE_NOT_FOUND';
@@ -177,6 +293,7 @@
   return function step(operation, name, referrer) {
     switch (operation) {
       case 'entry': return load(argv[1], null);
+      case 'isModule': return isModule(name);
       case 'resolveImport': return resolveImport(name, referrer);
       case 'builtinExports': return Object.keys(builtins[name]);
       case 'importBuiltin': return builtins[name];

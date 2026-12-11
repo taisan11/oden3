@@ -199,7 +199,7 @@ fn process_builtins_and_event_loop() {
         check(util.format('%s %d %j %%', 'a', 2, { b: 3 }) === 'a 2 {"b":3} %', 'format');
         const circular = { name: 'a' };
         circular.self = circular;
-        check(util.inspect(circular).includes('[Circular]'), 'inspect');
+        check(util.inspect(circular).includes('[Circular *1]'), 'inspect');
         const e = new EventEmitter();
         const fired = [];
         const listener = (value) => fired.push('on' + value);
@@ -422,4 +422,130 @@ fn esm_errors_and_idle_top_level_await() {
     let output = f.run(&["main.js"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("Unsupported module type"));
+}
+
+#[test]
+fn package_exports_and_scoped_module_types() {
+    let f = Fixture::new();
+    f.write("node_modules/pkg/package.json", r#"{
+        "name": "pkg", "type": "module", "main": "./private.cjs",
+        "exports": {
+            ".": { "node": { "import": "./entry.js", "require": "./entry.cjs" }, "default": "./private.cjs" },
+            "./features/*": "./lib/*.js",
+            "./features/private": null,
+            "./invalid": "../outside.js",
+            "./missing": "./entry"
+        }
+    }"#);
+    f.write(
+        "node_modules/pkg/entry.js",
+        "export { value as default } from 'pkg/features/sum';",
+    );
+    f.write("node_modules/pkg/lib/sum.js", "export const value = 42;");
+    f.write("node_modules/pkg/entry.cjs", "module.exports = 'require';");
+    f.write(
+        "node_modules/pkg/private.cjs",
+        "module.exports = 'private';",
+    );
+    f.write(
+        "node_modules/pkg/lib/private.js",
+        "export const value = 'private';",
+    );
+    f.write(
+        "node_modules/shorthand/package.json",
+        r#"{"exports":"./index.js"}"#,
+    );
+    f.write(
+        "node_modules/shorthand/index.js",
+        "module.exports = 'root';",
+    );
+    f.write("app/package.json", r#"{"type":"module"}"#);
+    f.write("app/legacy/package.json", r#"{"type":"commonjs"}"#);
+    f.write("app/legacy/index.js", "module.exports = 'nested';");
+    f.write(
+        "app/main.js",
+        r#"
+        import assert from 'node:assert/strict';
+        import pkg from 'pkg';
+        import { value } from 'pkg/features/sum';
+        import legacy from './legacy/index.js';
+        import shorthand from 'shorthand';
+        assert.deepEqual([pkg, value, legacy, shorthand], [42, 42, 'nested', 'root']);
+        assert.equal((await import('pkg')).default, 42);
+        try { await import('pkg/features/private'); assert.fail(); }
+        catch (error) { assert.equal(error.code, 'ERR_PACKAGE_PATH_NOT_EXPORTED'); }
+        console.log('package esm ok');
+    "#,
+    );
+    let output = f.run(&["app/main.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "package esm ok\n");
+
+    let output = f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        assert.equal(require('pkg'), 'require');
+        assert.equal(require('shorthand'), 'root');
+        assert.throws(() => require('pkg/private.cjs'), {code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'});
+        assert.throws(() => require('pkg/features/sum'), {code: 'ERR_REQUIRE_ESM'});
+        assert.throws(() => require('pkg/invalid'), {code: 'ERR_INVALID_PACKAGE_TARGET'});
+        assert.throws(() => require('pkg/missing'), {code: 'MODULE_NOT_FOUND'});
+        assert.throws(() => require('./app/main.js'), {code: 'ERR_REQUIRE_ESM'});
+        import('pkg').then((ns) => {
+            assert.equal(ns.default, 42);
+            console.log('package cjs ok');
+        });
+    "#,
+    );
+    assert_eq!(stdout(&output), "package cjs ok\n");
+}
+
+#[test]
+fn buffer_inspect_and_assert_compatibility() {
+    let f = Fixture::new();
+    let output = f.check(r#"
+        const assert = require('assert');
+        const strict = require('node:assert/strict');
+        const { inspect } = require('node:util');
+        assert.equal('1', 1);
+        strict.throws(() => strict.equal('1', 1), strict.AssertionError);
+        assert.throws(() => strict.strictEqual(0, -0), { code: 'ERR_ASSERTION', operator: 'strictEqual' });
+        assert.throws(() => assert.fail('example'), /example/);
+        assert.strictEqual(assert.strict, strict);
+        assert.deepStrictEqual(new Map([[{ id: 1 }, new Set([2, 3])]]), new Map([[{ id: 1 }, new Set([3, 2])]]));
+        const a = {}, b = {};
+        a.self = a;
+        b.self = b;
+        assert.deepStrictEqual(a, b);
+        assert.notDeepStrictEqual([,], [undefined]);
+
+        const bytes = Buffer.from([0, 251, 255]);
+        assert.strictEqual(bytes.toString('base64'), 'APv/');
+        assert.strictEqual(bytes.toString('base64url', 1), '-_8');
+        assert(Buffer.from(' -_8 \n', 'base64').equals(bytes.subarray(1)));
+        assert.strictEqual(Buffer.from('Zg==stuff', 'base64').toString(), 'f');
+        assert.strictEqual(Buffer.from('éÿ', 'latin1').toString('hex'), 'e9ff');
+        assert.strictEqual(Buffer.from('e9ff', 'hex').toString('binary'), 'éÿ');
+        assert.strictEqual(Buffer.from([0xe9]).toString('ascii'), 'i');
+        assert.strictEqual(Buffer.byteLength(bytes.buffer), 3);
+        assert(Buffer.isEncoding('BASE64URL'));
+        assert(!Buffer.isEncoding('other'));
+        const slice = bytes.slice(1);
+        slice[0] = 1;
+        assert.strictEqual(bytes[1], 1);
+        assert(Buffer.concat([slice, Uint8Array.of(2)], 4).equals(Uint8Array.of(1, 255, 2, 0)));
+        assert.strictEqual(Buffer.compare(slice, Uint8Array.of(1)), 1);
+        assert.strictEqual(require('fs').writeFileSync('bytes', '-_8', 'base64url'), undefined);
+        assert.strictEqual(require('fs').readFileSync('bytes', 'hex'), 'fbff');
+
+        assert.strictEqual(inspect(a), '<ref *1> { self: [Circular *1] }');
+        assert.strictEqual(inspect([, 1,,]), '[ <1 empty item>, 1, <1 empty item> ]');
+        assert.strictEqual(inspect({ get value() { throw Error('getter'); } }), '{ value: [Getter] }');
+        assert.strictEqual(inspect({ a: { b: 1 } }, { depth: 0 }), '{ a: [Object] }');
+        console.log({ "1st": 'a', nested: [1, 2] }, new Map([[1, new Set([2])]]));
+    "#);
+    assert_eq!(
+        stdout(&output),
+        "{ '1st': 'a', nested: [ 1, 2 ] } Map(1) { 1 => Set(1) { 2 } }\n"
+    );
 }

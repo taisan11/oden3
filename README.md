@@ -24,17 +24,19 @@ General usage: `noderust script.js [args...]` or `noderust script.mjs [args...]`
 ## 対応範囲 / Supported subset
 
 - CommonJS: `require`, `module.exports`, `exports`, `__filename`, `__dirname`, `require.resolve`, `require.main`, and module caching (including circular imports). Resolves relative and absolute paths, `.js`/`.json`, directory indexes, and ancestor `node_modules` with `package.json` `main` and index fallback.
-- ES modules: `.mjs` entry points and dependencies support static `import`/`export`, re-exports, and top-level `await`. Import file paths with their extensions (for example, `./lib.mjs`). Builtins accept bare and `node:` names with default and named exports. CommonJS files expose `module.exports` as their default export. Dynamic `import()` also works from CommonJS. An entry point stuck in top-level `await` with no work left exits with code 13.
+- ES modules: `.mjs` and `.js` in a package with `"type": "module"` support static `import`/`export`, re-exports, and top-level `await`. Import file paths with their extensions (for example, `./lib.mjs`). Builtins accept bare and `node:` names with default and named exports. CommonJS files expose `module.exports` as their default export. Dynamic `import()` also works from CommonJS. An entry point stuck in top-level `await` with no work left exits with code 13.
+- Packages: CommonJS and ESM honor `package.json` `exports` for package names, including exact and wildcard subpaths, package self-reference, and the `node`, `require`, `import`, and `default` conditions. Without `exports`, package roots use `main` or an index file. `.cjs` always loads as CommonJS.
 - Builtins accept bare and `node:` names:
   - `console`: `log`, `info`, `warn`, `error`.
   - `process`: `argv`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, and `stdout.write` / `stderr.write`. Changing `env` affects the JavaScript object only.
   - `path` (`path/posix`): POSIX path operations.
-  - `fs`: `readFileSync`, `writeFileSync`, `existsSync`, `readdirSync`, `mkdirSync`, and `statSync`. `fs.promises` / `fs/promises` provide `readFile` and `writeFile` using a background worker. Use string paths and UTF-8 or hex encodings; options are limited.
+  - `fs`: `readFileSync`, `writeFileSync`, `existsSync`, `readdirSync`, `mkdirSync`, and `statSync`. `fs.promises` / `fs/promises` provide `readFile` and `writeFile` using a background worker. Use string paths and the Buffer encodings below; options are limited.
   - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles are numeric, and ordering across timer, immediate, and I/O callbacks does not reproduce all Node.js event-loop phases.
   - `events`: basic `EventEmitter` subscription and emission.
-  - `util`: basic `format`, `inspect`, and `promisify`.
+  - `util`: basic `format`, `inspect`, and `promisify`. Inspection handles objects, sparse arrays, Maps, Sets, and circular references.
   - `os`: `platform`, `arch`, `hostname`, `homedir`, `tmpdir`, `type`, `availableParallelism`, and `EOL`.
-  - `buffer`: minimal `Buffer` over `Uint8Array` with UTF-8 and hex support.
+  - `buffer`: `Buffer` over `Uint8Array` with UTF-8, hex, Base64, Base64url, Latin-1 (also `binary`), and ASCII. Includes `slice`, `concat`, `equals`, `compare`, and encoding-aware `toString`.
+  - `assert` / `assert/strict`: callable assertions, `ok`, equality checks, `deepStrictEqual`, `notDeepStrictEqual`, `throws`, `fail`, and `AssertionError`.
 - Timers, `queueMicrotask`, `process.nextTick`, and Promise reactions run until idle. Uncaught exceptions and unhandled Promise rejections report errors and exit with status 1.
 
-Not a drop-in replacement for Node.js. ESM does not support package lookup, `package.json` `type`, JSON imports, import attributes, or `require()` of `.mjs` files. Package `exports`/`imports` mapping, native addons, network APIs, the full Node standard library, and Windows path semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables with the permissions of the launching process. Run only trusted scripts.
+Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, network APIs, the full Node standard library, and Windows path semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables with the permissions of the launching process. Run only trusted scripts.
