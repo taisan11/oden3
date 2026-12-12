@@ -831,10 +831,12 @@
   class WriteStream extends FileStream {
     constructor(name, options = {}) {
       if (typeof options === 'string') options = { encoding: options };
+      const start = options.start === undefined ? null : fileNumber('start', options.start);
       super(name, options, 'w');
       this.bytesWritten = 0;
       this.writable = true;
       this._streamEncoding = options.encoding;
+      this._start = start;
       this._writes = this.opened;
       this._writes.catch((error) => this.destroy(error));
     }
@@ -849,8 +851,17 @@
       const bytes = fileBytes(data, encoding ?? this._streamEncoding);
       this._writes = this._writes.then(async (fd) => {
         if (!this.destroyed) {
-          await fileMethods.writeFile(true, fd, bytes);
-          this.bytesWritten += bytes.length;
+          if (this._start === null) {
+            await fileMethods.writeFile(true, fd, bytes);
+            this.bytesWritten += bytes.length;
+          } else {
+            for (let offset = 0; offset < bytes.length;) {
+              const written = await writeFd(true, fd, bytes, offset, bytes.length - offset, this._start + this.bytesWritten);
+              if (!written) throw new Error('Unable to write to file');
+              offset += written;
+              this.bytesWritten += written;
+            }
+          }
         }
         return fd;
       });

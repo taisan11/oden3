@@ -943,6 +943,27 @@ fn filesystem_streams_pipe_ranges_and_close() {
 }
 
 #[test]
+fn filesystem_write_stream_starts_at_requested_offset() {
+    let f = Fixture::new();
+    f.write("output", "abcdefgh");
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const stream = fs.createWriteStream('output', { flags: 'r+', start: 2 });
+      stream.write('XY');
+      stream.end('Z');
+      stream.on('close', () => {
+        assert.strictEqual(stream.bytesWritten, 3);
+        assert.strictEqual(fs.readFileSync('output', 'utf8'), 'abXYZfgh');
+        console.log('positioned write ok');
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "positioned write ok\n");
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(
