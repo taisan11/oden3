@@ -98,11 +98,19 @@ fn create_raw_udp(family: u8, reuse_addr: bool) -> io::Result<std::net::UdpSocke
     } else {
         libc::AF_INET
     };
-    let fd = unsafe { libc::socket(domain, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    #[cfg(target_vendor = "apple")]
+    let socket_type = libc::SOCK_DGRAM;
+    #[cfg(not(target_vendor = "apple"))]
+    let socket_type = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
+    let fd = unsafe { libc::socket(domain, socket_type, 0) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
     let sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
+    #[cfg(target_vendor = "apple")]
+    if unsafe { libc::fcntl(sock.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
     sock.set_nonblocking(true)?;
     if reuse_addr {
         let one: libc::c_int = 1;
@@ -290,6 +298,13 @@ fn set_membership(
             },
             ipv6mr_interface: ifindex,
         };
+        #[cfg(target_vendor = "apple")]
+        let opt = if add {
+            libc::IPV6_JOIN_GROUP
+        } else {
+            libc::IPV6_LEAVE_GROUP
+        };
+        #[cfg(not(target_vendor = "apple"))]
         let opt = if add {
             libc::IPV6_ADD_MEMBERSHIP
         } else {
@@ -368,16 +383,19 @@ fn set_ssm_membership(
         let ifindex = parse_ipv6_iface_index(iface, Some(src_ip));
         let mut gsr: libc::group_source_req = unsafe { std::mem::zeroed() };
         gsr.gsr_interface = ifindex;
-        let grp_sa = unsafe { &mut *(&mut gsr.gsr_group as *mut _ as *mut libc::sockaddr_in6) };
-        grp_sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-        grp_sa.sin6_addr = libc::in6_addr {
-            s6_addr: grp_ip.octets(),
-        };
-        let src_sa = unsafe { &mut *(&mut gsr.gsr_source as *mut _ as *mut libc::sockaddr_in6) };
-        src_sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-        src_sa.sin6_addr = libc::in6_addr {
-            s6_addr: src_ip.octets(),
-        };
+        let mut group = gsr.gsr_group;
+        let mut source = gsr.gsr_source;
+        for (storage, ip) in [(&mut group, grp_ip), (&mut source, src_ip)] {
+            let addr = unsafe { &mut *(std::ptr::from_mut(storage).cast::<libc::sockaddr_in6>()) };
+            #[cfg(target_vendor = "apple")]
+            {
+                addr.sin6_len = std::mem::size_of::<libc::sockaddr_in6>() as u8;
+            }
+            addr.sin6_family = libc::AF_INET6 as libc::sa_family_t;
+            addr.sin6_addr = libc::in6_addr { s6_addr: ip.octets() };
+        }
+        gsr.gsr_group = group;
+        gsr.gsr_source = source;
         let opt = if add {
             libc::MCAST_JOIN_SOURCE_GROUP
         } else {
@@ -902,5 +920,18 @@ pub fn dispatch<'s>(
             Some(v8::undefined(scope).into())
         }
         _ => None,
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raw_udp_socket_is_close_on_exec() {
+        let socket = create_raw_udp(4, false).unwrap();
+        let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFD) };
+        assert!(flags >= 0);
+        assert_ne!(flags & libc::FD_CLOEXEC, 0);
     }
 }
