@@ -1626,6 +1626,13 @@
     argv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
     cwd: () => host('cwd'),
+    chdir(directory) {
+      if (typeof directory !== 'string') throw invalidArgumentValue('directory', 'of type string', directory);
+      host('chdir', directory);
+    },
+    umask(mask) {
+      return host('umask', mask === undefined ? mask : fileMode(mask));
+    },
     hrtime, uptime: () => host('uptime'),
     ref: (target) => changeReference(target, 'ref'),
     unref: (target) => changeReference(target, 'unref'),

@@ -172,6 +172,33 @@ fn invoke<'s>(
             Ok(path) => js_string(scope, &path.to_string_lossy()),
             Err(err) => throw_error(scope, &err.to_string()),
         },
+        "chdir" => {
+            let path = string(scope, value)?;
+            match std::env::set_current_dir(&path) {
+                Ok(()) => v8::undefined(scope).into(),
+                Err(err) => {
+                    let error = file_error(scope, &path, err);
+                    scope.throw_exception(error)
+                }
+            }
+        }
+        "umask" => {
+            #[cfg(unix)]
+            let previous = {
+                if value.is_undefined() {
+                    scope.get_slot::<Runtime>()?.umask
+                } else {
+                    let mask = value.uint32_value(scope)?;
+                    let mask = (mask & 0o777) as libc::mode_t;
+                    let previous = unsafe { libc::umask(mask) };
+                    scope.get_slot_mut::<Runtime>()?.umask = mask;
+                    previous
+                }
+            };
+            #[cfg(not(unix))]
+            let previous = 0;
+            v8::Number::new(scope, f64::from(previous)).into()
+        }
         "platform" => js_string(
             scope,
             match std::env::consts::OS {

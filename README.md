@@ -41,36 +41,40 @@ python3 tests/node_compat/run-node-main.py target/release/oden3
 
 The full run is opt-in and requires Linux with unprivileged user namespaces, OverlayFS, Python 3, util-linux (`unshare`, `mount`, `prlimit`), and iproute2. It runs scripts directly with oden3, up to eight at a time, with a five-second default deadline, isolated PID and network namespaces, and a disposable writable overlay per test. The runner maps the current user to UID 0 inside its namespace. It isolates test data and local ports, but is not a sandbox for untrusted scripts. It runs sequential and stress groups serially, compares `.out` files for message and PTY tests, provides PTY `.in` input if present, and treats `known_issues` failures as expected. The internet suite is skipped unless `--internet` is passed to the Python runner; that opt-in allows it to use host networking. Use `--help` for worker and timeout overrides.
 
-`tests/node_compat/node-main-known-failures.tsv` records all non-passing outcomes on Linux. Scripts requiring Node CLI flags are blocked rather than run with different semantics; the manifest also identifies resource-limited and explicitly disabled cases. Node's `.status` files are kept as upstream metadata, not evaluated by this runner. The new corpus still uses upstream's unmodified `common` helpers: many scripts stop at an unsupported harness dependency before entering the test body. WPT is counted by its Node wrapper scripts, not by the individual cases the upstream Node-specific discovery harness would expand. The legacy selected WPT runner remains available.
+`tests/node_compat/node-main-known-failures.tsv` records all non-passing outcomes on Linux. Scripts requiring Node CLI flags are blocked rather than run with different semantics. The runner applies `// Env:` values, sets `NODE_TEST_DIR` inside the overlay, and disables upstream's flag-based respawn. Node's `.status` files are kept as upstream metadata, not evaluated by this runner. WPT is counted by its Node wrapper scripts, not by the individual cases the upstream Node-specific discovery harness would expand. The legacy selected WPT runner remains available.
+
+The vendored `common/` tree is unmodified. The original 2-pass baseline was dominated by `common/index.js` failing at `require('net')`. The runner now uses an opt-in `ODEN3_PRELOAD` CommonJS setup file for process metadata, global enumerability, and the small helper-only imports needed by `common/index.js` and `common/tmpdir.js`. Test bodies still get the real runtime modules or fail if a module is missing; the preload does not implement sockets or workers, or advertise OpenSSL support. Tests that explicitly skip for unavailable features are counted as skips, not passes.
 
 Linux baseline by directory (counts are runnable entry points, not support files):
 
-| Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail |
-|---|---:|---:|---:|---:|---:|---:|
-| abort | 10 | 0 | 10 | 0 | 0 | 0 |
-| async-hooks | 94 | 0 | 28 | 66 | 0 | 0 |
-| client-proxy | 77 | 0 | 76 | 1 | 0 | 0 |
-| es-module | 224 | 0 | 165 | 59 | 0 | 0 |
-| internet | 37 | 0 | 0 | 0 | 37 | 0 |
-| known_issues | 19 | 0 | 0 | 1 | 1 | 17 |
-| message | 11 | 0 | 8 | 3 | 0 | 0 |
-| module-hooks | 62 | 0 | 58 | 4 | 0 | 0 |
-| parallel | 5,376 | 2 | 4,099 | 1,273 | 2 | 0 |
-| pseudo-tty | 41 | 0 | 35 | 6 | 0 | 0 |
-| pummel | 71 | 0 | 64 | 4 | 3 | 0 |
-| report | 22 | 0 | 17 | 5 | 0 | 0 |
-| sea | 46 | 0 | 46 | 0 | 0 | 0 |
-| sequential | 128 | 0 | 104 | 24 | 0 | 0 |
-| sqlite | 1 | 0 | 0 | 1 | 0 | 0 |
-| system-ca | 9 | 0 | 1 | 8 | 0 | 0 |
-| test-runner | 115 | 0 | 112 | 3 | 0 | 0 |
-| test426 | 2 | 0 | 1 | 1 | 0 | 0 |
-| tick-processor | 5 | 0 | 5 | 0 | 0 | 0 |
-| trace_events | 17 | 0 | 15 | 2 | 0 | 0 |
-| wasi | 27 | 0 | 27 | 0 | 0 | 0 |
-| wasm-allocation | 4 | 0 | 3 | 1 | 0 | 0 |
-| wpt | 26 | 0 | 25 | 1 | 0 | 0 |
-| **Total** | **6,424** | **2** | **4,899** | **1,463** | **43** | **17** |
+| Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail | Unexpected pass |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| abort | 10 | 1 | 8 | 0 | 1 | 0 | 0 |
+| async-hooks | 94 | 0 | 27 | 66 | 1 | 0 | 0 |
+| client-proxy | 77 | 0 | 74 | 1 | 2 | 0 | 0 |
+| es-module | 224 | 25 | 134 | 59 | 6 | 0 | 0 |
+| internet | 37 | 0 | 0 | 0 | 37 | 0 | 0 |
+| known_issues | 19 | 0 | 0 | 1 | 1 | 16 | 1 |
+| message | 11 | 1 | 7 | 3 | 0 | 0 | 0 |
+| module-hooks | 62 | 0 | 58 | 4 | 0 | 0 | 0 |
+| parallel | 5,376 | 530 | 2,382 | 1,273 | 1,191 | 0 | 0 |
+| pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
+| pummel | 71 | 7 | 41 | 4 | 19 | 0 | 0 |
+| report | 22 | 0 | 17 | 5 | 0 | 0 | 0 |
+| sea | 46 | 0 | 4 | 0 | 42 | 0 | 0 |
+| sequential | 128 | 3 | 64 | 24 | 37 | 0 | 0 |
+| sqlite | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
+| system-ca | 9 | 0 | 1 | 8 | 0 | 0 | 0 |
+| test-runner | 115 | 0 | 112 | 3 | 0 | 0 | 0 |
+| test426 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
+| tick-processor | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
+| trace_events | 17 | 0 | 13 | 2 | 2 | 0 | 0 |
+| wasi | 27 | 0 | 27 | 0 | 0 | 0 | 0 |
+| wasm-allocation | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
+| wpt | 26 | 0 | 23 | 1 | 2 | 0 | 0 |
+| **Total** | **6,424** | **574** | **3,029** | **1,463** | **1,341** | **16** | **1** |
+
+Most frequent remaining categories: 1,637 missing builtins/dependencies, 1,462 blocked by CLI flags, 1,298 upstream runtime skips, 485 assertion mismatches, 377 missing APIs/behaviors, and 327 syntax/module-format failures. The most frequently missing imports included HTTP, net, worker_threads, and vm.
 
 Excluded whole groups (counts are upstream tracked file entries, not test scripts):
 
@@ -100,7 +104,7 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 - Builtins accept bare and `node:` names:
   - `console`: `log`, `info`, `warn`, `error`.
   - `module`: `createRequire` from absolute paths and file URLs, `isBuiltin`, and the list of builtins implemented by oden3. CommonJS also exposes `require.resolve.paths` and searches `NODE_PATH` after local `node_modules`.
-  - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, `hrtime`, `uptime`, `ref` / `unref`, and `stdout.write` / `stderr.write`. `getActiveResourcesInfo()` tracks referenced timers, immediates, and pending `fs.promises` requests. Supports `beforeExit`, `exit`, and asynchronous warnings. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
+  - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `chdir`, Unix `umask`, `platform`, `arch`, `execPath`, `nextTick`, `hrtime`, `uptime`, `ref` / `unref`, and `stdout.write` / `stderr.write`. `getActiveResourcesInfo()` tracks referenced timers, immediates, and pending `fs.promises` requests. Supports `beforeExit`, `exit`, and asynchronous warnings. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
   - `child_process`: `spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, and `fork` for oden3 scripts. Supports pipe, inherit, and ignore for standard I/O. Piped output uses `Readable` with backpressure; piped input uses `Writable`, but its native queue acknowledges writes before the child reads them. `fork` does not provide IPC or support Node CLI flags. Explicit child termination only supports `SIGKILL` (the default for this subset); timeout and output-limit cancellation terminate only the direct child. `exec` and `execSync` run through a shell.
   - `path`: platform-selected paths, with explicit `path/posix` and `path/win32` variants. Both support `matchesGlob` with wildcards, character classes, and brace alternatives; full minimatch syntax is not supported. Win32 supports namespaced drive and UNC paths.
   - `fs`: synchronous, callback and promise-based file and directory I/O, including descriptor and FileHandle operations, access and metadata, recursive mkdir/rm/cp, symlinks, temporary directories, and file streams based on `Readable` and `Writable`. Async filesystem work runs on Tokio's blocking pool; the V8 event loop settles promises and stays alive while work is pending. File URLs are supported for POSIX and Windows paths. Watchers, BigInt stats, and some file stream options are not implemented.

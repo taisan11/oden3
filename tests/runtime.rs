@@ -706,6 +706,48 @@ fn process_exit_events_and_warnings() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn node_main_preload_bootstraps_common_without_mocking_test_imports() {
+    let f = Fixture::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
+    let tree = root.join("node-main/test");
+    f.write(
+        "main.cjs",
+        r#"
+      const assert = require('node:assert/strict');
+      const path = require('node:path');
+      const commonDir = path.join(process.env.NODE_TEST_DIR, 'common');
+      const common = require(commonDir);
+      const tmpdir = require(path.join(commonDir, 'tmpdir.js'));
+      assert.strictEqual(tmpdir.path, path.join(process.env.NODE_TEST_DIR, '.tmp.0'));
+      assert.strictEqual(typeof common.enoughTestMem, 'boolean');
+      assert.strictEqual(typeof common.hasIPv6, 'boolean');
+      common.mustCall(() => {})();
+      common.mustNotCall();
+      assert.throws(() => require('node:net'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+      assert.throws(() => require('node:worker_threads'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+      const previous = process.umask(0o077);
+      assert.strictEqual(previous, 0o022);
+      assert.strictEqual(process.umask(), 0o077);
+      process.umask(previous);
+      process.chdir(process.env.NODE_TEST_DIR);
+      assert.strictEqual(process.cwd(), process.env.NODE_TEST_DIR);
+      assert.throws(() => process.chdir('__not_a_directory__'), { code: 'ENOENT' });
+    "#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&f.0)
+        .env_clear()
+        .env("NODE_TEST_DIR", tree)
+        .env("NODE_SKIP_FLAG_CHECK", "1")
+        .env("ODEN3_PRELOAD", root.join("node-main-preload.cjs"))
+        .arg("main.cjs")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn process_timing_resources_and_uncaught_callbacks() {
     let f = Fixture::new();
     f.check(

@@ -80,9 +80,9 @@ def compare_output(template, stdout, stderr, file, tty=False):
 
 
 def failure_reason(output, status):
-    if re.search(r"Cannot find (?:module|package) ['\"](?:node:)?(?:\.\.?/|/)", output):
+    if re.search(r"(?:Cannot find (?:module|package)|Cannot import module) ['\"](?:node:)?(?:\.\.?/|/)", output):
         return 'missing-support-file-or-resolution'
-    if re.search(r'Cannot find (?:module|package)|ERR_UNKNOWN_BUILTIN_MODULE', output):
+    if re.search(r'Cannot find (?:module|package)|No such built-in module|ERR_UNKNOWN_BUILTIN_MODULE', output):
         return 'missing-builtin-or-dependency'
     if 'SyntaxError' in output:
         return 'syntax-or-module-format'
@@ -148,6 +148,7 @@ def classify(case, args):
             'HOME': str(scratch / 'tmp'), 'TMPDIR': str(scratch / 'tmp'),
             'PWD': str(checkout), 'LANG': 'C.UTF-8', 'TZ': 'UTC',
             'NODE_TEST_DIR': str(checkout / 'test'), 'NODE_SKIP_FLAG_CHECK': '1',
+            'ODEN3_PRELOAD': str(ROOT / 'node-main-preload.cjs'),
         }
         if extra:
             env.update(pair.split('=', 1) for pair in extra[1].split() if '=' in pair)
