@@ -1313,6 +1313,28 @@ fn node_test_children_inherit_suite_expected_failures() {
 }
 
 #[test]
+fn node_test_cli_filters_space_separated_ancestor_names() {
+    let f = Fixture::new();
+    f.write(
+        "full-name.js",
+        r#"
+        const { suite, test } = require('node:test');
+        suite('parent > literal', () => {
+          test('child', t => console.log('matched ' + t.fullName));
+          test('sibling', () => { throw new Error('unmatched'); });
+        });
+        "#,
+    );
+    let output = f.run(&[
+        "--test",
+        "--test-name-pattern=^parent > literal child$",
+        "full-name.js",
+    ]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("matched parent > literal > child"));
+}
+
+#[test]
 fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     let f = Fixture::new();
     f.write(

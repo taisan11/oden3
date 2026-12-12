@@ -281,6 +281,7 @@
   function initialize(entry, parent) {
     entry.parent = parent;
     entry.fullName = parent === root ? entry.name : parent.fullName + ' > ' + entry.name;
+    entry.selectionName = parent === root ? entry.name : parent.selectionName + ' ' + entry.name;
     entry.expectFailure = entry.options.expectFailure || parent.expectFailure;
     entry.hooks = Object.create(null);
     entry.id = nextId++;
@@ -833,13 +834,13 @@
 
   async function execute(entry) {
     const started = process.hrtime.bigint();
-    const matchesName = (test) => matches(namePatterns, test.name) || matches(namePatterns, test.fullName);
+    const matchesName = (test) => matches(namePatterns, test.name) || matches(namePatterns, test.selectionName.trim());
     function hasMatchingChild(test) {
       return test.tests?.some(child => matchesName(child) || hasMatchingChild(child));
     }
     entry.nameMatched = !namePatterns.length || entry.parent.nameMatched || matchesName(entry);
     if (!entry.nameMatched && !hasMatchingChild(entry)) return;
-    if (matches(skipPatterns, entry.name) || matches(skipPatterns, entry.fullName)) return;
+    if (matches(skipPatterns, entry.name) || matches(skipPatterns, entry.selectionName.trim())) return;
     function hasOnly(test) { return test.options.only || test.tests?.some(hasOnly); }
     let selected = !onlyTests || hasOnly(entry);
     for (let ancestor = entry.parent; !selected && ancestor; ancestor = ancestor.parent) {
