@@ -707,6 +707,24 @@ fn net_server_closes_after_unread_socket_reaches_eof() {
 }
 
 #[test]
+fn destroying_http_server_response_closes_the_connection() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('connection did not close'); }, 2000);
+        const server = http.createServer((req, res) => res.destroy());
+        server.listen(0, '127.0.0.1', () => {
+          const req = http.get('http://127.0.0.1:' + server.address().port);
+          req.on('error', (err) => {
+            check(err.code === 'ECONNRESET', 'client sees closed connection');
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     let fixture = Fixture::new();
     fixture.write("message.cjs", "module.exports = 'hello';");

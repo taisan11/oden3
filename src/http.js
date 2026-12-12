@@ -306,6 +306,10 @@
     statusCode = 200;
     sendDate = true;
     constructor(req) { super(); this.req = req; this.socket = req.socket; }
+    _destroy(reason, callback) {
+      if (!this.writableFinished) this.socket.destroy();
+      callback(reason);
+    }
     writeHead(status, message, headers) {
       if (typeof message !== 'string') { headers = message; message = undefined; }
       if (!Number.isInteger(status) || status < 100 || status > 999) throw error('ERR_HTTP_INVALID_STATUS_CODE', 'Invalid status code', RangeError);
