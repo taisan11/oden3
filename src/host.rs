@@ -126,6 +126,7 @@ fn invoke<'s>(
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
+        "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "clock" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();

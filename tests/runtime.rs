@@ -81,6 +81,8 @@ fn timer_handles_control_liveness_and_immediate_batches() {
       const seen = [];
       const canceled = setTimeout(() => assert.fail('cleared timer'), 1);
       clearTimeout(+canceled);
+      const late = setTimeout(() => assert.fail('cleared later timer'), 60000);
+      clearTimeout(String(+late));
       const disposed = setImmediate(() => assert.fail('disposed immediate'));
       disposed[Symbol.dispose]();
       assert.strictEqual(disposed.hasRef(), false);

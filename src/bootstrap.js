@@ -91,15 +91,17 @@
     [Symbol.dispose]() { clearImmediate(this); }
   }
   function queueTimeout(timer, id, delay) {
-    const start = host('clock');
-    timer._idleStart = Math.trunc(start);
-    pending.set(id, { timer, at: start + delay });
+    timer._idleStart = host('timer', 0, id, delay);
+    pending.set(id, { timer });
+  }
+  function removeTimeout(id) {
+    if (pending.delete(id)) host('timer', 1, id);
   }
   function clearTimeout(handle) {
     const timer = handle instanceof Timeout ? handle :
       typeof handle === 'number' || typeof handle === 'string' ? pending.get(+handle)?.timer : undefined;
     if (!(timer instanceof Timeout)) return;
-    pending.delete(timer.id);
+    removeTimeout(timer.id);
     timer._onTimeout = null;
     timer._idleTimeout = -1;
     timer._destroyed = true;
@@ -122,7 +124,7 @@
   }
   function unenroll(timer) {
     const id = timer instanceof Timeout ? timer.id : legacyTimers.get(timer);
-    pending.delete(id);
+    removeTimeout(id);
     timer._idleTimeout = -1;
     timer._destroyed = true;
   }
@@ -532,16 +534,9 @@
     const hasWork = name || Array.from(pending.values()).some(({ timer }) => timer[refed]) ||
       Array.from(immediates.values()).some((immediate) => immediate[refed]);
     if (!hasWork) return -1;
-    const now = host('clock');
-    let first;
-    let firstId;
-    for (const [id, entry] of pending) {
-      if (!first || entry.at < first.at) {
-        first = entry;
-        firstId = id;
-      }
-    }
-    if (first && first.at <= now) {
+    const firstId = host('timer', 2);
+    if (firstId > 0) {
+      const first = pending.get(firstId);
       const { timer } = first;
       try {
         if (timer._onTimeout) Reflect.apply(timer._onTimeout, timer, timer.args ?? []);
@@ -549,7 +544,7 @@
         dispatchUncaught(error);
       } finally {
         if (pending.get(firstId) === first) {
-          pending.delete(firstId);
+          removeTimeout(firstId);
           if (timer._repeat && timer._idleTimeout >= 0 && timer._onTimeout) {
             timer._idleTimeout = timer._repeat;
             queueTimeout(timer, firstId, timer._repeat);
@@ -562,6 +557,6 @@
       immediateBatch = Array.from(immediates.values());
       return 0;
     }
-    return first ? Math.max(1, Math.ceil(first.at - now)) : -1;
+    return firstId < 0 ? -firstId : -1;
   };
 })
