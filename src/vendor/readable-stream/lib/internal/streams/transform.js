@@ -160,6 +160,7 @@ Transform.prototype._write = function (chunk, encoding, callback) {
     }
     if (
       wState.ended ||
+      rState.ended ||
       // Backwards compat.
       length === rState.length ||
       // Backwards compat.

@@ -1689,6 +1689,34 @@ fn decompression_accepts_node_compatible_trailing_bytes() {
 }
 
 #[test]
+fn inflate_ends_after_one_zero_watermark_read() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const zlib = require('node:zlib');
+      const stream = zlib.createInflate({ readableHighWaterMark: 0 });
+      let writes = 0;
+      let ends = 0;
+      stream.on('end', () => ends++);
+      stream.once('readable', () => {
+        assert.strictEqual(stream.read().toString(), 'hello');
+        setImmediate(() => {
+          assert.strictEqual(writes, 1);
+          assert.strictEqual(ends, 1);
+          assert.strictEqual(stream.writableEnded, false);
+          console.log('zero-watermark inflate ended');
+        });
+      });
+      stream.write(Buffer.concat([zlib.deflateSync('hello'), Buffer.of(77)]), error => {
+        assert.ifError(error);
+        writes++;
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "zero-watermark inflate ended\n");
+}
+
+#[test]
 fn filesystem_write_stream_accepts_array_buffer_views() {
     let output = Fixture::new().check(
         r#"

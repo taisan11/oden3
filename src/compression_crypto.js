@@ -174,16 +174,17 @@
       } catch (error) {
         return callback(error);
       }
+      if (this.#ended) {
+        if (output.length) this.push(output);
+        this.push(null);
+        return callback();
+      }
       callback(null, output.length ? output : undefined);
     }
-    _write(chunk, encoding, callback) {
+    _transform(chunk, encoding, callback) {
       if (this.#ended) return callback();
-      super._write(chunk, encoding, error => {
-        if (!error && this.#ended) this.push(null);
-        callback(error);
-      });
+      this.#process(chunk, false, callback);
     }
-    _transform(chunk, encoding, callback) { this.#process(chunk, false, callback); }
     _flush(callback) {
       if (this.#ended) return callback();
       this.#process(empty, true, callback);
