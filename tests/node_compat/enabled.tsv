@@ -237,7 +237,10 @@ bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-long-running.test.mjs
 direct	bun/process-nexttick.mjs
 node	node/parallel/test-fs-write-file-sync.js
 node	node/parallel/test-process-abort.js
+node	node/parallel/test-process-beforeexit.js
 node	node/parallel/test-process-execve-worker-threads.js
 node	node/parallel/test-process-exit-handler.js
+node	node/parallel/test-process-external-stdio-close.js
 node	node/parallel/test-process-umask-mask.js
 node	node/parallel/test-timers-immediate-unref-simple.js
+node	node/parallel/test-timers-unrefed-in-callback.js

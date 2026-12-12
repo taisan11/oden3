@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv, makeServe) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv, makeServe, installNetwork) {
   'use strict';
 
   const ticks = [];
@@ -283,6 +283,7 @@
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
+<<<<<<< HEAD
   {
     const vmContexts = new WeakMap();
     const vmContextRegistry = new FinalizationRegistry((ctxId) => {
@@ -679,6 +680,7 @@
   Object.defineProperty(globalThis, 'Oden', {
     value: { serve: makeServe(host, web, makeServerRequest) }, writable: true, configurable: true,
   });
+  installNetwork(host, builtins, invalidArgumentValue);
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);
   delete builtins.url.bindSearchParams;

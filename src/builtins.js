@@ -1721,6 +1721,7 @@
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
     type: () => host('osType'),
     availableParallelism: () => host('parallelism'),
+    networkInterfaces: () => host('networkInterfaces'),
     endianness: () => host('endianness'),
   };
   Object.defineProperty(os, 'EOL', { value: host('osEol'), enumerable: true, configurable: true });

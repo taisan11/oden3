@@ -1,8 +1,11 @@
 pub mod buffer;
 pub mod crypto;
+pub mod dgram;
+pub mod dns;
 pub mod fetch;
 pub mod fs;
 pub mod http;
+pub mod net;
 pub mod path;
 pub mod querystring;
 pub mod resolver;
