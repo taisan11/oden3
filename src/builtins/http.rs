@@ -11,17 +11,20 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
+    time::Duration,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
-    sync::Notify,
+    sync::watch,
 };
 use v8::{Global, Local, PinScope, Value};
 
+const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
 struct ListenerEntry {
     listener: Arc<TcpListener>,
-    close: Arc<Notify>,
+    close: watch::Sender<bool>,
 }
 
 pub struct Http {
@@ -111,13 +114,11 @@ pub fn dispatch<'s>(
                 }
             };
             let id = runtime.http.next_id.fetch_add(1, Ordering::Relaxed);
-            runtime.http.listeners.insert(
-                id,
-                ListenerEntry {
-                    listener,
-                    close: Arc::new(Notify::new()),
-                },
-            );
+            let (close, _) = watch::channel(false);
+            runtime
+                .http
+                .listeners
+                .insert(id, ListenerEntry { listener, close });
             let family = match addr {
                 SocketAddr::V4(_) => "IPv4",
                 SocketAddr::V6(_) => "IPv6",
@@ -134,14 +135,14 @@ pub fn dispatch<'s>(
         }
         "accept" => {
             let id = args.get(2).uint32_value(scope)?;
-            let (listener, close, streams, next_id) = {
+            let (listener, mut close_rx, streams, next_id) = {
                 let runtime = scope.get_slot::<Runtime>()?;
                 let Some(entry) = runtime.http.listeners.get(&id) else {
                     return Some(v8::null(scope).into());
                 };
                 (
                     entry.listener.clone(),
-                    entry.close.clone(),
+                    entry.close.subscribe(),
                     runtime.http.streams.clone(),
                     runtime.http.next_id.clone(),
                 )
@@ -154,32 +155,67 @@ pub fn dispatch<'s>(
             scope.get_slot_mut::<Runtime>()?.io.submit(
                 global,
                 async move {
-                    let mut stream = tokio::select! {
-                        _ = close.notified() => return Ok(None),
+                    if *close_rx.borrow() {
+                        return Ok(None);
+                    }
+                    let stream = tokio::select! {
+                        _ = close_rx.changed() => return Ok(None),
                         res = listener.accept() => match res {
                             Ok((s, _)) => s,
                             Err(err) => return Err(err.to_string()),
                         },
                     };
-                    let req_bytes = read_http_request(&mut stream)
-                        .await
-                        .map_err(|e| e.to_string())?;
                     let stream_id = next_id.fetch_add(1, Ordering::Relaxed);
                     streams.lock().unwrap().insert(stream_id, stream);
-                    Ok(Some((stream_id, req_bytes)))
+                    Ok(Some(stream_id))
                 },
                 |scope, result| match result {
                     Ok(None) => Some(Ok(v8::null(scope).into())),
-                    Ok(Some((stream_id, data))) => {
+                    Ok(Some(stream_id)) => {
                         let id_val: Local<Value> =
                             v8::Integer::new_from_unsigned(scope, stream_id).into();
-                        let bytes_val = byte_array(scope, data)?;
-                        Some(Ok(v8::Array::new_with_elements(
-                            scope,
-                            &[id_val, bytes_val],
-                        )
-                        .into()))
+                        Some(Ok(id_val))
                     }
+                    Err(msg) => {
+                        let message = v8::String::new(scope, &msg)?;
+                        Some(Err(v8::Exception::error(scope, message)))
+                    }
+                },
+            );
+            Some(promise.into())
+        }
+        "readRequest" => {
+            let stream_id = args.get(2).uint32_value(scope)?;
+            let (stream, streams) = {
+                let runtime = scope.get_slot::<Runtime>()?;
+                let stream = runtime.http.streams.lock().unwrap().remove(&stream_id);
+                (stream, runtime.http.streams.clone())
+            };
+            let resolver = v8::PromiseResolver::new(scope)?;
+            let promise = resolver.get_promise(scope);
+            let global = Global::new(scope, resolver);
+
+            scope.get_slot_mut::<Runtime>()?.io.submit(
+                global,
+                async move {
+                    let Some(mut stream) = stream else {
+                        return Err("Connection closed".into());
+                    };
+                    let req_bytes = match tokio::time::timeout(
+                        REQUEST_READ_TIMEOUT,
+                        read_http_request(&mut stream),
+                    )
+                    .await
+                    {
+                        Ok(Ok(bytes)) => bytes,
+                        Ok(Err(err)) => return Err(err.to_string()),
+                        Err(_) => return Err("Request read timed out".into()),
+                    };
+                    streams.lock().unwrap().insert(stream_id, stream);
+                    Ok::<Vec<u8>, String>(req_bytes)
+                },
+                |scope, result| match result {
+                    Ok(data) => Some(Ok(byte_array(scope, data)?)),
                     Err(msg) => {
                         let message = v8::String::new(scope, &msg)?;
                         Some(Err(v8::Exception::error(scope, message)))
@@ -223,7 +259,7 @@ pub fn dispatch<'s>(
         "closeServer" => {
             let id = args.get(2).uint32_value(scope)?;
             if let Some(entry) = scope.get_slot_mut::<Runtime>()?.http.listeners.remove(&id) {
-                entry.close.notify_waiters();
+                let _ = entry.close.send(true);
             }
             Some(v8::undefined(scope).into())
         }

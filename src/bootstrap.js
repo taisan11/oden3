@@ -551,13 +551,15 @@
           if (this._closed || this._id === null) return;
           const p = host('http', 'accept', this._id);
           if (!p) return;
-          p.then((accepted) => {
-            if (!accepted || this._closed) return;
-            const [streamId, rawReq] = accepted;
-            const req = new IncomingMessage(rawReq, false);
-            const res = new ServerResponse(streamId);
-            this.emit('request', req, res);
+          p.then((streamId) => {
+            if (streamId === null || this._closed) return;
             acceptLoop();
+            host('http', 'readRequest', streamId).then((rawReq) => {
+              if (!rawReq || rawReq.length === 0) return;
+              const req = new IncomingMessage(rawReq, false);
+              const res = new ServerResponse(streamId);
+              this.emit('request', req, res);
+            }, () => {});
           }, (err) => {
             if (!this._closed) this.emit('error', err);
           });
