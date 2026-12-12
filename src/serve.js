@@ -22,9 +22,9 @@
     let reader;
     let closed = false;
     let sent = false;
-    host('serve', 'closed', id).then(() => {
+    host('serve', 'closed', id).then((disconnected) => {
       closed = true;
-      if (!sent) controller.abort();
+      if (!sent || disconnected) controller.abort();
       reader?.cancel().catch(() => {});
     });
     try {

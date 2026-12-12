@@ -52,6 +52,7 @@ struct Exchange {
     head: Option<oneshot::Sender<Response<Download>>>,
     download: Option<mpsc::Sender<Chunk>>,
     closed: CancellationToken,
+    disconnected: CancellationToken,
 }
 
 struct Upload {
@@ -158,6 +159,7 @@ async fn exchange(
     request: Request<Incoming>,
     address: SocketAddr,
     incoming: mpsc::Sender<Exchange>,
+    disconnected: CancellationToken,
 ) -> Result<Response<Download>, Infallible> {
     let (parts, body) = request.into_parts();
     if parts.method == Method::CONNECT {
@@ -184,6 +186,7 @@ async fn exchange(
         head: Some(send),
         download: None,
         closed,
+        disconnected,
     };
     if incoming.send(exchange).await.is_err() {
         return Ok(empty(StatusCode::SERVICE_UNAVAILABLE));
@@ -233,7 +236,10 @@ async fn serve_connection(
     let socket = stream.into_std()?;
     let peer = socket.try_clone()?;
     let stream = tokio::net::TcpStream::from_std(socket)?;
-    let service = service_fn(move |request| exchange(request, address, incoming.clone()));
+    let disconnected = CancellationToken::new();
+    let peer_state = disconnected.clone();
+    let service =
+        service_fn(move |request| exchange(request, address, incoming.clone(), peer_state.clone()));
     let mut builder = http1::Builder::new();
     builder.timer(TokioTimer::new());
     let connection = builder.serve_connection(TokioIo::new(stream), service);
@@ -242,16 +248,23 @@ async fn serve_connection(
         tokio::select! {
             _ = stop.cancelled() => {
                 connection.as_mut().graceful_shutdown();
-                let _ = connection.await;
+                connection.await
             }
-            _ = &mut connection => {}
+            result = &mut connection => result,
         }
     };
     // Hyper can stop polling reads when the application hasn't pulled the request body.
-    tokio::select! {
-        _ = serve => Ok(()),
-        result = peer_closed(peer) => result,
+    let result = tokio::select! {
+        result = serve => result.map_err(io::Error::other),
+        result = peer_closed(peer) => {
+            disconnected.cancel();
+            result
+        }
+    };
+    if result.is_err() {
+        disconnected.cancel();
     }
+    result
 }
 
 async fn listen(
@@ -327,7 +340,7 @@ fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>)
     .into()))
 }
 
-fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, id: u32) -> Settled<'s> {
+fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, (id, disconnected): (u32, bool)) -> Settled<'s> {
     if let Some(exchange) = scope
         .get_slot_mut::<Runtime>()?
         .servers
@@ -337,7 +350,7 @@ fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, id: u32) -> Settled<'s> {
     {
         upload.discard();
     }
-    Some(Ok(v8::undefined(scope).into()))
+    Some(Ok(v8::Boolean::new(scope, disconnected).into()))
 }
 
 fn finish_upload<'s>(
@@ -489,12 +502,14 @@ pub fn dispatch<'s>(
             );
         }
         "closed" => {
-            let closed = exchange?.closed.clone();
+            let exchange = exchange?;
+            let closed = exchange.closed.clone();
+            let disconnected = exchange.disconnected.clone();
             runtime.io.submit(
                 resolver,
                 async move {
                     closed.cancelled().await;
-                    id
+                    (id, disconnected.is_cancelled())
                 },
                 finish_closed,
             );

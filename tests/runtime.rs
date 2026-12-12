@@ -285,6 +285,9 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
   const ready = new Promise((resolve) => { release = resolve; });
   let onCancel;
   const cancelled = new Promise((resolve) => { onCancel = resolve; });
+  let onDisconnect;
+  const disconnected = new Promise((resolve) => { onDisconnect = resolve; });
+  let completedSignal;
   const server = Oden.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -298,11 +301,15 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
       if (url.pathname === '/ready') return new Response(null, { status: 204 });
       if (url.pathname === '/fail') throw new Error('handler failed');
       if (url.pathname === '/head') return new Response('ignored', { headers: { 'x-head': 'yes' } });
-      if (url.pathname === '/cancel') return new Response(new ReadableStream({
-        start(output) { output.enqueue(new Uint8Array([1])); },
-        cancel() { onCancel(); },
-      }));
+      if (url.pathname === '/cancel') {
+        request.signal.addEventListener('abort', onDisconnect, { once: true });
+        return new Response(new ReadableStream({
+          start(output) { output.enqueue(new Uint8Array([1])); },
+          cancel() { onCancel(); },
+        }));
+      }
       if (url.pathname === '/stream') {
+        completedSignal = request.signal;
         let index = 0;
         const encoder = new TextEncoder();
         return new Response(new ReadableStream({
@@ -346,7 +353,7 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
   const abandoned = await fetch(new URL('/cancel', server.url), { signal: abort.signal });
   assert.equal((await abandoned.body.getReader().read()).value[0], 1);
   abort.abort();
-  await cancelled;
+  await Promise.all([cancelled, disconnected]);
 
   const streamed = await fetch(new URL('/stream', server.url));
   const reader = streamed.body.getReader();
@@ -360,6 +367,7 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
   assert.equal(decoder.decode((await reader.read()).value), 'second');
   assert.equal((await reader.read()).done, true);
   await server.finished;
+  assert.equal(completedSignal.aborted, false);
   await assert.rejects(fetch(server.url));
   clearTimeout(watchdog);
   console.log('serve ok');
