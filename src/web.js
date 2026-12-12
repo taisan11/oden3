@@ -81,6 +81,15 @@
     Object.defineProperty(Event, name, { value, enumerable: true });
     Object.defineProperty(Event.prototype, name, { value, enumerable: true });
   }
+  class CustomEvent extends Event {
+    #detail;
+    constructor(type, init = {}) {
+      if (arguments.length === 0) throw new TypeError('Event type is required');
+      super(type, init ?? {});
+      this.#detail = init?.detail ?? null;
+    }
+    get detail() { return this.#detail; }
+  }
   function performanceNow() { return host('uptime') * 1000; }
   class EventTarget {
     #listeners = new Map();
@@ -435,7 +444,7 @@
   }
 
   return {
-    globals: { DOMException, Event, EventTarget, AbortSignal, AbortController, atob, btoa,
+    globals: { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, atob, btoa,
       TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
     onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };

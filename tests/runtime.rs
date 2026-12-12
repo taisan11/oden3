@@ -73,6 +73,256 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn performance_and_tty_builtins() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+import { isatty } from 'node:tty';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+assert.equal(globalThis.performance, performance);
+assert.equal(require('perf_hooks').performance, performance);
+assert.equal(require('tty').isatty, isatty);
+const before = performance.now();
+assert.ok(before >= 0);
+assert.ok(Math.abs(performance.timeOrigin + before - Date.now()) < 1000);
+await new Promise((resolve) => setTimeout(resolve, 10));
+assert.ok(performance.now() > before);
+assert.equal(process.stdout.fd, 1);
+assert.equal(process.stderr.fd, 2);
+if (process.platform !== 'win32') assert.equal(process.kill(process.pid, 0), true);
+for (const fd of [0, 1, 2, -1, 1.5, 2 ** 31, '2', undefined]) {
+  assert.equal(isatty(fd), false);
+}
+"#,
+    );
+    let output = fixture.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn loads_and_caches_node_api_addons() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "addon.c",
+        r#"
+typedef struct napi_env__ *napi_env;
+typedef struct napi_value__ *napi_value;
+extern int napi_create_int32(napi_env, int, napi_value *);
+extern int napi_set_named_property(napi_env, napi_value, const char *, napi_value);
+
+napi_value napi_register_module_v1(napi_env env, napi_value exports) {
+    napi_value answer;
+    if (napi_create_int32(env, 42, &answer) != 0 ||
+        napi_set_named_property(env, exports, "answer", answer) != 0)
+        return 0;
+    return exports;
+}
+"#,
+    );
+    let compiled = Command::new("cc")
+        .current_dir(&fixture.0)
+        .args(["-shared", "-fPIC", "addon.c", "-o", "addon.node"])
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{}", stderr(&compiled));
+    fs::create_dir(fixture.0.join("directory")).unwrap();
+    fs::copy(
+        fixture.0.join("addon.node"),
+        fixture.0.join("directory/index.node"),
+    )
+    .unwrap();
+    fixture.write("invalid.node", "not a shared library");
+    fixture.write(
+        "main.cjs",
+        r#"
+const assert = require('node:assert/strict');
+const addon = require('./addon.node');
+assert.equal(addon.answer, 42);
+assert.equal(require('./addon.node'), addon);
+assert.equal(require('./addon'), addon);
+assert.equal(require('./directory').answer, 42);
+assert.throws(() => require('./invalid.node'), { code: 'ERR_DLOPEN_FAILED' });
+const moduleObject = { exports: {} };
+process.dlopen(moduleObject, './addon.node');
+assert.equal(moduleObject.exports.answer, 42);
+"#,
+    );
+    let output = fixture.run(&["main.cjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn resolves_package_import_aliases() {
+    let fixture = Fixture::new();
+    fixture.write("package.json", r##"{"imports":{"#mode":{"import":"./esm.mjs","require":"./cjs.cjs"},"#lib/*":"./lib/*.mjs"}}"##);
+    fixture.write("esm.mjs", "export default 'import';");
+    fixture.write("cjs.cjs", "module.exports = 'require';");
+    fixture.write("lib/value.mjs", "export default 'pattern';");
+    fixture.write("main.mjs", r#"
+import assert from 'node:assert/strict';
+import value from '#mode';
+import pattern from '#lib/value';
+import { createRequire } from 'node:module';
+import { formatWithOptions, isDeepStrictEqual, parseEnv, stripVTControlCharacters, styleText, types } from 'node:util';
+const require = createRequire(import.meta.url);
+assert.equal(value, 'import');
+assert.equal(require('#mode'), 'require');
+assert.equal(pattern, 'pattern');
+assert.throws(() => require('#missing'), { code: 'ERR_PACKAGE_IMPORT_NOT_DEFINED' });
+assert.equal(styleText(['red', 'bold'], 'text', { validateStream: false }), '\x1b[31m\x1b[1mtext\x1b[22m\x1b[39m');
+assert.equal(stripVTControlCharacters('\x1b[31mtext\x1b[39m'), 'text');
+assert.equal(formatWithOptions({ depth: 0 }, '%O', { a: { b: 1 } }), '{ a: [Object] }');
+assert.ok(isDeepStrictEqual({ a: [1] }, { a: [1] }));
+assert.deepEqual(parseEnv('VAR="a#b"\nEMPTY=\n'), { VAR: 'a#b', EMPTY: '' });
+assert.ok(types.isAnyArrayBuffer(new ArrayBuffer(0)));
+assert.ok(!types.isAnyArrayBuffer(new Uint8Array(0)));
+"#);
+    let output = fixture.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn vite_runtime_primitives() {
+    let fixture = Fixture::new();
+    fixture.check(
+        r#"
+const { once } = require('node:events');
+const { MessageChannel } = require('node:worker_threads');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { port1, port2 } = new MessageChannel();
+const received = once(port2, 'message');
+const message = { value: 42 };
+port1.postMessage(message);
+message.value = 0;
+const target = new EventTarget();
+target.addEventListener('custom', (event) => assert.equal(event.detail, 42), { once: true });
+target.dispatchEvent(new CustomEvent('custom', { detail: 42 }));
+assert.equal(require('node:crypto').hash('sha256', 'abc'),
+  'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+fs.writeFileSync('watched', 'a');
+const watcher = fs.watch('watched');
+const watchdog = setTimeout(() => { throw new Error('watch did not emit'); }, 2000);
+const change = once(watcher, 'change');
+fs.writeFileSync('watched', 'longer');
+Promise.all([received, change]).then(([[value], [event, filename]]) => {
+  assert.deepEqual(value, { value: 42 });
+  assert.equal(event, 'change');
+  assert.equal(filename, 'watched');
+  watcher.close();
+  port1.close();
+  port2.close();
+  clearTimeout(watchdog);
+});
+"#,
+    );
+}
+
+#[test]
+fn message_port_queues_messages_until_listener_is_added() {
+    let fixture = Fixture::new();
+    fixture.check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { MessageChannel } = require('node:worker_threads');
+const { port1, port2 } = new MessageChannel();
+const watchdog = setTimeout(() => { throw new Error('messages were not delivered'); }, 2000);
+port2.on('message', () => { throw new Error('removed listener was called'); });
+port2.removeAllListeners();
+port1.postMessage(1);
+port1.postMessage(2);
+setTimeout(async () => {
+  assert.deepEqual(await once(port2, 'message'), [1]);
+  assert.deepEqual(await once(port2, 'message'), [2]);
+  port1.close();
+  port2.close();
+  clearTimeout(watchdog);
+}, 25);
+"#,
+    );
+}
+
+#[test]
+fn watch_file_reports_current_and_previous_stats() {
+    let fixture = Fixture::new();
+    fixture.check(
+        r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const filename = 'watched';
+fs.writeFileSync(filename, 'a');
+const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
+const discarded = () => { throw new Error('removed listener was called'); };
+const watcher = fs.watchFile(filename, { interval: 20 }, discarded);
+assert.equal(fs.watchFile(path.resolve(filename), (current, previous) => {
+  assert.ok(current instanceof fs.Stats);
+  assert.equal(current.size, 6);
+  assert.equal(previous.size, 1);
+  fs.unwatchFile(filename);
+  clearTimeout(watchdog);
+}), watcher);
+fs.unwatchFile(filename, discarded);
+fs.writeFileSync(filename, 'longer');
+"#,
+    );
+}
+
+#[test]
+fn watch_file_reports_bigint_stats() {
+    Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+fs.writeFileSync('watched', 'a');
+const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
+fs.watchFile('watched', { bigint: true, interval: 20 }, (current, previous) => {
+  assert.ok(!(current instanceof fs.Stats));
+  assert.equal(current.constructor.name, 'BigIntStats');
+  assert.ok(current.isFile());
+  assert.equal(current.mtime.getTime(), Number(current.mtimeMs));
+  assert.equal(current.size, 6n);
+  assert.equal(previous.size, 1n);
+  assert.equal(typeof current.ino, 'bigint');
+  assert.ok(current.mtimeNs > 0n);
+  assert.equal(current.mtimeMs, current.mtimeNs / 1000000n);
+  fs.unwatchFile('watched');
+  clearTimeout(watchdog);
+});
+fs.writeFileSync('watched', 'longer');
+"#,
+    );
+}
+
+#[test]
+fn watch_file_recreation_reports_last_present_stats() {
+    Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+fs.writeFileSync('watched', 'old');
+const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
+fs.watchFile('watched', { interval: 20 }, (current, previous) => {
+  assert.equal(previous.size, 3);
+  if (current.size === 0) fs.writeFileSync('watched', 'new!');
+  else {
+    assert.equal(current.size, 4);
+    fs.unwatchFile('watched');
+    clearTimeout(watchdog);
+  }
+});
+fs.unlinkSync('watched');
+"#,
+    );
+}
+
+#[test]
 fn async_hooks_tracks_resources_and_propagates_local_storage() {
     let fixture = Fixture::new();
     fixture.write(

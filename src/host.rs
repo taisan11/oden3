@@ -74,9 +74,36 @@ fn invoke<'s>(
             scope.enqueue_microtask(value.try_into().ok()?);
             return None;
         }
+        "processVersion" => js_string(scope, deno_node::NODE_VERSION),
+        "isAnyArrayBuffer" => v8::Boolean::new(
+            scope,
+            value.is_array_buffer() || value.is_shared_array_buffer(),
+        )
+        .into(),
+        "parseEnv" => {
+            let source = string(scope, value)?;
+            let result = v8::Object::new(scope);
+            deno_dotenv::parse_env_content_hook(&source, &mut |name, value| {
+                if let (Some(name), Some(value)) =
+                    (v8::String::new(scope, name), v8::String::new(scope, value))
+                {
+                    result.create_data_property(scope, name.into(), value.into());
+                }
+            });
+            result.into()
+        }
         "uptime" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
             v8::Number::new(scope, elapsed.as_secs_f64()).into()
+        }
+        "timeOrigin" => {
+            let origin = scope.get_slot::<Runtime>()?.time_origin;
+            v8::Number::new(scope, origin).into()
+        }
+        "isatty" => {
+            let fd = value.uint32_value(scope)?;
+            let is_terminal = scope.get_slot::<Runtime>()?.files.is_terminal(fd);
+            v8::Boolean::new(scope, is_terminal).into()
         }
         "hrtime" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
@@ -176,6 +203,21 @@ fn invoke<'s>(
             },
         ),
         "pid" => v8::Integer::new_from_unsigned(scope, std::process::id()).into(),
+        #[cfg(unix)]
+        "checkProcess" => {
+            let pid = value.int32_value(scope)?;
+            // Signal zero checks existence and permissions without sending a signal.
+            if unsafe { libc::kill(pid, 0) } == 0 {
+                v8::undefined(scope).into()
+            } else {
+                let code = match io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ESRCH) => "ESRCH",
+                    Some(libc::EPERM) => "EPERM",
+                    _ => "EINVAL",
+                };
+                js_string(scope, code)
+            }
+        }
         "ppid" => {
             let status = fs::read_to_string("/proc/self/status").ok();
             match status
@@ -331,6 +373,21 @@ fn invoke<'s>(
                 other => other,
             },
         ),
+        "osRelease" => {
+            let mut version = String::new();
+            #[cfg(unix)]
+            {
+                let mut info = std::mem::MaybeUninit::<libc::utsname>::uninit();
+                // SAFETY: uname initializes info on success, including a nul-terminated release.
+                if unsafe { libc::uname(info.as_mut_ptr()) } == 0 {
+                    let info = unsafe { info.assume_init() };
+                    version = unsafe { std::ffi::CStr::from_ptr(info.release.as_ptr()) }
+                        .to_string_lossy()
+                        .into_owned();
+                }
+            }
+            js_string(scope, &version)
+        }
         "hostname" => {
             let hostname = if cfg!(windows) {
                 std::env::var("COMPUTERNAME").unwrap_or_default()

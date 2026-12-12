@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork, openAddon) {
   'use strict';
 
   const ticks = [];
@@ -6,6 +6,7 @@
   const immediates = new Map();
   let immediateBatch = [];
   let immediateIndex = 0;
+  let nativeAddonLoaded = false;
   const legacyTimers = new WeakMap();
   const timerResources = new WeakMap();
   const refed = Symbol('refed');
@@ -178,6 +179,29 @@
     validateAbortOptions, abortError, setWebEvents, installFileStreams } =
     makeBuiltins(host, argv, timers, nextTick, execArgv);
   const asyncHooks = makeAsyncHooks(host, process, invalidArgumentValue);
+  delete globalThis.Deno;
+  delete globalThis.__bootstrap;
+  process.dlopen = (module, filename) => {
+    if (module === null || typeof module !== 'object') throw invalidArgumentValue('module', 'of type object', module);
+    if (typeof filename !== 'string') throw invalidArgumentValue('filename', 'of type string', filename);
+    const resources = new Map();
+    const active = [];
+    try {
+      module.exports = openAddon(path.resolve(filename), globalThis, (value) => Buffer.from(value),
+        dispatchUncaught,
+        (id, type, trigger, resource) => { resources.set(id, asyncHooks.init(type, resource, trigger || undefined)); },
+        (id) => { active.push(asyncHooks.enter(resources.get(id))); },
+        () => { active.pop()?.(); },
+        (id) => {
+          const record = resources.get(id);
+          if (record) asyncHooks.destroy(record);
+          resources.delete(id);
+        });
+      nativeAddonLoaded = true;
+    } catch (error) {
+      throw moduleError('ERR_DLOPEN_FAILED', error.message);
+    }
+  };
   builtins.async_hooks = asyncHooks.builtin;
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
@@ -203,6 +227,7 @@
   builtins.test = testBuiltin.test;
   builtins['test/reporters'] = testBuiltin.reporters;
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
+  globalThis.performance = builtins.perf_hooks.performance;
   globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer);
   Object.assign(globalThis, web.globals);
@@ -359,6 +384,84 @@
   }
   {
     const EventEmitter = builtins.events;
+    class MessagePort extends EventEmitter {
+      #peer;
+      #closed = false;
+      #referenced = true;
+      #started = false;
+      #queue = [];
+      #pending;
+      addListener(name, listener) {
+        super.addListener(name, listener);
+        if (name === 'message' && this.listenerCount(name) === 1) this.start();
+        return this;
+      }
+      on(name, listener) { return this.addListener(name, listener); }
+      prependListener(name, listener) {
+        super.prependListener(name, listener);
+        if (name === 'message' && this.listenerCount(name) === 1) this.start();
+        return this;
+      }
+      removeListener(name, listener) {
+        super.removeListener(name, listener);
+        if (name === 'message' && this.listenerCount(name) === 0) this.#started = false;
+        return this;
+      }
+      off(name, listener) { return this.removeListener(name, listener); }
+      removeAllListeners(...args) {
+        super.removeAllListeners(...args);
+        if ((!args.length || args[0] === 'message') && this.listenerCount('message') === 0) this.#started = false;
+        return this;
+      }
+      static pair() {
+        const port1 = new MessagePort(), port2 = new MessagePort();
+        port1.#peer = port2;
+        port2.#peer = port1;
+        return { port1, port2 };
+      }
+      postMessage(value, transfer) {
+        const peer = this.#peer;
+        if (this.#closed || peer.#closed) return;
+        peer.#queue.push(structuredClone(value, { transfer }));
+        peer.#schedule();
+      }
+      #schedule() {
+        if (this.#closed || !this.#started || this.#pending || !this.#queue.length) return;
+        this.#pending = timers.setImmediate(() => {
+          this.#pending = undefined;
+          if (!this.#closed && this.#started) {
+            const message = this.#queue.shift();
+            this.#schedule();
+            this.emit('message', message);
+          }
+        });
+        if (!this.#referenced) this.#pending.unref();
+      }
+      start() {
+        this.#started = true;
+        this.#schedule();
+      }
+      ref() {
+        this.#referenced = true;
+        this.#pending?.ref();
+      }
+      unref() {
+        this.#referenced = false;
+        this.#pending?.unref();
+      }
+      hasRef() { return this.#referenced; }
+      close() {
+        if (this.#closed) return;
+        this.#closed = true;
+        if (this.#pending) timers.clearImmediate(this.#pending);
+        this.#pending = undefined;
+        this.#queue.length = 0;
+        nextTick(() => this.emit('close'));
+      }
+    }
+    class MessageChannel {
+      constructor() { Object.assign(this, MessagePort.pair()); }
+    }
     class Worker extends EventEmitter {
       constructor(filename, options = {}) {
         super();
@@ -380,7 +483,7 @@
       }
     }
     builtins.worker_threads = {
-      Worker,
+      Worker, MessageChannel, MessagePort,
       isMainThread: host('workerThreads', 'isMainThread'),
       threadId: host('workerThreads', 'threadId'),
       parentPort: null,
@@ -712,6 +815,7 @@
     },
   };
   builtins.module = moduleBuiltin;
+  moduleBuiltin.Module = moduleBuiltin;
   moduleBuiltin.builtinModules = Object.keys(builtins).filter((name) => isBuiltin(name)).sort();
   moduleBuiltin._initPaths();
 
@@ -720,7 +824,8 @@
       case 'builtin': return builtins[resolve(id, process.cwd()).slice(5)];
       case 'module': return host('requireModule', id, descriptor);
       case 'json':
-      case 'commonjs': return load(id, parent, false, descriptor);
+      case 'commonjs':
+      case 'addon': return load(id, parent, false, descriptor);
       default: throw moduleError('ERR_UNKNOWN_MODULE_FORMAT', 'Unknown module format: ' + descriptor.format);
     }
   }
@@ -740,11 +845,12 @@
     const require = makeRequire(dirname, module, id);
     module.require = require;
     try {
-      if (descriptor?.format === 'json' || (!descriptor && filename.endsWith('.json'))) {
+      if (descriptor?.format === 'addon' || (!descriptor && filename.endsWith('.node'))) {
+        process.dlopen(module, filename);
+      } else if (descriptor?.format === 'json' || (!descriptor && filename.endsWith('.json'))) {
         module.exports = descriptor ? JSON.parse(descriptor.source.replace(/^\uFEFF/, '')) : parseJSON(filename);
       } else {
         if (!descriptor && isModule(filename)) throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename);
-        if (!descriptor && filename.endsWith('.node')) throw new Error('Unsupported module type: ' + filename);
         const source = descriptor ? descriptor.source : readText(filename);
         loadedCommonJSSources.set(module, source);
         const compiled = host('compile', id, source.replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, ''));
@@ -906,6 +1012,7 @@
       testBuiltin.check();
       return finishExit();
     }
+    if (operation === 'nativeAddonLoaded') return nativeAddonLoaded;
     if (operation === 'ticks') {
       for (let i = 0; i < ticks.length; ++i) {
         const { resource, callback, args } = ticks[i];

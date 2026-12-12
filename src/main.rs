@@ -8,6 +8,7 @@ mod subprocess;
 use std::{
     path::{Path, PathBuf, Prefix},
     process::ExitCode,
+    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 use v8::{Global, Local, PinScope, Value};
@@ -127,6 +128,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
 
 pub(crate) struct Runtime {
     start: Instant,
+    time_origin: f64,
     timers: builtins::timers::Deadlines,
     rejections: Vec<UnhandledRejection>,
     io: async_jobs::Jobs,
@@ -185,7 +187,23 @@ pub(crate) fn run_isolate(
         libc::umask(mask);
         mask
     };
-    let mut isolate = v8::Isolate::new(Default::default());
+    let mut engine = deno_core::JsRuntime::new(deno_core::RuntimeOptions {
+        extensions: vec![deno_napi::deno_napi::init(None)],
+        ..Default::default()
+    });
+    engine
+        .op_state()
+        .borrow_mut()
+        .put(deno_permissions::PermissionsContainer::allow_all(
+            std::sync::Arc::new(deno_permissions::RuntimePermissionDescriptorParser::new(
+                sys_traits::impls::RealSys,
+            )),
+        ));
+    let context = engine.main_context();
+    // The engine owns this isolate; Oden and the Node-API scheduler enter it
+    // on the same thread, using nested handle scopes.
+    let mut isolate =
+        unsafe { v8::Isolate::from_raw_isolate_ptr(engine.v8_isolate().as_raw_isolate_ptr()) };
     if let Some(ref control) = worker_control {
         control.set_handle(isolate.thread_safe_handle());
         if control.is_terminated() {
@@ -196,6 +214,15 @@ pub(crate) fn run_isolate(
     isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
     isolate.set_promise_reject_callback(on_rejection);
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
+    isolate.set_host_import_module_with_phase_dynamically_callback(
+        |scope, options, referrer, specifier, phase, attributes| {
+            if phase != v8::ModuleImportPhase::kEvaluation {
+                throw_error(scope, "Unsupported dynamic import phase");
+                return None;
+            }
+            esm::dynamic_import(scope, options, referrer, specifier, attributes)
+        },
+    );
     isolate.set_host_initialize_import_meta_object_callback(esm::initialize_import_meta);
     let io = match async_jobs::Jobs::new() {
         Ok(io) => io,
@@ -205,9 +232,14 @@ pub(crate) fn run_isolate(
             return (1, Some(msg));
         }
     };
+    let handle = io.handle();
+    let _guard = handle.enter();
     let exec_args = exec_argv.clone();
     isolate.set_slot(Runtime {
         start: Instant::now(),
+        time_origin: std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0),
         timers: Default::default(),
         rejections: Vec::new(),
         io,
@@ -238,10 +270,10 @@ pub(crate) fn run_isolate(
     });
 
     v8::scope!(let scope, &mut isolate);
-    let context = v8::Context::new(scope, Default::default());
+    let context = Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, context);
     v8::tc_scope!(let scope, scope);
-    match run(scope, &argv, &exec_args, eval_code.as_deref()) {
+    match run(scope, &argv, &exec_args, eval_code.as_deref(), &mut engine) {
         Some(code) => (code, None),
         None => {
             if let Some(code) = scope.get_slot::<Runtime>().and_then(|r| r.worker_exit_code) {
@@ -332,8 +364,7 @@ fn main() -> ExitCode {
 }
 
 fn initialize_v8() {
-    v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
-    v8::V8::initialize();
+    deno_core::JsRuntime::init_platform(Some(v8::new_default_platform(0, false).make_shared()));
 }
 
 #[path = "vendor/node_streams.rs"]
@@ -344,6 +375,7 @@ fn run(
     argv: &[String],
     exec_args: &[String],
     eval_code: Option<&str>,
+    engine: &mut deno_core::JsRuntime,
 ) -> Option<u8> {
     let entry = argv.get(1).map(String::as_str).unwrap_or("[eval]");
     let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
@@ -403,6 +435,12 @@ fn run(
     let origin = crate::origin(scope, "oden3:http", false)?;
     let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
+    let addon_loader = Local::new(
+        scope,
+        engine
+            .execute_script("oden3:addons", "Deno.core.ops.op_napi_open")
+            .ok()?,
+    );
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
     let exec_args: Vec<_> = exec_args.iter().map(|arg| js_string(scope, arg)).collect();
@@ -427,6 +465,7 @@ fn run(
             js_exec_args.into(),
             serve,
             network,
+            addon_loader,
         ],
     )?)
     .ok()?;
@@ -459,6 +498,7 @@ fn run(
     let destroy = js_string(scope, "destroyAsyncResources");
     let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
+    let native_addon_loaded = js_string(scope, "nativeAddonLoaded");
     loop {
         if scope
             .get_slot::<Runtime>()
@@ -527,6 +567,21 @@ fn run(
             continue;
         }
 
+        let native_pending = if step.call(scope, nil, &[native_addon_loaded])?.is_true() {
+            match engine
+                .poll_event_loop(&mut Context::from_waker(Waker::noop()), Default::default())
+            {
+                Poll::Pending => true,
+                Poll::Ready(Ok(())) => false,
+                Poll::Ready(Err(error)) => {
+                    throw_error(scope, &error.to_string());
+                    return None;
+                }
+            }
+        } else {
+            false
+        };
+
         if let Some(completion) = scope.get_slot_mut::<Runtime>().unwrap().io.ready() {
             completion.resolve(scope)?;
             emitted_before_exit = false;
@@ -543,6 +598,13 @@ fn run(
         }
         let is_worker = !scope.get_slot::<Runtime>().unwrap().is_main_thread;
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
+        let timeout = if native_pending {
+            Some(timeout.map_or(Duration::from_millis(5), |d| {
+                d.min(Duration::from_millis(5))
+            }))
+        } else {
+            timeout
+        };
         let io = &mut scope.get_slot_mut::<Runtime>().unwrap().io;
         if io.is_pending() || (timeout.is_some() && io.is_any_pending()) {
             let io_timeout = if is_worker {
@@ -557,6 +619,9 @@ fn run(
                 emitted_before_exit = false;
             }
         } else if let Some(timeout) = timeout {
+            if native_pending {
+                scope.get_slot_mut::<Runtime>()?.io.poll();
+            }
             let sleep_dur = if is_worker {
                 timeout.min(Duration::from_millis(20))
             } else {

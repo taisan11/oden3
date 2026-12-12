@@ -74,22 +74,26 @@
     return !!batch.length;
   }
 
-  function run(record, callback, receiver, args) {
+  function enter(record) {
+    if (!record) return;
     const previous = current;
     const previousContext = getContext();
     current = record;
     setContext(record.context);
-    try {
-      emit('before', record);
+    emit('before', record);
+    return () => {
       try {
-        return Reflect.apply(callback, receiver, args);
-      } finally {
         emit('after', record);
+      } finally {
+        current = previous;
+        setContext(previousContext);
       }
-    } finally {
-      current = previous;
-      setContext(previousContext);
-    }
+    };
+  }
+  function run(record, callback, receiver, args) {
+    const leave = enter(record);
+    try { return Reflect.apply(callback, receiver, args); }
+    finally { leave(); }
   }
 
   function promiseRecord(promise, trigger) {
@@ -298,6 +302,6 @@
     builtin: { AsyncLocalStorage, AsyncResource, createHook,
       executionAsyncId: () => current.id, triggerAsyncId: () => current.trigger,
       executionAsyncResource: () => current.resource },
-    init, run, destroy, flushDestroy, runRejection,
+    init, enter, run, destroy, flushDestroy, runRejection,
   };
 })
