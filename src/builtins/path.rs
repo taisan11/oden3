@@ -14,6 +14,10 @@ fn argument(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u16
         Err(_) => {
             let message = v8::String::new(scope, "Expected a string")?;
             let error = v8::Exception::type_error(scope, message);
+            let object = Local::<v8::Object>::try_from(error).ok()?;
+            let key = js_string(scope, "code");
+            let code = js_string(scope, "ERR_INVALID_ARG_TYPE");
+            object.set(scope, key, code)?;
             scope.throw_exception(error);
             None
         }
@@ -238,13 +242,10 @@ impl Style {
                 } else {
                     vec![]
                 };
-                let dir = if base.is_empty() {
-                    path.len().checked_sub(1)
-                } else {
-                    path.windows(base.len())
-                        .rposition(|part| part == base)
-                        .and_then(|i| i.checked_sub(1))
-                };
+                let dir = (!base.is_empty())
+                    .then(|| path.windows(base.len()).rposition(|part| part == base))
+                    .flatten()
+                    .and_then(|i| i.checked_sub(1));
                 (
                     root.clone(),
                     dir.filter(|&i| i > 0).map_or(root, |i| path[..i].to_vec()),
@@ -455,6 +456,28 @@ pub fn dispatch<'s>(
             let cwd = cwd(scope)?;
             js_units(scope, &style.relative(&path, &to, &cwd))
         }
+        "glob" => {
+            let pattern = argument(scope, args.get(4))?;
+            let windows = matches!(style, Style::Windows);
+            let normalize = |units: &[u16]| {
+                let text = String::from_utf16_lossy(units);
+                if windows {
+                    text.replace('\\', "/")
+                } else {
+                    text
+                }
+            };
+            let path = normalize(&path);
+            let pattern = normalize(&pattern);
+            let matched = globset::GlobBuilder::new(&pattern)
+                .literal_separator(true)
+                .backslash_escape(!windows)
+                .allow_unclosed_class(true)
+                .build()
+                .and_then(|glob| globset::GlobSetBuilder::new().add(glob).build())
+                .is_ok_and(|set| set.is_match(path));
+            Some(v8::Boolean::new(scope, matched).into())
+        }
         "namespace" => {
             let resolved = style
                 .resolve([Ok::<_, ()>(path.clone()), cwd(scope).ok_or(())].into_iter())
@@ -469,8 +492,10 @@ pub fn dispatch<'s>(
             } else if has_drive(&resolved) && resolved.get(2) == Some(&BACKSLASH) {
                 let result = "\\\\?\\".encode_utf16().chain(resolved).collect::<Vec<_>>();
                 js_units(scope, &result)
-            } else {
+            } else if resolved.len() <= 2 {
                 Some(value)
+            } else {
+                js_units(scope, &resolved)
             }
         }
         _ => None,

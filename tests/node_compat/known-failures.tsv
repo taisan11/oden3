@@ -91,14 +91,10 @@ node	node/parallel/test-os-process-priority.js	missing-api	TypeError: Cannot rea
 node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
 node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
-node	node/parallel/test-path-glob.js	missing-api	TypeError: path[platform].matchesGlob is not a function
 node	node/parallel/test-path-join.js	behavior-mismatch	AssertionError:
-node	node/parallel/test-path-makelong.js	behavior-mismatch	AssertionError: '\\\\?\\foo' strictEqual '\\\\?\\foo\\
 node	node/parallel/test-path-normalize.js	behavior-mismatch	AssertionError: '??\\D:\\Test' strictEqual '.\\??\\D:\\Test
-node	node/parallel/test-path-parse-format.js	behavior-mismatch	AssertionError: TypeError: Expected a string
 node	node/parallel/test-path-resolve.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
-node	node/parallel/test-path.js	behavior-mismatch	AssertionError: TypeError: Expected a string
 node	node/parallel/test-process-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-process-available-memory.js	missing-api	TypeError: process.availableMemory is not a function
@@ -248,8 +244,7 @@ bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tes
 bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
 bun-esm	bun/path/extname.test.js	module-interop	Error: path.extname: general: __filename is not defined
 direct	bun/path/matches-glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/path/parse-format.test.js	behavior-mismatch	Error: path.parse: general: TypeError: Expected a string
-bun-esm	bun/path/path.test.js	behavior-mismatch	Error: path: errors: TypeError: Expected a string
+bun-esm	bun/path/parse-format.test.js	behavior-mismatch	Error: path.parse: general: TypeError: The "pathObject" argument must be of type object
 bun-esm	bun/path/posix-relative-on-windows.test.js	upstream-harness	Error: path.posix.relative: test.skipIf is not a function
 bun-esm	bun/path/to-namespaced-path.test.js	module-interop	SyntaxError: The requested module './common/fixtures.js' does not provide an export named 'default
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from

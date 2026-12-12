@@ -1,10 +1,6 @@
 (function (host, argv, timers, nextTick) {
   'use strict';
 
-  function str(value) {
-    if (typeof value !== 'string') throw new TypeError('Expected a string');
-    return value;
-  }
   function makePath(windows) {
     const call = (op, value, extra) => host('path', windows, op, value, extra);
     const sep = windows ? '\\' : '/';
@@ -19,19 +15,27 @@
       join: (...values) => call('join', values),
       relative: (from, to) => call('relative', from, to),
       parse: (value) => call('parse', value),
-      format({ root = '', dir = '', base, name = '', ext = '' }) {
+      format(pathObject) {
+        if (pathObject === null || typeof pathObject !== 'object') throw invalidArgumentValue('pathObject', 'of type object', pathObject);
+        const { root = '', dir = '', base, name = '', ext = '' } = pathObject;
         const folder = dir || root;
         const file = base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext;
         return windows ? folder + (folder && folder !== root ? sep : '') + file :
           folder ? folder + (folder === root ? '' : sep) + file : file;
       },
       toNamespacedPath: (value) => windows && typeof value === 'string' && value ? call('namespace', value) : value,
+      matchesGlob(value, pattern) {
+        if (typeof value !== 'string') throw invalidArgumentValue('path', 'of type string', value);
+        if (typeof pattern !== 'string') throw invalidArgumentValue('pattern', 'of type string', pattern);
+        return call('glob', value, pattern);
+      },
     };
   }
-  const path = makePath(false);
+  const posix = makePath(false);
   const win32 = makePath(true);
-  path.posix = win32.posix = path;
-  path.win32 = win32.win32 = win32;
+  posix.posix = win32.posix = posix;
+  posix.win32 = win32.win32 = win32;
+  const path = host('platform') === 'win32' ? win32 : posix;
 
   function unescapeQuery(value) {
     return host('querystring', 1, value);
@@ -1496,7 +1500,7 @@
     EOL: host('osEol'),
   };
   const builtins = {
-    console, process, path, 'path/posix': path, 'path/win32': win32, fs, 'fs/promises': promises, timers,
+    console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
     querystring, url,
     events: EventEmitter, util, os, buffer: { Buffer, SlowBuffer, kMaxLength }, assert, 'assert/strict': assertStrict,
   };

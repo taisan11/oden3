@@ -526,6 +526,26 @@ fn filesystem_path_and_buffers() {
 }
 
 #[test]
+fn path_namespaces_and_globs() {
+    let f = Fixture::new();
+    f.check(r#"
+        const assert = require('node:assert/strict');
+        const posix = require('node:path/posix');
+        const win = require('node:path/win32');
+        const path = require('node:path');
+        assert.strictEqual(path, process.platform === 'win32' ? win : posix);
+        assert.deepStrictEqual(posix.parse('///'), {root: '/', dir: '/', base: '', ext: '', name: ''});
+        assert.strictEqual(win.toNamespacedPath('\\\\?\\c:\\Windows/System'), '\\\\?\\c:\\Windows\\System');
+        assert.strictEqual(win.toNamespacedPath('\\\\server\\share'), '\\\\?\\UNC\\server\\share\\');
+        assert.strictEqual(posix.toNamespacedPath('/x/y'), '/x/y');
+        assert(win.matchesGlob('src\\nested\\app.js', 'src/**/app.[jt]s'));
+        assert(posix.matchesGlob('src/app.ts', 'src/*.{js,ts}'));
+        assert(!posix.matchesGlob('src/nested/app.ts', 'src/*.ts'));
+        assert.throws(() => win.matchesGlob('src', null), {code: 'ERR_INVALID_ARG_TYPE'});
+    "#);
+}
+
+#[test]
 fn process_builtins_and_event_loop() {
     let f = Fixture::new();
     let output = f.check(r#"
