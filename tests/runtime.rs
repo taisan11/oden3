@@ -761,6 +761,78 @@ fn esm_dynamic_imports_and_shared_cache() {
 }
 
 #[test]
+fn esm_import_meta_is_bound_to_the_defining_module() {
+    let f = Fixture::new();
+    f.write(
+        "nested # %/dep.mjs",
+        "export const meta = import.meta; export const { resolve } = import.meta;",
+    );
+    f.write(
+        "node_modules/sample/package.json",
+        r#"{"exports":{"require":"./cjs.cjs","import":"./esm.mjs"}}"#,
+    );
+    f.write(
+        "node_modules/sample/cjs.cjs",
+        "throw Error('wrong condition');",
+    );
+    f.write(
+        "node_modules/sample/esm.mjs",
+        "throw Error('resolution loaded a module');",
+    );
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import { dirname, join } from 'node:path';
+        import { fileURLToPath, pathToFileURL } from 'node:url';
+        import { meta, resolve } from './nested # %/dep.mjs';
+
+        assert.strictEqual(Object.getPrototypeOf(import.meta), null);
+        assert.strictEqual(import.meta, import.meta);
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(import.meta, 'url'), {
+          value: pathToFileURL(process.argv[1]).href, writable: true, enumerable: true, configurable: true,
+        });
+        assert.strictEqual(import.meta.filename, process.argv[1]);
+        assert.strictEqual(import.meta.dirname, dirname(process.argv[1]));
+        assert.strictEqual(import.meta.main, true);
+        assert.strictEqual(meta.main, false);
+        assert.strictEqual(meta.filename, join(import.meta.dirname, 'nested # %', 'dep.mjs'));
+        assert.strictEqual(meta.dirname, dirname(meta.filename));
+        assert.strictEqual(fileURLToPath(meta.url), meta.filename);
+        assert(meta.url.endsWith('/nested%20%23%20%25/dep.mjs'));
+        assert.strictEqual(resolve.name, 'resolve');
+        assert.strictEqual(resolve.length, 1);
+        assert.throws(() => new resolve('./dep.mjs'), TypeError);
+        assert.throws(() => resolve(Symbol()), TypeError);
+        assert.throws(() => resolve('not-an-installed-package'), TypeError);
+        assert.strictEqual(resolve({ toString: () => '../main.mjs' }), import.meta.url);
+        assert.strictEqual(resolve('./not there?#part'), new URL('./not there?#part', meta.url).href);
+        assert.strictEqual(resolve('/root/item'), 'file:///root/item');
+        assert.strictEqual(resolve('https://EXAMPLE.com/foo/../bar'), 'https://example.com/bar');
+        assert.strictEqual(resolve('data:text/javascript,export{}'), 'data:text/javascript,export{}');
+        assert.strictEqual(resolve('path'), 'node:path');
+        assert.strictEqual(resolve('node:path'), 'node:path');
+        assert.strictEqual(resolve('sample'), pathToFileURL(join(import.meta.dirname, 'node_modules/sample/esm.mjs')).href);
+        assert.strictEqual((await import(import.meta.resolve('./nested%20%23%20%25/dep.mjs'))).meta, meta);
+        meta.url = 'changed';
+        assert.strictEqual(resolve('../main.mjs'), import.meta.url);
+        console.log('import.meta ok');
+        "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "import.meta ok\n");
+
+    f.write(
+        "main.cjs",
+        "import('./nested # %/dep.mjs').then(({ meta }) => console.log(meta.main));",
+    );
+    let output = f.run(&["main.cjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "false\n");
+}
+
+#[test]
 fn esm_errors_and_idle_top_level_await() {
     let f = Fixture::new();
     f.write("legacy.cjs", "throw Error('CJS evaluation failed');");
@@ -1168,6 +1240,12 @@ fn package_exports_and_scoped_module_types() {
         assert.equal((await import('pkg')).default, 42);
         try { await import('pkg/features/private'); assert.fail(); }
         catch (error) { assert.equal(error.code, 'ERR_PACKAGE_PATH_NOT_EXPORTED'); }
+        assert.throws(() => import.meta.resolve('pkg/features/private'), (error) =>
+          error instanceof TypeError &&
+          error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' &&
+          error.message.startsWith('Package subpath ./features/private is not exported by '));
+        assert.throws(() => import.meta.resolve('pkg/invalid'), (error) =>
+          error instanceof TypeError && error.code === 'ERR_INVALID_PACKAGE_TARGET');
         console.log('package esm ok');
     "#,
     );
