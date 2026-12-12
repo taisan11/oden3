@@ -1106,6 +1106,7 @@ dependencies = [
  "scrypt",
  "sha1",
  "sha2",
+ "socket2",
  "subtle",
  "tempfile",
  "tokio",

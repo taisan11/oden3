@@ -304,7 +304,10 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
       if (url.pathname === '/cancel') {
         request.signal.addEventListener('abort', onDisconnect, { once: true });
         return new Response(new ReadableStream({
-          start(output) { output.enqueue(new Uint8Array([1])); },
+          async pull(output) {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            output.enqueue(new Uint8Array(1024).fill(1));
+          },
           cancel() { onCancel(); },
         }));
       }
@@ -438,11 +441,12 @@ server.finished.then(() => clearTimeout(watchdog));
 }
 
 #[test]
-fn oden_serve_aborts_when_client_leaves_an_unread_upload() {
+fn oden_serve_aborts_when_client_resets_an_unread_upload() {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpStream,
         process::Stdio,
+        time::Duration,
     };
 
     let fixture = Fixture::new();
@@ -483,11 +487,67 @@ server.finished.then(() => clearTimeout(watchdog));
     output.read_line(&mut line).unwrap();
     assert_eq!(line, "waiting for abort\n");
     client.write_all(&[b'a'; 16384]).unwrap();
+    socket2::SockRef::from(&client)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
     drop(client);
     line.clear();
     output.read_line(&mut line).unwrap();
     assert!(child.wait().unwrap().success());
     assert_eq!(line, "aborted\n");
+}
+
+#[test]
+fn oden_serve_replies_after_client_half_closes_without_reading_upload() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::{Shutdown, TcpStream},
+        process::Stdio,
+        time::Duration,
+    };
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000).unref();
+const server = Oden.serve({
+  port: 0,
+  onListen({ port }) { console.log(port); },
+  async fetch(request) {
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    if (request.signal.aborted) throw new Error('write half-close aborted the request');
+    server.stop();
+    return new Response('done', { headers: { 'Content-Length': '4' } });
+  },
+});
+server.finished.then(() => clearTimeout(watchdog));
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let port = line.trim().parse::<u16>().unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ndata")
+        .unwrap();
+    client.shutdown(Shutdown::Write).unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response:?}");
+    assert!(response.ends_with("\r\n\r\ndone"), "{response:?}");
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]

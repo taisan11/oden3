@@ -211,30 +211,24 @@ async fn exchange(
 }
 
 #[cfg(unix)]
-async fn peer_closed(socket: std::net::TcpStream) -> io::Result<()> {
+async fn peer_error(socket: std::net::TcpStream) -> io::Result<()> {
     use tokio::io::unix::AsyncFd;
 
     // SAFETY: this registration owns the cloned socket and its descriptor cannot change.
-    let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE)? };
-    loop {
-        let mut event = socket.readable().await?;
-        if event.ready().is_read_closed() || event.ready().is_error() {
-            return Ok(());
-        }
-        // Ignore data readiness on this separate registration; Hyper owns the reads.
-        event.clear_ready();
-    }
+    let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::ERROR)? };
+    let _event = socket.ready(Interest::ERROR).await?;
+    Ok(())
 }
 
 #[cfg(not(unix))]
-async fn peer_closed(socket: std::net::TcpStream) -> io::Result<()> {
+async fn peer_error(socket: std::net::TcpStream) -> io::Result<()> {
     let socket = tokio::net::TcpStream::from_std(socket)?;
     loop {
-        let ready = socket.ready(Interest::READABLE | Interest::ERROR).await?;
-        if ready.is_read_closed() || ready.is_error() {
+        let ready = socket.ready(Interest::WRITABLE | Interest::ERROR).await?;
+        if ready.is_write_closed() || ready.is_error() {
             return Ok(());
         }
-        // Read readiness stays cached until I/O, but close notifications can arrive separately.
+        // Writable readiness stays cached, but a write-side failure can arrive separately.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
@@ -253,7 +247,7 @@ async fn serve_connection(
     let service =
         service_fn(move |request| exchange(request, address, incoming.clone(), peer_state.clone()));
     let mut builder = http1::Builder::new();
-    builder.timer(TokioTimer::new());
+    builder.half_close(true).timer(TokioTimer::new());
     let connection = builder.serve_connection(TokioIo::new(stream), service);
     tokio::pin!(connection);
     let serve = async {
@@ -265,12 +259,17 @@ async fn serve_connection(
             result = &mut connection => result,
         }
     };
+    let watch = async {
+        if peer_error(peer).await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
     // Hyper can stop polling reads when the application hasn't pulled the request body.
     let result = tokio::select! {
         result = serve => result.map_err(io::Error::other),
-        result = peer_closed(peer) => {
+        _ = watch => {
             disconnected.cancel();
-            result
+            Ok(())
         }
     };
     if result.is_err() {
