@@ -1262,6 +1262,7 @@ fn node_test_root_after_can_close_a_live_interval() {
         r#"
         const { before, after, test } = require('node:test');
         let interval;
+        setTimeout(() => process.exit(1), 2000).unref();
         before(() => { interval = setInterval(() => {}, 10); });
         after(() => { clearInterval(interval); console.log('cleaned up'); });
         test('case', () => {});
@@ -1317,6 +1318,26 @@ fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     let output = f.run(&["--test", "missing.test.js"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).starts_with("Could not find"));
+}
+
+#[test]
+fn node_test_cli_timeout_applies_per_test_not_per_file() {
+    let f = Fixture::new();
+    f.write(
+        "each-timeout.js",
+        r#"
+        const { after, test } = require('node:test');
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        after(() => console.log('cleaned up'));
+        for (let i = 0; i < 3; i++) test('within budget ' + i, () => delay(50));
+        test('timeout override', { timeout: 1000 }, () => delay(150));
+        "#,
+    );
+    let output = f.run(&["--test", "--test-timeout=100", "each-timeout.js"]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    let report = stdout(&output);
+    assert!(report.contains("within budget 2") && report.contains("timeout override"));
+    assert!(report.contains("cleaned up"));
 }
 
 #[test]

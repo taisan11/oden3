@@ -17,6 +17,8 @@
   delete process.env.ODEN3_TEST_EVENTS;
   const onlyTests = process.env.ODEN3_TEST_ONLY === '1';
   delete process.env.ODEN3_TEST_ONLY;
+  const defaultTimeout = process.env.ODEN3_TEST_TIMEOUT ? Number(process.env.ODEN3_TEST_TIMEOUT) : undefined;
+  delete process.env.ODEN3_TEST_TIMEOUT;
   const selection = process.env.ODEN3_TEST_SELECTION;
   delete process.env.ODEN3_TEST_SELECTION;
   const [namePatterns, skipPatterns] = selection ? JSON.parse(selection).map(
@@ -420,7 +422,7 @@
           cwd,
           env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', ODEN3_TEST_EVENTS: token,
             NODE_TEST_WORKER_ID: String(workerId), ODEN3_TEST_ONLY: only ? '1' : '0',
-            ODEN3_TEST_SELECTION: serializedPatterns },
+            ODEN3_TEST_SELECTION: serializedPatterns, ODEN3_TEST_TIMEOUT: timeout == null ? '' : String(timeout) },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
         active.add(child);
@@ -461,11 +463,6 @@
           stderr += chunk;
           send('test:stderr', { file, message: chunk });
         });
-        let timedOut = false;
-        const timer = timeout != null && timeout !== Infinity ? timers.setTimeout(() => {
-          timedOut = true;
-          child.kill();
-        }, timeout) : undefined;
         try {
           const code = await new Promise((resolve, reject) => {
             child.once('error', reject);
@@ -475,14 +472,12 @@
           if (code !== 0) {
             success = false;
             if (!reportedFailure) send('test:fail', { name: path, file, line: 1, column: 1, nesting: 0, details: {
-              error: timedOut ? testError('test timed out after ' + timeout + 'ms', 'testTimeoutFailure') :
-                testError(stderr.trim() || 'test process failed', 'testCodeFailure'),
+              error: testError(stderr.trim() || 'test process failed', 'testCodeFailure'),
             } });
           } else if (includeEmpty && !reportedResult) {
             send('test:pass', { name: path, file, line: 1, column: 1, nesting: 0, details: { type: 'test' } });
           }
         } finally {
-          timers.clearTimeout(timer);
           active.delete(child);
         }
       }
@@ -648,7 +643,7 @@
     try {
       return await Promise.race([work(), new Promise((_, reject) => {
         timer = timers.setTimeout(() => {
-          const error = new Error('Test timed out');
+          const error = testError('test timed out after ' + timeout + 'ms', 'testTimeoutFailure');
           reject(error);
           onTimeout?.(error);
         }, timeout);
@@ -872,7 +867,7 @@
         await withTimeout(async () => {
           for (const ancestor of parents) await runHooks(ancestor, 'beforeEach', entry.context);
           await work();
-        }, entry.options.timeout, error => entry.controller.abort(error));
+        }, entry.options.timeout ?? defaultTimeout, error => entry.controller.abort(error));
       }
     } catch (error) { failure = { error }; }
     if (!failure && entry.failedChildren) {
