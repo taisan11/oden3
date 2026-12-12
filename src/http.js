@@ -136,6 +136,7 @@
   const crlf = Buffer.from('\r\n');
   const separator = Buffer.from('\r\n\r\n');
   const hangUp = () => error('ECONNRESET', 'socket hang up');
+  const bodyComplete = Symbol('bodyComplete');
 
   function receive(socket, request, onHead, onError, emptyBody = false) {
     let pending = Buffer.alloc(0);
@@ -159,7 +160,14 @@
       socket.removeListener('error', failed);
       socket.removeListener('close', closed);
     };
-    function finish() { cleanup(); message?.end(); }
+    function finish() {
+      cleanup();
+      if (message) {
+        message[bodyComplete] = true;
+        message.end();
+        message.emit(bodyComplete);
+      }
+    }
     function closed() { failed(hangUp()); }
     function failed(reason) {
       if (finished) return;
@@ -323,7 +331,8 @@
       this.socket.end(Buffer.concat([Buffer.from(start + this.headers.lines() + '\r\n', 'latin1'),
         hasBody ? body : Buffer.alloc(0)]), (reason) => {
         callback(reason);
-        this.socket.destroy();
+        if (reason || this.req[bodyComplete]) this.socket.destroy();
+        else this.req.once(bodyComplete, () => this.socket.destroy());
       });
     }
   }

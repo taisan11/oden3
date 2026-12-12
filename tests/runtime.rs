@@ -864,6 +864,44 @@ fn http_server_closes_after_final_response_with_half_open_client() {
 }
 
 #[test]
+fn http_server_drains_upload_after_early_final_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not drain the upload'); }, 2000);
+        let client;
+        let upload = '';
+        let uploadEnded = false;
+        const server = http.createServer((req, res) => {
+          req.on('data', (chunk) => { upload += chunk; });
+          req.on('aborted', () => { throw Error('upload aborted'); });
+          req.on('end', () => {
+            assert.equal(upload, 'abc');
+            uploadEnded = true;
+          });
+          res.end('ok');
+          server.close(() => {
+            assert(uploadEnded);
+            assert(client.writable);
+            clearTimeout(deadline);
+            client.destroy();
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect({
+            port: server.address().port, host: '127.0.0.1', allowHalfOpen: true,
+          }, () => client.write(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\na',
+          ));
+          client.once('data', () => setImmediate(() => client.write('bc')));
+        });
+        "#,
+    );
+}
+
+#[test]
 fn net_server_closes_after_unread_socket_reaches_eof() {
     Fixture::new().check(
         r#"
