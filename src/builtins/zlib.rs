@@ -41,7 +41,10 @@ struct Gunzip {
 impl Gunzip {
     fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
         let has_data = !data.is_empty();
-        let mut member = self.member.take().unwrap();
+        let mut member = self
+            .member
+            .take()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "gzip decoder has failed"))?;
         while !data.is_empty() && !self.padded {
             let consumed = member.write(data)?;
             if consumed != 0 {

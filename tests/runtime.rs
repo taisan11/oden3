@@ -1589,9 +1589,10 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
         await ended;
         const reason = new Error('already aborted');
         const options = { signal: AbortSignal.abort(reason) };
-        for (const stream of [zlib.createGzip(options), crypto.createHash('sha256', options),
-          crypto.createHmac('sha256', 'key', options)]) {
-          const error = await new Promise(resolve => stream.on('error', resolve));
+        const aborted = [zlib.createGzip(options), crypto.createHash('sha256', options),
+          crypto.createHmac('sha256', 'key', options)];
+        const errors = await Promise.all(aborted.map(stream => new Promise(resolve => stream.on('error', resolve))));
+        for (const error of errors) {
           assert.strictEqual(error.name, 'AbortError');
           assert.strictEqual(error.code, 'ABORT_ERR');
           assert.strictEqual(error.cause, reason);
