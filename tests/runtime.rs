@@ -650,6 +650,27 @@ fn client_proxy_routing_restores_configuration_and_honors_bypass() {
 }
 
 #[test]
+fn http_server_listens_on_numeric_string_port() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const first = http.createServer();
+        first.listen(0, '127.0.0.1', () => {
+          const port = first.address().port;
+          const second = http.createServer();
+          first.close(() => {
+            second.listen(String(port), '127.0.0.1', () => {
+              assert.equal(second.address().port, port);
+              second.close();
+            });
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_incoming_message_starts_with_empty_headers_and_trailers() {
     Fixture::new().check(
         r#"

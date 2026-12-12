@@ -1045,7 +1045,9 @@
         if (args[0].host) hostAddr = args[0].host;
         if (typeof args[1] === 'function') cb = args[1];
       } else {
-        if (typeof args[0] === 'number') port = args[0];
+        if (typeof args[0] === 'number' || (typeof args[0] === 'string' && Number(args[0]) >= 0)) {
+          port = Number(args[0]);
+        }
         if (typeof args[1] === 'string') {
           hostAddr = args[1];
           if (typeof args[2] === 'function') cb = args[2];
