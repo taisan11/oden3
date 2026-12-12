@@ -1970,13 +1970,12 @@ parallel/test-http-server-close-idle-connections-pre-request.js	FAIL	missing-api
 parallel/test-http-server-close-idle-pending-response.js	FAIL	missing-api-or-behavior
 parallel/test-http-server-close-idle-wait-response.js	FAIL	missing-api-or-behavior
 parallel/test-http-server-close-idle.js	FAIL	timeout
-parallel/test-http-server-close-timeout.js	FAIL	assertion-mismatch
+parallel/test-http-server-close-timeout.js	FAIL	timeout
 parallel/test-http-server-close-when-idle.js	FAIL	missing-api-or-behavior
 parallel/test-http-server-connection-list-when-close-deferred.js	FAIL	missing-api-or-behavior
 parallel/test-http-server-connection-list-when-close.js	FAIL	missing-api-or-behavior
 parallel/test-http-server-consumed-timeout.js	FAIL	timeout
 parallel/test-http-server-de-chunked-trailer.js	FAIL	assertion-mismatch
-parallel/test-http-server-destroy-pipelined-request.js	FAIL	timeout
 parallel/test-http-server-destroy-socket-in-body.js	FAIL	assertion-mismatch
 parallel/test-http-server-destroy-socket-on-client-error.js	FAIL	timeout
 parallel/test-http-server-drop-connections-in-cluster.js	FAIL	missing-builtin-or-dependency
@@ -2650,7 +2649,7 @@ parallel/test-module-wrap.js	FAIL	missing-api-or-behavior
 parallel/test-module-wrapper.js	FAIL	assertion-mismatch
 parallel/test-navigator.js	BLOCKED	unsupported-cli-flags
 parallel/test-net-access-byteswritten.js	SKIP	upstream-runtime-skip
-parallel/test-net-after-close.js	FAIL	timeout
+parallel/test-net-after-close.js	FAIL	assertion-mismatch
 parallel/test-net-autoselectfamily-attempt-timeout-cli-option.js	BLOCKED	unsupported-cli-flags
 parallel/test-net-autoselectfamily-attempt-timeout-default-value.js	FAIL	assertion-mismatch
 parallel/test-net-autoselectfamily-commandline-option.js	BLOCKED	unsupported-cli-flags
@@ -2699,7 +2698,6 @@ parallel/test-net-isip.js	FAIL	assertion-mismatch
 parallel/test-net-isipv6.js	FAIL	assertion-mismatch
 parallel/test-net-keepalive-interval-count.js	FAIL	missing-api-or-behavior
 parallel/test-net-keepalive.js	FAIL	assertion-mismatch
-parallel/test-net-large-string.js	FAIL	timeout
 parallel/test-net-listen-after-destroying-stdin.js	FAIL	missing-api-or-behavior
 parallel/test-net-listen-error.js	FAIL	nonzero-exit
 parallel/test-net-listen-exclusive-random-ports.js	FAIL	missing-builtin-or-dependency
@@ -2726,7 +2724,6 @@ parallel/test-net-pipe-with-long-path.js	FAIL	assertion-mismatch
 parallel/test-net-promises-connect.js	FAIL	missing-builtin-or-dependency
 parallel/test-net-promises-listen.js	FAIL	missing-builtin-or-dependency
 parallel/test-net-reconnect.js	FAIL	assertion-mismatch
-parallel/test-net-remote-address-port.js	FAIL	nonzero-exit
 parallel/test-net-remote-address.js	FAIL	timeout
 parallel/test-net-reuseport.js	FAIL	nonzero-exit
 parallel/test-net-server-async-dispose.mjs	FAIL	missing-api-or-behavior
@@ -2780,8 +2777,7 @@ parallel/test-net-throttle.js	FAIL	missing-api-or-behavior
 parallel/test-net-timeout-no-handle.js	FAIL	assertion-mismatch
 parallel/test-net-transfer-guards.js	FAIL	missing-api-or-behavior
 parallel/test-net-unref-timer-parent-undefined.js	SKIP	upstream-runtime-skip
-parallel/test-net-writable.js	FAIL	nonzero-exit
-parallel/test-net-write-after-close.js	FAIL	timeout
+parallel/test-net-writable.js	FAIL	assertion-mismatch
 parallel/test-net-write-after-end-nt.js	FAIL	timeout
 parallel/test-net-write-arguments.js	FAIL	missing-api-or-behavior
 parallel/test-net-write-buffer-detached.js	FAIL	timeout
