@@ -916,7 +916,9 @@
           (error) => { fail(root.name, error); return false; });
         if (await rootBefore) await execute(entry);
       }
-      finally { pending--; }
+      finally {
+        if (--pending === 0 && root.hooks.after) timers.setImmediate(runRootAfter);
+      }
     });
     return queue;
   }
@@ -962,17 +964,18 @@
     },
   } });
   for (const name of hookNames) test[name] = (...args) => registerHook(suite ?? root, name, ...args);
+  function runRootAfter() {
+    if (pending || rootAfter || !root.hooks.after) return;
+    root.context ??= createContext(root);
+    pending++;
+    rootAfter = runHooks(root, 'after', root.context, true).catch(error => fail(root.name, error))
+      .finally(() => { pending--; });
+  }
   return {
     test,
     reporters,
     commandLine,
-    beforeExit() {
-      if (pending || rootAfter || !root.hooks.after) return;
-      root.context ??= createContext(root);
-      pending++;
-      rootAfter = runHooks(root, 'after', root.context, true).catch(error => fail(root.name, error))
-        .finally(() => { pending--; });
-    },
+    beforeExit: runRootAfter,
     check() {
       if (pending) fail('node:test', new Error('Test did not finish before the event loop became idle'));
     },

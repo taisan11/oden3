@@ -1255,6 +1255,24 @@ fn node_test_run_streams_file_results_without_failing_the_caller() {
 }
 
 #[test]
+fn node_test_root_after_can_close_a_live_interval() {
+    let f = Fixture::new();
+    f.write(
+        "root-after.js",
+        r#"
+        const { before, after, test } = require('node:test');
+        let interval;
+        before(() => { interval = setInterval(() => {}, 10); });
+        after(() => { clearInterval(interval); console.log('cleaned up'); });
+        test('case', () => {});
+        "#,
+    );
+    let output = f.run(&["--test-timeout=1000", "root-after.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("cleaned up"));
+}
+
+#[test]
 fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     let f = Fixture::new();
     f.write(
