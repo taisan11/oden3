@@ -31,6 +31,20 @@ pub fn dispatch<'s>(
     let op = args.get(1).uint32_value(scope)?;
     if op == 1 {
         let input = code_units(scope, input);
+        if cfg!(windows) {
+            let Ok(path) = String::from_utf16(&input) else {
+                return Some(v8::null(scope).into());
+            };
+            let url = if extra.is_true() {
+                Url::from_directory_path(path)
+            } else {
+                Url::from_file_path(path)
+            };
+            return Some(match url {
+                Ok(url) => js_string(scope, url.as_str()),
+                Err(()) => v8::null(scope).into(),
+            });
+        }
         let Some(mut path) = querystring::escape(&input, true) else {
             return Some(v8::null(scope).into());
         };
@@ -43,15 +57,26 @@ pub fn dispatch<'s>(
         let pathname = input.to_rust_string_lossy(scope);
         let error = if args.get(4).is_false() {
             1
-        } else if extra.is_true() {
+        } else if !cfg!(windows) && extra.is_true() {
             2
-        } else if pathname
-            .as_bytes()
-            .windows(3)
-            .any(|part| matches!(part, b"%2f" | b"%2F"))
-        {
+        } else if pathname.as_bytes().windows(3).any(|part| {
+            matches!(part, b"%2f" | b"%2F") || (cfg!(windows) && matches!(part, b"%5c" | b"%5C"))
+        }) {
             3
         } else if let Some(path) = querystring::unescape_strict(&code_units(scope, input)) {
+            if cfg!(windows) {
+                let href = args.get(5).to_rust_string_lossy(scope);
+                if extra.is_true() && pathname.trim_start_matches('/').is_empty() {
+                    return Some(v8::Integer::new(scope, 5).into());
+                }
+                if let Ok(url) = Url::parse(&href)
+                    && let Ok(path) = url.to_file_path()
+                    && path.is_absolute()
+                {
+                    return Some(js_string(scope, &path.to_string_lossy()));
+                }
+                return Some(v8::Integer::new(scope, 5).into());
+            }
             return js_units(scope, &path);
         } else {
             4

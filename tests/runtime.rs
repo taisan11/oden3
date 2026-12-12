@@ -192,6 +192,7 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
                 }
                 Err(error) => panic!("{error}"),
             };
+            socket.set_nonblocking(false).unwrap();
             socket
                 .set_read_timeout(Some(Duration::from_secs(3)))
                 .unwrap();
@@ -816,7 +817,13 @@ fn small_node_builtins() {
       assert.strictEqual(URL.canParse('not a URL'), false);
       const file = url.pathToFileURL(__filename);
       assert.strictEqual(url.fileURLToPath(file), __filename);
-      assert.strictEqual(url.pathToFileURL('/é #?%/').href, 'file:///%C3%A9%20%23%3F%25/');
+      assert.strictEqual(url.pathToFileURL(process.platform === 'win32' ? 'C:\\é #%\\' : '/é #?%/').href,
+        process.platform === 'win32' ? 'file:///C:/%C3%A9%20%23%25/' : 'file:///%C3%A9%20%23%3F%25/');
+      if (process.platform === 'win32') {
+        assert.strictEqual(url.fileURLToPath('file://server/share/a%20b'), '\\\\server\\share\\a b');
+        assert.throws(() => url.fileURLToPath('file:///C:/a%5Cb'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+        assert.throws(() => url.fileURLToPath('file:///a'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+      }
       assert.throws(() => url.fileURLToPath('file:///a%2Fb'), { code: 'ERR_INVALID_FILE_URL_PATH' });
       assert.throws(() => url.fileURLToPath('file:///%ff'), URIError);
       assert.strictEqual(fs.existsSync(file), true);
@@ -878,7 +885,10 @@ fn commonjs_resolution_and_cache() {
         check(require('fallback').found, 'package index fallback');
         check(require(__filename) === exports && module === require.main, 'main module');
         check(this === exports && module.filename === __filename, 'wrapper bindings');
-        check(path === require('path') && path === require('node:path/posix'), 'builtin alias');
+        check(path === require('path') && path === require(process.platform === 'win32' ? 'node:path/win32' : 'node:path/posix'), 'builtin alias');
+        if (process.platform === 'win32') {
+            check(x === require('.\\x') && x === require(path.join(__dirname, 'x.js')), 'Windows module paths');
+        }
         for (let n = 0; n < 2; n++) {
             try { require('./invalid'); throw Error('bad'); }
             catch (error) { check(error.message === 'retry', 'failed require'); }
@@ -898,11 +908,12 @@ fn filesystem_path_and_buffers() {
     let f = Fixture::new();
     let output = f.check(r#"
         const fs = require('fs');
-        const path = require('path');
+        const path = require('path/posix');
         const { Buffer: B } = require('node:buffer');
         check(B === Buffer, 'Buffer global');
         check(path.join('a', 'b', '..', 'c/') === 'a/c/', 'join');
-        check(path.resolve('.', 'data') === __dirname + '/data', 'resolve');
+        const nativePath = require('node:path');
+        check(nativePath.resolve('.', 'data') === nativePath.join(process.cwd(), 'data'), 'resolve');
         check(path.relative('/a/b/c', '/a/d') === '../../d', 'relative');
         check(path.normalize('a/../') === './' && path.isAbsolute('/a'), 'normalize');
         check(path.dirname('foo//bar//') === 'foo/' && path.basename('/a/b.txt', '.txt') === 'b', 'dirname and basename');
@@ -967,7 +978,8 @@ fn process_builtins_and_event_loop() {
         const { EventEmitter } = require('events');
         check(process === require('node:process') && console === require('console'), 'globals');
         check(process.argv[1] === __filename && process.argv[2] === 'argument', 'argv');
-        check(process.cwd() === __dirname && process.env.ODEN3_TEST === 'found', 'cwd and env');
+        check(require('node:fs').realpathSync(process.cwd()) === __dirname &&
+          process.env.ODEN3_TEST === 'found', 'cwd and env');
         process.env.TEST_SET = 123;
         check(process.env.TEST_SET === '123', 'env string coercion');
         check(process.platform === os.platform() && process.arch === os.arch(), 'os identity');
@@ -1219,7 +1231,7 @@ fn esm_import_meta_is_bound_to_the_defining_module() {
         assert.throws(() => resolve('not-an-installed-package'), TypeError);
         assert.strictEqual(resolve({ toString: () => '../main.mjs' }), import.meta.url);
         assert.strictEqual(resolve('./not there?#part'), new URL('./not there?#part', meta.url).href);
-        assert.strictEqual(resolve('/root/item'), 'file:///root/item');
+        assert.strictEqual(resolve('/root/item'), new URL('/root/item', meta.url).href);
         assert.strictEqual(resolve('https://EXAMPLE.com/foo/../bar'), 'https://example.com/bar');
         assert.strictEqual(resolve('data:text/javascript,export{}'), 'data:text/javascript,export{}');
         assert.strictEqual(resolve('path'), 'node:path');

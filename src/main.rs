@@ -5,10 +5,29 @@ mod host;
 mod subprocess;
 
 use std::{
+    path::{Path, PathBuf, Prefix},
     process::ExitCode,
     time::{Duration, Instant},
 };
 use v8::{Global, Local, PinScope, Value};
+
+fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().map(display_path)
+}
+
+fn display_path(path: PathBuf) -> PathBuf {
+    if cfg!(windows)
+        && let Some(std::path::Component::Prefix(prefix)) = path.components().next()
+    {
+        let text = path.to_string_lossy();
+        return match prefix.kind() {
+            Prefix::VerbatimDisk(_) => PathBuf::from(&text[4..]),
+            Prefix::VerbatimUNC(_, _) => PathBuf::from(format!(r"\\{}", &text[8..])),
+            _ => path,
+        };
+    }
+    path
+}
 
 struct Runtime {
     start: Instant,
@@ -32,7 +51,7 @@ fn main() -> ExitCode {
         eprintln!("Usage: oden3 <script.js> [args...]");
         return ExitCode::from(1);
     };
-    let script = std::path::absolute(script).and_then(|path| path.canonicalize());
+    let script = std::path::absolute(script).and_then(|path| canonical_path(&path));
     let script = match script {
         Ok(script) => script,
         Err(error) => {

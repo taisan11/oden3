@@ -5,7 +5,7 @@ A small experimental Node.js-compatible runtime in Rust, using V8 directly. Node
 
 ## ビルドと実行 / Build and run
 
-Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64).
+Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64 and Windows x86-64).
 The first build downloads the prebuilt rusty_v8 static library from GitHub Releases.
 
 ```sh
@@ -20,6 +20,8 @@ hello.js: …
 ```
 
 General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The script path and arguments are available as `process.argv[1]` and `process.argv.slice(2)`.
+
+On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ workload and Windows SDK, and CMake. Run the example with `.\target\release\oden3.exe examples\hello.js Rust`.
 
 ## 互換性テスト / Upstream compatibility tests
 
@@ -39,13 +41,13 @@ Baseline: **222/488 original fixtures pass** (196/390 Node.js and Node-vendored 
   - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, `hrtime`, `uptime`, `ref` / `unref`, and `stdout.write` / `stderr.write`. `getActiveResourcesInfo()` tracks referenced timers, immediates, and pending `fs.promises` requests. Supports `beforeExit`, `exit`, and asynchronous warnings. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
   - `child_process`: `spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, and `fork` for oden3 scripts. Supports pipe, inherit, and ignore for standard I/O. Piped output uses `Readable` with backpressure; piped input uses `Writable`, but its native queue acknowledges writes before the child reads them. `fork` does not provide IPC or support Node CLI flags. Explicit child termination only supports `SIGKILL` (the default for this subset); timeout and output-limit cancellation terminate only the direct child. `exec` and `execSync` run through a shell.
   - `path`: platform-selected paths, with explicit `path/posix` and `path/win32` variants. Both support `matchesGlob` with wildcards, character classes, and brace alternatives; full minimatch syntax is not supported. Win32 supports namespaced drive and UNC paths.
-  - `fs`: synchronous, callback and promise-based file and directory I/O, including descriptor and FileHandle operations, access and metadata, recursive mkdir/rm/cp, symlinks, temporary directories, and file streams based on `Readable` and `Writable`. Async filesystem work runs on Tokio's blocking pool; the V8 event loop settles promises and stays alive while work is pending. File URLs are supported for POSIX paths. Watchers, BigInt stats, and some file stream options are not implemented.
+  - `fs`: synchronous, callback and promise-based file and directory I/O, including descriptor and FileHandle operations, access and metadata, recursive mkdir/rm/cp, symlinks, temporary directories, and file streams based on `Readable` and `Writable`. Async filesystem work runs on Tokio's blocking pool; the V8 event loop settles promises and stays alive while work is pending. File URLs are supported for POSIX and Windows paths. Watchers, BigInt stats, and some file stream options are not implemented.
   - `stream` and `stream/promises`: `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `Readable.from`, callback and promise forms of `pipeline` and `finished`, object mode, and high-water-mark backpressure. Node/Web stream conversion is not implemented.
   - `string_decoder`: incremental string decoding, including split UTF-8 and UTF-16LE characters and Base64/Base64url groups.
   - `crypto`: Rust-backed MD5, SHA-1, SHA-256 and SHA-512 hashes and HMACs, constant-time equality checks, `randomBytes`, `randomUUID`, `randomInt`, and synchronous and callback-based PBKDF2 and scrypt. `webcrypto` exposes the global random-value APIs but not `subtle`. Ciphers, signature APIs, and key objects are not implemented.
   - `zlib`: Rust-backed zlib, gzip, and raw DEFLATE compression and decompression in sync, callback, and transform-stream forms. Includes compression levels and output limits; Brotli, dictionaries, and advanced flush modes are not implemented.
   - `querystring`: parse and stringify query strings, including repeated keys and custom delimiters.
-  - `url`: global and builtin `URL` support parsing and serialization, with live `URLSearchParams` and setters for `href`, `pathname`, `search` and `hash`. Includes IDNA domain conversion, `urlToHttpOptions`, and `url.format` for WHATWG URLs. `pathToFileURL` and `fileURLToPath` support POSIX paths. Legacy URL parsing and formatting are not fully supported.
+  - `url`: global and builtin `URL` support parsing and serialization, with live `URLSearchParams` and setters for `href`, `pathname`, `search` and `hash`. Includes IDNA domain conversion, `urlToHttpOptions`, and `url.format` for WHATWG URLs. `pathToFileURL` and `fileURLToPath` use the host platform's path format. Legacy URL parsing and formatting are not fully supported.
   - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles support `ref()`, `unref()`, `hasRef()`, and disposal; timeout handles also support `refresh()` and numeric coercion. `timers/promises` adds abortable promise timers, interval iteration, and `scheduler.wait`/`scheduler.yield`. Ordering across timers, immediates, and I/O does not reproduce all Node.js event-loop phases.
   - `events`: `EventEmitter` lifecycle events, listener limits and warnings, `errorMonitor`, promise-based `events.once` and async iteration via `events.on`. Static listener inspection and limit helpers also accept Web `EventTarget`. `events.on` does not support watermarks/backpressure yet.
   - `node:test`: serial execution of synchronous, promise-based, and callback-based tests, suites, and subtests. Includes skip/todo and test timeouts; does not provide the Node CLI test runner, hooks, mocks, concurrency, or TAP reporting.
