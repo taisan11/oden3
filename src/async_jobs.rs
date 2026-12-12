@@ -4,6 +4,8 @@ use v8::{Global, Local, PinScope, PromiseResolver, Value};
 
 type Settle =
     Box<dyn for<'s> FnOnce(&mut PinScope<'s, '_>, Local<'s, PromiseResolver>) -> Option<()> + Send>;
+type Finish<T> =
+    for<'s> fn(&mut PinScope<'s, '_>, T) -> Option<Result<Local<'s, Value>, Local<'s, Value>>>;
 
 pub struct Completion(Global<PromiseResolver>, Settle);
 
@@ -40,10 +42,7 @@ impl Jobs {
         &mut self,
         resolver: Global<PromiseResolver>,
         job: impl Future<Output = T> + Send + 'static,
-        finish: for<'s> fn(
-            &mut PinScope<'s, '_>,
-            T,
-        ) -> Option<Result<Local<'s, Value>, Local<'s, Value>>>,
+        finish: Finish<T>,
     ) {
         let id = self.next_id;
         self.next_id += 1;

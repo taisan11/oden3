@@ -4,39 +4,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use v8::{Global, Local, PinScope, Value};
-
-enum FileOp {
-    Read(String),
-    Write(String, Vec<u8>),
-}
-
-type FileResult = Result<Option<Vec<u8>>, (String, io::Error)>;
-
-impl FileOp {
-    async fn run(self) -> FileResult {
-        match self {
-            Self::Read(path) => tokio::fs::read(&path)
-                .await
-                .map(Some)
-                .map_err(|err| (path, err)),
-            Self::Write(path, bytes) => tokio::fs::write(&path, bytes)
-                .await
-                .map(|()| None)
-                .map_err(|err| (path, err)),
-        }
-    }
-}
-
-fn complete_file<'s>(
-    scope: &mut PinScope<'s, '_>,
-    result: FileResult,
-) -> Option<Result<Local<'s, Value>, Local<'s, Value>>> {
-    match result {
-        Ok(bytes) => Some(Ok(result_value(scope, bytes)?)),
-        Err((path, error)) => Some(Err(file_error(scope, &path, error))),
-    }
-}
+use v8::{Local, PinScope, Value};
 
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -56,6 +24,7 @@ fn invoke<'s>(
     let value = args.get(1);
     let result = match op.as_str() {
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
+        "fs" => return crate::builtins::fs::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
@@ -276,66 +245,10 @@ fn invoke<'s>(
             let path = string(scope, value)?;
             v8::Boolean::new(scope, Path::new(&path).exists()).into()
         }
-        "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir" | "stat" => {
+        "read" => {
             let path = string(scope, value)?;
-            if matches!(op.as_str(), "readAsync" | "writeAsync") {
-                let file_op = if op == "readAsync" {
-                    FileOp::Read(path)
-                } else {
-                    FileOp::Write(path, bytes(scope, args.get(2))?)
-                };
-                let resolver = v8::PromiseResolver::new(scope)?;
-                let global = Global::new(scope, resolver);
-                scope
-                    .get_slot_mut::<Runtime>()?
-                    .io
-                    .submit(global, file_op.run(), complete_file);
-                return Some(resolver.get_promise(scope).into());
-            }
-            let result = match op.as_str() {
-                "read" => fs::read(&path).map(|bytes| byte_array(scope, bytes)),
-                "write" => fs::write(&path, bytes(scope, args.get(2))?).map(|()| None),
-                "mkdir" => {
-                    let recursive = args.get(2).is_true();
-                    let first = if recursive {
-                        first_missing_dir(&path)
-                    } else {
-                        None
-                    };
-                    let result = if recursive {
-                        fs::create_dir_all(&path)
-                    } else {
-                        fs::create_dir(&path)
-                    };
-                    result.map(|()| first.map(|first| js_string(scope, &first)))
-                }
-                "readdir" => fs::read_dir(&path)
-                    .and_then(|entries| {
-                        entries
-                            .map(|entry| entry.map(|entry| entry.file_name()))
-                            .collect::<io::Result<Vec<_>>>()
-                    })
-                    .map(|mut names| {
-                        names.sort_unstable();
-                        let names: Vec<_> = names
-                            .iter()
-                            .map(|name| js_string(scope, &name.to_string_lossy()))
-                            .collect();
-                        Some(v8::Array::new_with_elements(scope, &names).into())
-                    }),
-                "stat" => fs::metadata(&path).map(|metadata| {
-                    let fields = [
-                        v8::Number::new(scope, metadata.len() as f64).into(),
-                        v8::Boolean::new(scope, metadata.is_file()).into(),
-                        v8::Boolean::new(scope, metadata.is_dir()).into(),
-                        v8::Number::new(scope, modified_ms(&metadata)).into(),
-                    ];
-                    Some(v8::Array::new_with_elements(scope, &fields).into())
-                }),
-                _ => unreachable!(),
-            };
-            match result {
-                Ok(value) => value.unwrap_or_else(|| v8::undefined(scope).into()),
+            match fs::read(&path) {
+                Ok(bytes) => byte_array(scope, bytes)?,
                 Err(error) => {
                     let error = file_error(scope, &path, error);
                     scope.throw_exception(error)
@@ -467,11 +380,11 @@ fn compile_commonjs<'s>(
     None
 }
 
-fn string(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<String> {
+pub(crate) fn string(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<String> {
     Some(value.to_string(scope)?.to_rust_string_lossy(scope))
 }
 
-fn bytes(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u8>> {
+pub(crate) fn bytes(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u8>> {
     if let Ok(view) = Local::<v8::Uint8Array>::try_from(value) {
         let mut bytes = vec![0; view.byte_length()];
         view.copy_contents(&mut bytes);
@@ -489,16 +402,6 @@ pub(crate) fn byte_array<'s>(
     let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
     Some(v8::Uint8Array::new(scope, buffer, 0, len)?.into())
-}
-
-fn result_value<'s>(
-    scope: &mut PinScope<'s, '_>,
-    bytes: Option<Vec<u8>>,
-) -> Option<Local<'s, Value>> {
-    match bytes {
-        Some(bytes) => byte_array(scope, bytes),
-        None => Some(v8::undefined(scope).into()),
-    }
 }
 
 pub(crate) fn file_error<'s>(
@@ -530,19 +433,10 @@ pub(crate) fn file_error<'s>(
     error
 }
 
-fn first_missing_dir(path: &str) -> Option<String> {
+pub(crate) fn first_missing_dir(path: &str) -> Option<String> {
     Path::new(path)
         .ancestors()
         .take_while(|parent| !parent.as_os_str().is_empty() && !parent.exists())
         .last()
         .map(|parent| parent.to_string_lossy().into_owned())
-}
-
-fn modified_ms(metadata: &fs::Metadata) -> f64 {
-    metadata.modified().map_or(f64::NAN, |time| {
-        match time.duration_since(std::time::UNIX_EPOCH) {
-            Ok(duration) => duration.as_secs_f64() * 1000.0,
-            Err(error) => -error.duration().as_secs_f64() * 1000.0,
-        }
-    })
 }

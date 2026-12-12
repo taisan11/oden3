@@ -1,4 +1,17 @@
 # runner	path
+node	node/parallel/test-fs-buffertype-writesync.js
+node	node/parallel/test-fs-existssync-false.js
+node	node/parallel/test-fs-fsync.js
+node	node/parallel/test-fs-promises-file-handle-sync.js
+node	node/parallel/test-fs-readv-sync.js
+node	node/parallel/test-fs-truncate-sync.js
+node	node/parallel/test-fs-write-sync.js
+node	node/parallel/test-fs-writev-sync.js
+node	node/parallel/test-module-circular-symlinks.js
+node	node/parallel/test-process-constants-noatime.js
+node	node/parallel/test-process-execpath.js
+node	node/parallel/test-process-getactiveresources-track-active-requests.js
+node	node/parallel/test-require-enoent-dir.js
 node	node/parallel/test-assert-async.js
 node	node/parallel/test-assert-builtins-not-read-from-filesystem.js
 node	node/parallel/test-assert-calltracker-calls.js

@@ -5,6 +5,10 @@ edition = "2024"
 publish = false
 
 [dependencies]
-tokio = { version = "1.54.1", features = ["fs", "rt", "sync", "time"] }
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
 url = "2.5.9"
 v8 = "158.1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

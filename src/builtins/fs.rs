@@ -1,0 +1,692 @@
+use crate::{
+    Runtime,
+    host::{byte_array, bytes, first_missing_dir, string},
+    js_string,
+};
+use std::{
+    collections::HashMap,
+    fs::{self, File, Metadata, OpenOptions},
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use v8::{Global, Local, PinScope, Value};
+
+#[cfg(unix)]
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+
+#[cfg(unix)]
+const OPEN: [i32; 9] = [
+    libc::O_RDONLY,
+    libc::O_WRONLY,
+    libc::O_RDWR,
+    libc::O_CREAT,
+    libc::O_EXCL,
+    libc::O_TRUNC,
+    libc::O_APPEND,
+    libc::O_SYNC,
+    libc::O_ACCMODE,
+];
+#[cfg(not(unix))]
+const OPEN: [i32; 9] = [0, 1, 2, 64, 128, 512, 1024, 1052672, 3];
+
+type Descriptor = Arc<Mutex<File>>;
+
+pub struct Files {
+    handles: HashMap<u32, Descriptor>,
+    next: u32,
+}
+
+impl Default for Files {
+    fn default() -> Self {
+        Self {
+            handles: HashMap::new(),
+            next: 3,
+        }
+    }
+}
+
+impl Files {
+    fn insert(&mut self, file: File) -> u32 {
+        let fd = self.next;
+        self.next += 1;
+        self.handles.insert(fd, Arc::new(Mutex::new(file)));
+        fd
+    }
+}
+
+enum Target {
+    Path(String),
+    Fd(Option<Descriptor>),
+}
+
+impl Target {
+    fn path(&self) -> Option<&str> {
+        match self {
+            Self::Path(path) => Some(path),
+            Self::Fd(_) => None,
+        }
+    }
+
+    fn with_file<T>(&self, run: impl FnOnce(&mut File) -> io::Result<T>) -> io::Result<T> {
+        let Self::Fd(Some(file)) = self else {
+            return Err(io::Error::from_raw_os_error(9));
+        };
+        let mut file = file
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?;
+        run(&mut file)
+    }
+
+    fn open(&self, flags: i32, mode: u32) -> io::Result<File> {
+        let [
+            _,
+            write,
+            read_write,
+            create,
+            exclusive,
+            truncate,
+            append,
+            sync,
+            access,
+        ] = OPEN;
+        let mut open = OpenOptions::new();
+        let access = flags & access;
+        open.read(access != write)
+            .write(access == write || access == read_write)
+            .append(flags & append != 0)
+            .truncate(flags & truncate != 0)
+            .create(flags & create != 0)
+            .create_new(flags & create != 0 && flags & exclusive != 0);
+        #[cfg(unix)]
+        open.mode(mode).custom_flags(
+            flags & !(OPEN[8] | create | exclusive | truncate | append) | (flags & sync),
+        );
+        #[cfg(not(unix))]
+        let _ = (mode, sync);
+        open.open(self.path().ok_or_else(|| io::Error::from_raw_os_error(9))?)
+    }
+}
+
+enum Output {
+    Unit,
+    Bytes(Vec<u8>),
+    Text(String),
+    Count(usize),
+    Opened(File),
+    Stats(Metadata),
+    Entries(Vec<(String, u8)>),
+}
+
+struct Error {
+    op: String,
+    path: Option<String>,
+    dest: Option<String>,
+    cause: io::Error,
+}
+
+type Result = std::result::Result<Output, Error>;
+
+fn positioned<T>(
+    file: &mut File,
+    position: Option<u64>,
+    run: impl FnOnce(&mut File) -> io::Result<T>,
+) -> io::Result<T> {
+    let Some(position) = position else {
+        return run(file);
+    };
+    let old = file.stream_position()?;
+    file.seek(SeekFrom::Start(position))?;
+    let result = run(file);
+    let restore = file.seek(SeekFrom::Start(old));
+    result.and_then(|value| restore.map(|_| value))
+}
+
+fn kind(kind: fs::FileType) -> u8 {
+    if kind.is_file() {
+        return 1;
+    }
+    if kind.is_dir() {
+        return 2;
+    }
+    if kind.is_symlink() {
+        return 3;
+    }
+    #[cfg(unix)]
+    {
+        if kind.is_block_device() {
+            return 4;
+        }
+        if kind.is_char_device() {
+            return 5;
+        }
+        if kind.is_fifo() {
+            return 6;
+        }
+        if kind.is_socket() {
+            return 7;
+        }
+    }
+    0
+}
+
+fn ms(time: io::Result<SystemTime>) -> f64 {
+    time.map_or(0.0, |time| match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_secs_f64() * 1e3,
+        Err(error) => -error.duration().as_secs_f64() * 1e3,
+    })
+}
+
+fn timestamp(seconds: f64) -> io::Result<SystemTime> {
+    let duration = Duration::try_from_secs_f64(seconds.abs()).map_err(io::Error::other)?;
+    (if seconds < 0.0 {
+        UNIX_EPOCH.checked_sub(duration)
+    } else {
+        UNIX_EPOCH.checked_add(duration)
+    })
+    .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
+}
+
+fn list(path: &str) -> io::Result<Output> {
+    let mut entries = fs::read_dir(path)?
+        .map(|entry| {
+            let entry = entry?;
+            Ok((
+                entry.file_name().to_string_lossy().into_owned(),
+                kind(entry.file_type()?),
+            ))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(Output::Entries(entries))
+}
+
+fn link(from: &Path, to: &Path, directory: bool) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let _ = directory;
+        std::os::unix::fs::symlink(from, to)
+    }
+    #[cfg(windows)]
+    {
+        if directory {
+            std::os::windows::fs::symlink_dir(from, to)
+        } else {
+            std::os::windows::fs::symlink_file(from, to)
+        }
+    }
+}
+
+fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -> io::Result<()> {
+    let kind = fs::symlink_metadata(from)?.file_type();
+    if kind.is_dir() {
+        if !recursive {
+            return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        let source = from.canonicalize()?;
+        for ancestor in to.ancestors() {
+            let ancestor = if ancestor.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                ancestor
+            };
+            if ancestor
+                .canonicalize()
+                .is_ok_and(|path| path.starts_with(&source))
+            {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            }
+        }
+        fs::create_dir_all(to)?;
+        for entry in fs::read_dir(from)? {
+            let entry = entry?;
+            copy(
+                &entry.path(),
+                &to.join(entry.file_name()),
+                recursive,
+                force,
+                exclusive,
+            )?;
+        }
+    } else {
+        if fs::symlink_metadata(to).is_ok() {
+            if exclusive {
+                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            }
+            if !force {
+                return Ok(());
+            }
+            if kind.is_symlink() {
+                fs::remove_file(to)?;
+            }
+        }
+        if kind.is_symlink() {
+            link(&fs::read_link(from)?, to, from.is_dir())?;
+        } else if kind.is_file() {
+            copy_file(from, to)?;
+        } else {
+            return Err(io::Error::from(io::ErrorKind::Unsupported));
+        }
+    }
+    Ok(())
+}
+
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    if let (Ok(source), Ok(target)) = (from.metadata(), to.metadata()) {
+        #[cfg(unix)]
+        let same = source.dev() == target.dev() && source.ino() == target.ino();
+        #[cfg(not(unix))]
+        let same = from.canonicalize()? == to.canonicalize()?;
+        if same {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput));
+        }
+    }
+    fs::copy(from, to).map(|_| ())
+}
+
+fn access(path: &str, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        let path = std::ffi::CString::new(path)?;
+        // The CString owns the null-terminated pathname for the duration of access().
+        if unsafe { libc::access(path.as_ptr(), mode as i32) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(unix))]
+    if fs::metadata(path)?.permissions().readonly() && mode & 2 != 0 {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    Ok(())
+}
+
+fn chmod(path: &str, mode: u32) -> io::Result<()> {
+    #[cfg(unix)]
+    let permissions = fs::Permissions::from_mode(mode);
+    #[cfg(not(unix))]
+    let permissions = {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_readonly(mode & 0o222 == 0);
+        permissions
+    };
+    fs::set_permissions(path, permissions)
+}
+
+fn mkdtemp(path: &str) -> io::Result<Output> {
+    let full = Path::new(path);
+    let trailing = path.ends_with(std::path::is_separator);
+    let (dir, prefix) = if trailing {
+        (full, "")
+    } else {
+        (
+            full.parent().unwrap_or(Path::new("")),
+            full.file_name()
+                .and_then(|part| part.to_str())
+                .unwrap_or(""),
+        )
+    };
+    let tmp = tempfile::Builder::new()
+        .prefix(prefix)
+        .rand_bytes(6)
+        .tempdir_in(if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        })?;
+    let tail = tmp.path().file_name().unwrap().to_string_lossy();
+    let name = format!("{path}{}", &tail[prefix.len()..]);
+    let _ = tmp.keep();
+    Ok(Output::Text(name))
+}
+
+fn file_error<'s>(scope: &mut PinScope<'s, '_>, error: Error) -> Local<'s, Value> {
+    let raw = error.cause.raw_os_error();
+    let (code, errno) = match error.cause.kind() {
+        io::ErrorKind::NotFound => ("ENOENT", -2),
+        io::ErrorKind::PermissionDenied if raw == Some(1) => ("EPERM", -1),
+        io::ErrorKind::PermissionDenied => ("EACCES", -13),
+        io::ErrorKind::AlreadyExists => ("EEXIST", -17),
+        io::ErrorKind::InvalidInput => ("EINVAL", -22),
+        io::ErrorKind::IsADirectory => ("EISDIR", -21),
+        io::ErrorKind::NotADirectory => ("ENOTDIR", -20),
+        io::ErrorKind::DirectoryNotEmpty => ("ENOTEMPTY", -39),
+        io::ErrorKind::CrossesDevices => ("EXDEV", -18),
+        _ if raw == Some(9) => ("EBADF", -9),
+        _ => ("EIO", -5),
+    };
+    let mut message = format!("{code}: {}, {}", error.cause, error.op);
+    if let Some(path) = &error.path {
+        message.push_str(&format!(" '{path}'"));
+    }
+    if let Some(dest) = &error.dest {
+        message.push_str(&format!(" -> '{dest}'"));
+    }
+    let message = js_string(scope, &message);
+    let value = v8::Exception::error(scope, message.try_into().unwrap());
+    let object = Local::<v8::Object>::try_from(value).unwrap();
+    let errno = v8::Integer::new(scope, errno).into();
+    let key = js_string(scope, "errno");
+    object.set(scope, key, errno);
+    for (key, text) in [
+        ("code", Some(code)),
+        ("syscall", Some(&error.op)),
+        ("path", error.path.as_deref()),
+        ("dest", error.dest.as_deref()),
+    ] {
+        if let Some(text) = text {
+            let key = js_string(scope, key);
+            let text = js_string(scope, text);
+            object.set(scope, key, text);
+        }
+    }
+    value
+}
+
+fn finish<'s>(
+    scope: &mut PinScope<'s, '_>,
+    result: Result,
+) -> Option<std::result::Result<Local<'s, Value>, Local<'s, Value>>> {
+    let output = match result {
+        Ok(output) => output,
+        Err(error) => return Some(Err(file_error(scope, error))),
+    };
+    let value = match output {
+        Output::Unit => v8::undefined(scope).into(),
+        Output::Bytes(data) => byte_array(scope, data)?,
+        Output::Text(text) => js_string(scope, &text),
+        Output::Count(count) => v8::Number::new(scope, count as f64).into(),
+        Output::Opened(file) => {
+            let fd = scope.get_slot_mut::<Runtime>()?.files.insert(file);
+            v8::Integer::new_from_unsigned(scope, fd).into()
+        }
+        Output::Stats(meta) => {
+            #[cfg(unix)]
+            let extra = [
+                meta.mode() as f64,
+                meta.dev() as f64,
+                meta.ino() as f64,
+                meta.nlink() as f64,
+                meta.uid() as f64,
+                meta.gid() as f64,
+                meta.rdev() as f64,
+                meta.blksize() as f64,
+                meta.blocks() as f64,
+                meta.ctime() as f64 * 1e3 + meta.ctime_nsec() as f64 / 1e6,
+            ];
+            #[cfg(not(unix))]
+            let extra = [0.0; 10];
+            let fields = [
+                meta.len() as f64,
+                kind(meta.file_type()) as f64,
+                ms(meta.accessed()),
+                ms(meta.modified()),
+                ms(meta.created()),
+            ];
+            let fields = fields
+                .into_iter()
+                .chain(extra)
+                .map(|n| v8::Number::new(scope, n).into())
+                .collect::<Vec<_>>();
+            v8::Array::new_with_elements(scope, &fields).into()
+        }
+        Output::Entries(entries) => {
+            let entries = entries
+                .into_iter()
+                .map(|(name, kind)| {
+                    let name = js_string(scope, &name);
+                    let kind = v8::Integer::new(scope, i32::from(kind)).into();
+                    v8::Array::new_with_elements(scope, &[name, kind]).into()
+                })
+                .collect::<Vec<_>>();
+            v8::Array::new_with_elements(scope, &entries).into()
+        }
+    };
+    Some(Ok(value))
+}
+
+pub fn dispatch<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<Local<'s, Value>> {
+    let op = string(scope, args.get(1))?;
+    if op == "constants" {
+        #[cfg(target_os = "linux")]
+        let extra = [libc::O_NOATIME];
+        #[cfg(not(target_os = "linux"))]
+        let extra = [];
+        let values = OPEN[..8]
+            .iter()
+            .chain(&extra)
+            .map(|&n| v8::Integer::new(scope, n).into())
+            .collect::<Vec<_>>();
+        return Some(v8::Array::new_with_elements(scope, &values).into());
+    }
+    let asynchronous = args.get(2).is_true();
+    let from = args.get(3);
+    let target = if from.is_number() {
+        let fd = from.uint32_value(scope)?;
+        let files = &mut scope.get_slot_mut::<Runtime>()?.files.handles;
+        Target::Fd(if op == "close" {
+            files.remove(&fd)
+        } else {
+            files.get(&fd).cloned()
+        })
+    } else {
+        Target::Path(string(scope, from)?)
+    };
+    let dest = matches!(op.as_str(), "rename" | "symlink" | "copyfile" | "cp")
+        .then(|| string(scope, args.get(4)))
+        .flatten();
+    let flags = if matches!(
+        op.as_str(),
+        "open" | "readFile" | "writeFile" | "appendFile"
+    ) {
+        args.get(4).int32_value(scope)?
+    } else {
+        0
+    };
+    let mode = if matches!(
+        op.as_str(),
+        "open" | "writeFile" | "appendFile" | "mkdir" | "access" | "chmod" | "copyfile"
+    ) {
+        args.get(5).uint32_value(scope)?
+    } else {
+        0
+    };
+    let data = if matches!(op.as_str(), "write" | "writeFile" | "appendFile") {
+        bytes(scope, args.get(6))?
+    } else {
+        Vec::new()
+    };
+    let count = if matches!(op.as_str(), "read" | "truncate" | "ftruncate") {
+        args.get(6).number_value(scope)? as u64
+    } else {
+        0
+    };
+    let position = if matches!(op.as_str(), "read" | "write") && args.get(7).is_number() {
+        Some(args.get(7).number_value(scope)? as u64)
+    } else {
+        None
+    };
+    let time = if op == "utimes" {
+        (
+            args.get(6).number_value(scope)?,
+            args.get(7).number_value(scope)?,
+        )
+    } else {
+        (0.0, 0.0)
+    };
+    let recursive = args.get(8).is_true();
+    let flag = args.get(9).is_true();
+    let exclusive = args.get(10).is_true();
+    let syscall = match op.as_str() {
+        "readFile" => "open",
+        "writeFile" | "appendFile" => "open",
+        "readdir" => "scandir",
+        op => op,
+    }
+    .to_owned();
+    let path = target.path().map(str::to_owned);
+    let job = move || {
+        let execute = || -> io::Result<Output> {
+            let p = path.as_deref().unwrap_or("");
+            let d = dest.as_deref().unwrap_or("");
+            match op.as_str() {
+                "open" => target.open(flags, mode).map(Output::Opened),
+                "close" => target.with_file(|_| Ok(Output::Unit)),
+                "read" => target.with_file(|file| {
+                    positioned(file, position, |file| {
+                        let mut buffer = vec![0; count as usize];
+                        let read = file.read(&mut buffer)?;
+                        buffer.truncate(read);
+                        Ok(Output::Bytes(buffer))
+                    })
+                }),
+                "write" => target.with_file(|file| {
+                    positioned(file, position, |file| file.write(&data).map(Output::Count))
+                }),
+                "readFile" => {
+                    let read = |file: &mut File| {
+                        let mut data = Vec::new();
+                        file.read_to_end(&mut data)?;
+                        Ok(Output::Bytes(data))
+                    };
+                    if path.is_some() {
+                        read(&mut target.open(flags, mode)?)
+                    } else {
+                        target.with_file(read)
+                    }
+                }
+                "writeFile" | "appendFile" => {
+                    let write = |file: &mut File| file.write_all(&data).map(|_| Output::Unit);
+                    if path.is_some() {
+                        write(&mut target.open(flags, mode)?)
+                    } else {
+                        target.with_file(write)
+                    }
+                }
+                "stat" => fs::metadata(p).map(Output::Stats),
+                "lstat" => fs::symlink_metadata(p).map(Output::Stats),
+                "fstat" => target.with_file(|f| f.metadata().map(Output::Stats)),
+                "readdir" | "opendir" => list(p),
+                "mkdir" => {
+                    let first = recursive.then(|| first_missing_dir(p)).flatten();
+                    let mut builder = fs::DirBuilder::new();
+                    builder.recursive(recursive);
+                    #[cfg(unix)]
+                    std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
+                    builder
+                        .create(p)
+                        .map(|_| first.map_or(Output::Unit, Output::Text))
+                }
+                "rmdir" if !recursive => fs::remove_dir(p).map(|_| Output::Unit),
+                "rmdir" | "rm" => {
+                    let removed = fs::symlink_metadata(p).and_then(|meta| {
+                        if meta.is_dir() && recursive {
+                            fs::remove_dir_all(p)
+                        } else if meta.is_dir() {
+                            Err(io::Error::from(io::ErrorKind::IsADirectory))
+                        } else if op == "rm" {
+                            fs::remove_file(p)
+                        } else {
+                            Err(io::Error::from(io::ErrorKind::NotADirectory))
+                        }
+                    });
+                    match removed {
+                        Err(e) if flag && e.kind() == io::ErrorKind::NotFound => Ok(Output::Unit),
+                        result => result.map(|_| Output::Unit),
+                    }
+                }
+                "unlink" => fs::remove_file(p).map(|_| Output::Unit),
+                "rename" => fs::rename(p, d).map(|_| Output::Unit),
+                "copyfile" => {
+                    if mode & 1 != 0 {
+                        let mut target = OpenOptions::new().write(true).create_new(true).open(d)?;
+                        let result = File::open(p).and_then(|mut source| {
+                            io::copy(&mut source, &mut target)?;
+                            target.set_permissions(source.metadata()?.permissions())
+                        });
+                        if result.is_err() {
+                            drop(target);
+                            let _ = fs::remove_file(d);
+                        }
+                        result.map(|_| Output::Unit)
+                    } else {
+                        copy_file(Path::new(p), Path::new(d)).map(|_| Output::Unit)
+                    }
+                }
+                "cp" => copy(Path::new(p), Path::new(d), recursive, flag, exclusive)
+                    .map(|_| Output::Unit),
+                "symlink" => link(Path::new(p), Path::new(d), flag).map(|_| Output::Unit),
+                "readlink" => fs::read_link(p).map(path_text),
+                "realpath" => fs::canonicalize(p).map(path_text),
+                "access" => access(p, mode).map(|_| Output::Unit),
+                "chmod" => chmod(p, mode).map(|_| Output::Unit),
+                "utimes" => {
+                    let file = File::open(p)?;
+                    let times = fs::FileTimes::new()
+                        .set_accessed(timestamp(time.0)?)
+                        .set_modified(timestamp(time.1)?);
+                    file.set_times(times).map(|_| Output::Unit)
+                }
+                "truncate" => OpenOptions::new()
+                    .write(true)
+                    .open(p)?
+                    .set_len(count)
+                    .map(|_| Output::Unit),
+                "ftruncate" => target.with_file(|f| f.set_len(count).map(|_| Output::Unit)),
+                "fsync" => target.with_file(|f| f.sync_all().map(|_| Output::Unit)),
+                "fdatasync" => target.with_file(|f| f.sync_data().map(|_| Output::Unit)),
+                "mkdtemp" => mkdtemp(p),
+                _ => Err(io::Error::from(io::ErrorKind::Unsupported)),
+            }
+        };
+        let result = execute();
+        result.map_err(|cause| Error {
+            op: syscall,
+            path,
+            dest,
+            cause,
+        })
+    };
+    if asynchronous {
+        let resolver = v8::PromiseResolver::new(scope)?;
+        let global = Global::new(scope, resolver);
+        scope.get_slot_mut::<Runtime>()?.io.submit(
+            global,
+            async move {
+                tokio::task::spawn_blocking(job)
+                    .await
+                    .unwrap_or_else(|error| {
+                        Err(Error {
+                            op: "fs".to_owned(),
+                            path: None,
+                            dest: None,
+                            cause: io::Error::other(error),
+                        })
+                    })
+            },
+            finish,
+        );
+        Some(resolver.get_promise(scope).into())
+    } else {
+        match finish(scope, job())? {
+            Ok(value) => Some(value),
+            Err(error) => {
+                scope.throw_exception(error);
+                None
+            }
+        }
+    }
+}
+
+fn path_text(path: PathBuf) -> Output {
+    let path = path.to_string_lossy();
+    let path = if cfg!(windows) {
+        path.strip_prefix(r"\\?\").unwrap_or(&path)
+    } else {
+        &path
+    };
+    Output::Text(path.to_owned())
+}

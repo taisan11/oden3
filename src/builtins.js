@@ -464,41 +464,417 @@
   }
   function fileBytes(data, options) {
     if (typeof data === 'string') return Buffer.from(data, fileEncoding(options));
-    if (data instanceof Uint8Array) return data;
-    throw new TypeError('data must be a string or Uint8Array');
+    if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    throw invalidArgumentValue('data', 'of type string or an instance of Buffer, TypedArray, or DataView', data);
   }
-  const promises = {
-    async readFile(filename, options) {
-      return decodeRead(await host('readAsync', str(filename)), options);
+  function filePath(value) {
+    if (value instanceof URL) value = fileURLToPath(value);
+    if (Buffer.isBuffer(value)) value = value.toString();
+    if (typeof value !== 'string') throw invalidArgumentValue('path', 'of type string or an instance of Buffer or URL', value);
+    if (value.includes('\0')) throw Object.assign(new TypeError('Path must be a string without null bytes'), { code: 'ERR_INVALID_ARG_VALUE' });
+    return value;
+  }
+  function fileNumber(name, value, min = 0, max = Number.MAX_SAFE_INTEGER) {
+    if (typeof value !== 'number') throw invalidArgumentValue(name, 'of type number', value);
+    if (!Number.isSafeInteger(value) || value < min || value > max) {
+      throw Object.assign(new RangeError('The value of "' + name + '" is out of range'), { code: 'ERR_OUT_OF_RANGE' });
+    }
+    return value;
+  }
+  const fileDescriptor = (fd) => fileNumber('fd', fd, 0, 0x7fffffff);
+  const fileTarget = (value) => typeof value === 'number' ? fileDescriptor(value) : filePath(value);
+  const [O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_SYNC, O_NOATIME] = host('fs', 'constants');
+  const constants = Object.freeze({
+    F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4, O_RDONLY, O_WRONLY, O_RDWR, O_CREAT, O_EXCL, O_TRUNC, O_APPEND, O_SYNC,
+    ...(O_NOATIME === undefined ? {} : { O_NOATIME }),
+    COPYFILE_EXCL: 1, COPYFILE_FICLONE: 2, COPYFILE_FICLONE_FORCE: 4,
+    S_IFMT: 0o170000, S_IFREG: 0o100000, S_IFDIR: 0o040000, S_IFLNK: 0o120000,
+    S_IFBLK: 0o060000, S_IFCHR: 0o020000, S_IFIFO: 0o010000, S_IFSOCK: 0o140000,
+    S_IRWXU: 0o700, S_IRWXG: 0o070, S_IRWXO: 0o007,
+    S_IRUSR: 0o400, S_IWUSR: 0o200, S_IXUSR: 0o100, S_IRGRP: 0o040, S_IWGRP: 0o020, S_IXGRP: 0o010,
+    S_IROTH: 0o004, S_IWOTH: 0o002, S_IXOTH: 0o001,
+  });
+  function fileFlags(value) {
+    if (typeof value === 'number') return fileNumber('flags', value, 0, 0x7fffffff);
+    const flags = {
+      r: O_RDONLY, 'r+': O_RDWR, rs: O_RDONLY | O_SYNC, sr: O_RDONLY | O_SYNC,
+      'rs+': O_RDWR | O_SYNC, 'sr+': O_RDWR | O_SYNC,
+      w: O_WRONLY | O_CREAT | O_TRUNC, 'w+': O_RDWR | O_CREAT | O_TRUNC,
+      a: O_WRONLY | O_CREAT | O_APPEND, 'a+': O_RDWR | O_CREAT | O_APPEND,
+      as: O_WRONLY | O_CREAT | O_APPEND | O_SYNC, 'as+': O_RDWR | O_CREAT | O_APPEND | O_SYNC,
+    };
+    if (typeof value === 'string') {
+      if (Object.hasOwn(flags, value)) return flags[value];
+      if (/^(?:[wa]x|x[wa])\+?$/.test(value)) return flags[value.replace('x', '')] | O_EXCL;
+    }
+    throw Object.assign(new TypeError('Invalid file flags: ' + value), { code: 'ERR_INVALID_ARG_VALUE' });
+  }
+  function fileMode(mode, fallback) {
+    if (mode == null && fallback !== undefined) return fallback;
+    if (typeof mode === 'string' && /^[0-7]+$/.test(mode)) mode = Number.parseInt(mode, 8);
+    return fileNumber('mode', mode, 0, 0xffffffff);
+  }
+  const fsCall = (op, async, ...args) => host('fs', op, async, ...args);
+  const mapFile = (async, value, map) => async ? value.then(map) : map(value);
+  const fileKinds = new WeakMap();
+  class Stats {
+    constructor(fields = []) {
+      const [size, kind, atimeMs, mtimeMs, birthtimeMs, mode, dev, ino, nlink, uid, gid, rdev, blksize, blocks, ctimeMs] = fields;
+      Object.assign(this, { size, mode, dev, ino, nlink, uid, gid, rdev, blksize, blocks, atimeMs, mtimeMs, ctimeMs, birthtimeMs,
+        atime: new Date(atimeMs), mtime: new Date(mtimeMs), ctime: new Date(ctimeMs), birthtime: new Date(birthtimeMs) });
+      fileKinds.set(this, kind);
+    }
+  }
+  class Dirent {
+    constructor(name, type, path) {
+      Object.assign(this, { name, parentPath: path, path });
+      fileKinds.set(this, type);
+    }
+  }
+  ['isFile', 'isDirectory', 'isSymbolicLink', 'isBlockDevice', 'isCharacterDevice', 'isFIFO', 'isSocket'].forEach((name, index) => {
+    for (const proto of [Stats.prototype, Dirent.prototype]) {
+      Object.defineProperty(proto, name, { value() { return fileKinds.get(this) === index + 1; }, writable: true, configurable: true });
+    }
+  });
+  class Dir {
+    #entries;
+    constructor(path, entries) { this.path = path; this.#entries = entries.values(); }
+    readSync() {
+      if (!this.#entries) throw Object.assign(new Error('Directory handle was closed'), { code: 'ERR_DIR_CLOSED' });
+      return this.#entries.next().value ?? null;
+    }
+    closeSync() {
+      if (!this.#entries) throw Object.assign(new Error('Directory handle was closed'), { code: 'ERR_DIR_CLOSED' });
+      this.#entries = null;
+    }
+    read(cb) { return dirCallback(cb, () => this.readSync()); }
+    close(cb) { return dirCallback(cb, () => this.closeSync()); }
+    async *[Symbol.asyncIterator]() {
+      try { for (let entry; (entry = this.readSync()) !== null;) yield entry; }
+      finally { if (this.#entries) this.closeSync(); }
+    }
+  }
+  function dirCallback(callback, operation) {
+    const promise = Promise.resolve().then(operation);
+    if (callback === undefined) return promise;
+    checkFileCallback(callback);
+    callFileCallback(promise, callback);
+  }
+  function encodedName(name, options) {
+    const encoding = fileEncoding(options);
+    if (!encoding || encoding === 'utf8') return name;
+    const bytes = Buffer.from(name);
+    return encoding === 'buffer' ? bytes : bytes.toString(encoding);
+  }
+  function fileDate(value) {
+    return value instanceof Date ? value.getTime() / 1000 : Number(value);
+  }
+  function readBufferRange(buffer, offset = 0, length) {
+    if (!ArrayBuffer.isView(buffer)) throw invalidArgumentValue('buffer', 'an instance of Buffer, TypedArray, or DataView', buffer);
+    offset = fileNumber('offset', offset, 0, buffer.byteLength);
+    length = fileNumber('length', length ?? buffer.byteLength - offset, 0, buffer.byteLength - offset);
+    return new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
+  }
+  function filePosition(position) {
+    return position == null || position === -1 ? null : fileNumber('position', position);
+  }
+  function readFd(async, fd, buffer, offset, length, position) {
+    if (offset !== null && typeof offset === 'object') ({ offset, length, position } = offset);
+    const view = readBufferRange(buffer, offset, length);
+    return mapFile(async, fsCall('read', async, fileDescriptor(fd), null, null, view.byteLength, filePosition(position)),
+      (data) => { view.set(data); return data.length; });
+  }
+  function writeFd(async, fd, buffer, offset, length, position) {
+    let bytes;
+    if (typeof buffer === 'string') {
+      bytes = fileBytes(buffer, typeof offset === 'string' ? offset : length);
+      position = typeof offset === 'string' ? null : offset;
+    } else {
+      if (offset !== null && typeof offset === 'object') ({ offset, length, position } = offset);
+      bytes = readBufferRange(buffer, offset, length);
+    }
+    return fsCall('write', async, fileDescriptor(fd), null, null, bytes, filePosition(position));
+  }
+  function vectorFd(async, fd, buffers, position, write) {
+    fileDescriptor(fd);
+    if (!Array.isArray(buffers)) throw invalidArgumentValue('buffers', 'an Array', buffers);
+    const views = buffers.map((buffer) => readBufferRange(buffer));
+    if (write) return writeFd(async, fd, Buffer.concat(views), { position });
+    const data = Buffer.alloc(views.reduce((sum, view) => sum + view.length, 0));
+    return mapFile(async, readFd(async, fd, data, { position }), (count) => {
+      let offset = 0;
+      for (const view of views) {
+        if (offset >= count) break;
+        view.set(data.subarray(offset, Math.min(count, offset + view.length)));
+        offset += view.length;
+      }
+      return count;
+    });
+  }
+  function writeFile(async, operation, filename, data, options) {
+    const flags = fileFlags(options?.flag ?? (operation === 'appendFile' ? 'a' : 'w'));
+    return fsCall(operation, async, fileTarget(filename), flags, fileMode(options?.mode, 0o666), fileBytes(data, options));
+  }
+  const fileMethods = {
+    open: (async, name, flags = 'r', mode) => fsCall('open', async, filePath(name), fileFlags(flags), fileMode(mode, 0o666)),
+    close: (async, fd) => fsCall('close', async, fileDescriptor(fd)),
+    read: readFd, write: writeFd,
+    readv: (async, fd, buffers, position) => vectorFd(async, fd, buffers, position, false),
+    writev: (async, fd, buffers, position) => vectorFd(async, fd, buffers, position, true),
+    readFile: (async, name, opts) => mapFile(async, fsCall('readFile', async, fileTarget(name), fileFlags(opts?.flag ?? 'r'), 0o666), (bytes) => decodeRead(bytes, opts)),
+    writeFile: (async, name, data, opts) => writeFile(async, 'writeFile', name, data, opts),
+    appendFile: (async, name, data, opts) => writeFile(async, 'appendFile', name, data, opts),
+    stat: (async, name) => mapFile(async, fsCall('stat', async, filePath(name)), (fields) => new Stats(fields)),
+    lstat: (async, name) => mapFile(async, fsCall('lstat', async, filePath(name)), (fields) => new Stats(fields)),
+    fstat: (async, fd) => mapFile(async, fsCall('fstat', async, fileDescriptor(fd)), (fields) => new Stats(fields)),
+    mkdir: (async, name, opts) => fsCall('mkdir', async, filePath(name), null, fileMode(typeof opts === 'object' ? opts?.mode : opts, 0o777), null, null, opts?.recursive === true),
+    rm: (async, name, opts) => fsCall('rm', async, filePath(name), null, null, null, null, opts?.recursive === true, opts?.force === true),
+    rmdir: (async, name, opts) => fsCall('rmdir', async, filePath(name), null, null, null, null, opts?.recursive === true),
+    readdir(async, name, opts) {
+      const path = filePath(name);
+      return mapFile(async, fsCall('readdir', async, path), (entries) => entries.map(([name, kind]) =>
+        opts?.withFileTypes ? new Dirent(encodedName(name, opts), kind, path) : encodedName(name, opts)));
     },
-    async writeFile(filename, data, options) {
-      await host('writeAsync', str(filename), fileBytes(data, options));
+    opendir(async, name, opts) {
+      const path = filePath(name);
+      return mapFile(async, fsCall('opendir', async, path), (entries) =>
+        new Dir(path, entries.map(([name, kind]) => new Dirent(encodedName(name, opts), kind, path))));
     },
+    unlink: (async, name) => fsCall('unlink', async, filePath(name)),
+    rename: (async, old, name) => fsCall('rename', async, filePath(old), filePath(name)),
+    copyFile: (async, old, name, mode = 0) => fsCall('copyfile', async, filePath(old), filePath(name), fileNumber('mode', mode, 0, 7)),
+    cp: (async, old, name, opts) => fsCall('cp', async, filePath(old), filePath(name), null, null, null, opts?.recursive === true, opts?.force !== false, opts?.errorOnExist === true),
+    symlink: (async, old, name, type) => fsCall('symlink', async, filePath(old), filePath(name), null, null, null, false, type === 'dir' || type === 'junction'),
+    readlink: (async, name, opts) => mapFile(async, fsCall('readlink', async, filePath(name)), (text) => encodedName(text, opts)),
+    realpath: (async, name, opts) => mapFile(async, fsCall('realpath', async, filePath(name)), (text) => encodedName(text, opts)),
+    access: (async, name, mode = 0) => fsCall('access', async, filePath(name), null, fileNumber('mode', mode, 0, 7)),
+    chmod: (async, name, mode) => fsCall('chmod', async, filePath(name), null, fileMode(mode)),
+    utimes: (async, name, atime, mtime) => fsCall('utimes', async, filePath(name), null, null, fileDate(atime), fileDate(mtime)),
+    truncate: (async, name, len = 0) => fsCall(typeof name === 'number' ? 'ftruncate' : 'truncate', async, fileTarget(name), null, null, Math.max(0, fileNumber('len', len, -Number.MAX_SAFE_INTEGER))),
+    ftruncate: (async, fd, len = 0) => fsCall('ftruncate', async, fileDescriptor(fd), null, null, Math.max(0, fileNumber('len', len, -Number.MAX_SAFE_INTEGER))),
+    fsync: (async, fd) => fsCall('fsync', async, fileDescriptor(fd)),
+    fdatasync: (async, fd) => fsCall('fdatasync', async, fileDescriptor(fd)),
+    mkdtemp: (async, name, opts) => mapFile(async, fsCall('mkdtemp', async, filePath(name)), (text) => encodedName(text, opts)),
   };
+  class FileHandle extends EventEmitter {
+    #fd;
+    constructor(fd) { super(); this.#fd = fd; }
+    get fd() { return this.#fd; }
+    async close() {
+      if (this.#fd < 0) return;
+      const fd = this.#fd;
+      this.#fd = -1;
+      await fileMethods.close(true, fd);
+      this.emit('close');
+    }
+    async read(buffer = {}, offset, length, position) {
+      if (!ArrayBuffer.isView(buffer) && buffer !== null && typeof buffer === 'object') {
+        const opts = buffer;
+        buffer = opts.buffer ?? Buffer.alloc(16384);
+        ({ offset, length, position } = opts);
+      }
+      return { bytesRead: await readFd(true, this.#fd, buffer, offset, length, position), buffer };
+    }
+    async write(buffer, ...args) {
+      return { bytesWritten: await writeFd(true, this.#fd, buffer, ...args), buffer };
+    }
+    async readFile(options) { return fileMethods.readFile(true, this.#fd, options); }
+    async writeFile(data, options) { return fileMethods.writeFile(true, this.#fd, data, options); }
+    async appendFile(data, options) { return fileMethods.appendFile(true, this.#fd, data, options); }
+    async stat() { return fileMethods.fstat(true, this.#fd); }
+    async truncate(len) { return fileMethods.ftruncate(true, this.#fd, len); }
+    async sync() { return fileMethods.fsync(true, this.#fd); }
+    async datasync() { return fileMethods.fdatasync(true, this.#fd); }
+  }
+  const promises = { constants, async open(...args) { return new FileHandle(await fileMethods.open(true, ...args)); } };
   function existsSync(filename) {
     try {
-      if (filename instanceof URL) filename = fileURLToPath(filename);
-      return typeof filename === 'string' && host('exists', filename);
+      return host('exists', filePath(filename));
     } catch {
       return false;
     }
   }
   const fs = {
-    readFileSync: (filename, options) => decodeRead(host('read', str(filename)), options),
-    writeFileSync: (filename, data, options) => host('write', str(filename), fileBytes(data, options)),
     existsSync,
     exists(filename, callback) {
-      if (typeof callback !== 'function') throw invalidArgument('callback', 'a function', typeof callback);
+      checkFileCallback(callback);
       timers.setImmediate(() => callback(existsSync(filename)));
     },
-    readdirSync: (filename) => host('readdir', str(filename)),
-    mkdirSync: (filename, options) => host('mkdir', str(filename), options?.recursive === true),
-    statSync(filename) {
-      const [size, file, directory, mtimeMs] = host('stat', str(filename));
-      return { size, mtimeMs, mtime: new Date(mtimeMs), isFile: () => file, isDirectory: () => directory };
-    },
-    promises,
+    promises, constants, Stats, Dirent, Dir, F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4,
   };
+  function checkFileCallback(callback) {
+    if (typeof callback !== 'function') throw invalidArgument('callback', 'a function', typeof callback);
+  }
+  function callFileCallback(promise, callback, trailing = []) {
+    promise.then(
+      (value) => nextTick(() => value === undefined ? callback(null) : callback(null, value, ...trailing)),
+      (error) => nextTick(() => callback(error)),
+    );
+  }
+  for (const [name, method] of Object.entries(fileMethods)) {
+    fs[name + 'Sync'] = (...args) => method(false, ...args);
+    fs[name] = (...args) => {
+      if (['fsync', 'fdatasync'].includes(name)) fileDescriptor(args[0]);
+      const callback = args.pop();
+      checkFileCallback(callback);
+      callFileCallback(method(true, ...args), callback, ['read', 'write', 'readv', 'writev'].includes(name) ? [args[1]] : []);
+    };
+    if (!Object.hasOwn(promises, name) && !['close', 'read', 'write', 'readv', 'writev', 'fstat', 'ftruncate', 'fsync', 'fdatasync'].includes(name)) {
+      promises[name] = async (...args) => method(true, ...args);
+    }
+  }
+  fs.realpath.native = fs.realpath;
+  fs.realpathSync.native = fs.realpathSync;
+
+  class FileStream extends EventEmitter {
+    constructor(name, options, flags) {
+      super();
+      const fd = options.fd;
+      this.path = fd == null ? filePath(name) : name;
+      this.fd = fd ?? null;
+      this.pending = fd == null;
+      this.destroyed = false;
+      this.autoClose = options.autoClose !== false;
+      this.emitClose = options.emitClose !== false;
+      this.opened = (async () => {
+        if (fd == null) {
+          this.fd = await fileMethods.open(true, this.path, options.flags ?? flags, options.mode);
+          this.pending = false;
+          this.emit('open', this.fd);
+        }
+        this.emit('ready');
+        return this.fd;
+      })();
+    }
+    destroy(error) {
+      if (this.destroyed) return this;
+      this.destroyed = true;
+      this.opened
+        .then(async (fd) => {
+          if (this.autoClose) {
+            this.fd = null;
+            await fileMethods.close(true, fd);
+          }
+        })
+        .then(() => this.finishClose(error), (failure) => this.finishClose(error ?? failure));
+      return this;
+    }
+    finishClose(error) {
+      nextTick(() => {
+        if (error) this.emit('error', error);
+        if (this.emitClose) this.emit('close');
+      });
+    }
+  }
+  class ReadStream extends FileStream {
+    constructor(name, options = {}) {
+      if (typeof options === 'string') options = { encoding: options };
+      const start = options.start == null ? null : fileNumber('start', options.start);
+      const end = options.end == null ? Infinity : fileNumber('end', options.end, start ?? 0);
+      const size = options.highWaterMark ?? 64 * 1024;
+      fileNumber('highWaterMark', size, 1, 0x7fffffff);
+      super(name, options, 'r');
+      this.bytesRead = 0;
+      this.readable = true;
+      this.readableFlowing = false;
+      this._streamEncoding = options.encoding;
+      this._readNext = async () => {
+        if (this._reading || this.destroyed || !this.readableFlowing || !this.readable) return;
+        this._reading = true;
+        try {
+          const fd = await this.opened;
+          while (!this.destroyed && this.readableFlowing) {
+            const position = start === null ? null : start + this.bytesRead;
+            const length = Math.min(size, end - (position ?? this.bytesRead) + 1);
+            const chunk = Buffer.alloc(Math.max(0, length));
+            const read = length > 0 ? await readFd(true, fd, chunk, 0, length, position) : 0;
+            if (this.destroyed) break;
+            if (!read) {
+              this.readable = false;
+              this.emit('end');
+              if (this.autoClose) this.destroy();
+              break;
+            }
+            this.bytesRead += read;
+            const data = chunk.subarray(0, read);
+            this.emit('data', this._streamEncoding ? data.toString(this._streamEncoding) : data);
+          }
+        } catch (error) {
+          this.destroy(error);
+        } finally {
+          this._reading = false;
+        }
+      };
+      this.opened.catch((error) => this.destroy(error));
+    }
+    on(name, listener) {
+      super.on(name, listener);
+      if (name === 'data' && !this._reading) this.resume();
+      return this;
+    }
+    addListener(name, listener) { return this.on(name, listener); }
+    pause() { this.readableFlowing = false; return this; }
+    resume() { this.readableFlowing = true; nextTick(() => this._readNext()); return this; }
+    setEncoding(encoding) { this._streamEncoding = encodingName(encoding); return this; }
+    pipe(destination, options) {
+      this.on('data', (data) => { if (!destination.write(data)) this.pause(); });
+      destination.on('drain', () => this.resume());
+      if (options?.end !== false) this.once('end', () => destination.end());
+      destination.emit('pipe', this);
+      return destination;
+    }
+  }
+  class WriteStream extends FileStream {
+    constructor(name, options = {}) {
+      if (typeof options === 'string') options = { encoding: options };
+      super(name, options, 'w');
+      this.bytesWritten = 0;
+      this.writable = true;
+      this._streamEncoding = options.encoding;
+      this._writes = this.opened;
+      this._writes.catch((error) => this.destroy(error));
+    }
+    write(data, encoding, callback) {
+      if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
+      if (!this.writable || this.destroyed) {
+        const error = Object.assign(new Error('write after end'), { code: 'ERR_STREAM_WRITE_AFTER_END' });
+        if (callback) nextTick(() => callback(error));
+        this.destroy(error);
+        return false;
+      }
+      const bytes = fileBytes(data, encoding ?? this._streamEncoding);
+      this._writes = this._writes.then(async (fd) => {
+        if (!this.destroyed) {
+          await fileMethods.writeFile(true, fd, bytes);
+          this.bytesWritten += bytes.length;
+        }
+        return fd;
+      });
+      this._writes.then(() => { if (callback) nextTick(callback); }, (error) => {
+        if (callback) nextTick(() => callback(error));
+        this.destroy(error);
+      });
+      return true;
+    }
+    end(data, encoding, callback) {
+      if (typeof data === 'function') [data, callback] = [undefined, data];
+      else if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
+      if (data != null) this.write(data, encoding);
+      if (callback) this.once('finish', callback);
+      if (!this.writable) return this;
+      this.writable = false;
+      this._writes.then(() => {
+        if (this.destroyed) return;
+        this.emit('finish');
+        if (this.autoClose) this.destroy();
+      }, (error) => this.destroy(error));
+      return this;
+    }
+  }
+  fs.ReadStream = ReadStream;
+  fs.WriteStream = WriteStream;
+  fs.createReadStream = (name, options) => new ReadStream(name, options);
+  fs.createWriteStream = (name, options) => new WriteStream(name, options);
 
   let defaultMaxListeners = 10;
   const errorMonitor = Symbol('events.errorMonitor');
