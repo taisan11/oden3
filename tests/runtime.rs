@@ -430,6 +430,59 @@ server.finished.then(() => clearTimeout(watchdog));
 }
 
 #[test]
+fn oden_serve_aborts_when_client_leaves_an_unread_upload() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpStream,
+        process::Stdio,
+    };
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+const watchdog = setTimeout(() => { throw new Error('client disconnect was not detected'); }, 3000).unref();
+const server = Oden.serve({
+  port: 0,
+  onListen({ port }) { console.log(port); },
+  async fetch(request) {
+    const aborted = new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+    server.stop();
+    console.log('waiting for abort');
+    await aborted;
+    console.log('aborted');
+    return new Response(null);
+  },
+});
+server.finished.then(() => clearTimeout(watchdog));
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let port = line.trim().parse::<u16>().unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65536\r\n\r\n")
+        .unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "waiting for abort\n");
+    client.write_all(&[b'a'; 16384]).unwrap();
+    drop(client);
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    assert!(child.wait().unwrap().success());
+    assert_eq!(line, "aborted\n");
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

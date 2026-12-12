@@ -22,6 +22,7 @@ use std::{
     task::{Context, Poll},
 };
 use tokio::{
+    io::Interest,
     sync::{Mutex, mpsc, oneshot},
     task::JoinSet,
 };
@@ -194,6 +195,65 @@ async fn exchange(
     Ok(response)
 }
 
+#[cfg(unix)]
+async fn peer_closed(socket: std::net::TcpStream) -> io::Result<()> {
+    use tokio::io::unix::AsyncFd;
+
+    // SAFETY: this registration owns the cloned socket and its descriptor cannot change.
+    let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::READABLE)? };
+    loop {
+        let mut event = socket.readable().await?;
+        if event.ready().is_read_closed() || event.ready().is_error() {
+            return Ok(());
+        }
+        // Ignore data readiness on this separate registration; Hyper owns the reads.
+        event.clear_ready();
+    }
+}
+
+#[cfg(not(unix))]
+async fn peer_closed(socket: std::net::TcpStream) -> io::Result<()> {
+    let socket = tokio::net::TcpStream::from_std(socket)?;
+    loop {
+        let ready = socket.ready(Interest::READABLE | Interest::ERROR).await?;
+        if ready.is_read_closed() || ready.is_error() {
+            return Ok(());
+        }
+        // Read readiness stays cached until I/O, but close notifications can arrive separately.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+async fn serve_connection(
+    stream: tokio::net::TcpStream,
+    address: SocketAddr,
+    stop: CancellationToken,
+    incoming: mpsc::Sender<Exchange>,
+) -> io::Result<()> {
+    let socket = stream.into_std()?;
+    let peer = socket.try_clone()?;
+    let stream = tokio::net::TcpStream::from_std(socket)?;
+    let service = service_fn(move |request| exchange(request, address, incoming.clone()));
+    let mut builder = http1::Builder::new();
+    builder.timer(TokioTimer::new());
+    let connection = builder.serve_connection(TokioIo::new(stream), service);
+    tokio::pin!(connection);
+    let serve = async {
+        tokio::select! {
+            _ = stop.cancelled() => {
+                connection.as_mut().graceful_shutdown();
+                let _ = connection.await;
+            }
+            _ = &mut connection => {}
+        }
+    };
+    // Hyper can stop polling reads when the application hasn't pulled the request body.
+    tokio::select! {
+        _ = serve => Ok(()),
+        result = peer_closed(peer) => result,
+    }
+}
+
 async fn listen(
     listener: TcpListener,
     address: SocketAddr,
@@ -212,22 +272,7 @@ async fn listen(
                     Ok(connection) => connection,
                     Err(error) => break Err(error),
                 };
-                let stop = stop.clone();
-                let incoming = incoming.clone();
-                connections.spawn(async move {
-                    let service = service_fn(move |request| exchange(request, address, incoming.clone()));
-                    let mut builder = http1::Builder::new();
-                    builder.timer(TokioTimer::new());
-                    let connection = builder.serve_connection(TokioIo::new(stream), service);
-                    tokio::pin!(connection);
-                    tokio::select! {
-                        _ = stop.cancelled() => {
-                            connection.as_mut().graceful_shutdown();
-                            let _ = connection.await;
-                        }
-                        _ = &mut connection => {}
-                    }
-                });
+                connections.spawn(serve_connection(stream, address, stop.clone(), incoming.clone()));
             }
         }
     };
