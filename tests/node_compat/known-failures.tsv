@@ -1,10 +1,4 @@
 # runner	path	category	expected diagnostic or status
-node	node/parallel/test-assert-async.js	missing-api	TypeError: assert.rejects is not a function
-node	node/parallel/test-assert-builtins-not-read-from-filesystem.js	missing-api	TypeError: assert.ifError is not a function
-node	node/parallel/test-assert-calltracker-calls.js	missing-api	TypeError: assert.CallTracker is not a constructor
-node	node/parallel/test-assert-calltracker-getCalls.js	missing-api	TypeError: assert.CallTracker is not a constructor
-node	node/parallel/test-assert-calltracker-report.js	missing-api	TypeError: assert.CallTracker is not a constructor
-node	node/parallel/test-assert-calltracker-verify.js	missing-api	TypeError: assert.CallTracker is not a constructor
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>
@@ -12,12 +6,11 @@ node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-api	TypeError: 
 node	node/parallel/test-assert-fail-deprecation.js	missing-api	TypeError: expectWarning is not a function
 node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed
 node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
-node	node/parallel/test-assert-if-error.js	behavior-mismatch	AssertionError: 'assert.ifError is not a function' strictEqual 'ifError got unwanted exception: test error
 node	node/parallel/test-assert-partial-deep-equal.js	missing-builtin-or-dependency	Error: No such built-in module: node:vm
 node	node/parallel/test-assert-typedarray-deepequal.js	missing-api	TypeError: assert.deepEqual is not a function
 node	node/parallel/test-assert.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-alloc.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
-node	node/parallel/test-buffer-arraybuffer.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-buffer-arraybuffer.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-bytelength.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-constants.js	behavior-mismatch	TypeError: Cannot destructure property 'MAX_LENGTH' of 'require(...).constants' as it is undefined.
@@ -30,20 +23,20 @@ node	node/parallel/test-buffer-from.js	missing-builtin-or-dependency	Error: Cann
 node	node/parallel/test-buffer-inspect.js	behavior-mismatch	AssertionError: '<Buffer 31 32 33 34>' strictEqual '<Buffer 31 32 ... 2 more bytes>
 node	node/parallel/test-buffer-isascii.js	missing-api	TypeError: TextEncoder is not a constructor
 node	node/parallel/test-buffer-isutf8.js	missing-api	TypeError: TextEncoder is not a constructor
-node	node/parallel/test-buffer-new.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-buffer-new.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-buffer-no-negative-allocation.js	behavior-mismatch	AssertionError: TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-over-max-length.js	behavior-mismatch	AssertionError: TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-pending-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-buffer-pool-untransferable.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-buffer-prototype-inspect.js	behavior-mismatch	AssertionError: '<Buffer>' strictEqual '<Buffer >
-node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
 node	node/parallel/test-buffer-slice.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-tostring-4gb.js	resource-limit	Error: Upstream skipped: requires a buffer over 4 GiB
 node	node/parallel/test-buffer-tostring-rangeerror.js	platform-or-upstream-skip	Error: Upstream skipped: skipped due to memory requirements
 node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-zero-fill-cli.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-zero-fill.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
-node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-event-emitter-error-monitor.js	missing-api	TypeError: EventEmitter.once is not a function
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
@@ -100,7 +93,7 @@ node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read pro
 node	node/parallel/test-module-wrap.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-module-wrapper.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-os-checked-function.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-os-eol.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-os-eol.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-os-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError: 1 strictEqual 0
 node	node/parallel/test-os-process-priority.js	missing-api	TypeError: Cannot read properties of undefined (reading 'priority')
@@ -133,9 +126,9 @@ node	node/parallel/test-process-dlopen-error-message-crash.js	behavior-mismatch	
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
 node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'inspector')
 node	node/parallel/test-process-env-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
-node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError: Missing expected exception
+node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-tz.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
 node	node/parallel/test-process-euid-egid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
@@ -191,7 +184,7 @@ node	node/parallel/test-require-extension-over-directory.js	behavior-mismatch	As
 node	node/parallel/test-require-extensions-main.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-extensions-same-filename-as-dir-trailing-slash.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-extensions-same-filename-as-dir.js	missing-fixture	exit status: 1
-node	node/parallel/test-require-invalid-main-no-exports.js	missing-api	TypeError: assert.ifError is not a function
+node	node/parallel/test-require-invalid-main-no-exports.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-require-json.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
 node	node/parallel/test-require-mjs.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/es-modules/test-esm-ok.mjs' from

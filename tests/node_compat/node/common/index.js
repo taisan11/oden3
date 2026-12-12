@@ -16,7 +16,7 @@ function mustCall(fn = () => {}, expected = 1) {
 }
 
 function mustNotCall(message = 'Unexpected callback') {
-  return () => assert.fail(message);
+  return function mustNotCall() { assert.fail(message); };
 }
 
 function expectsError(validator, expected) {

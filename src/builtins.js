@@ -1061,7 +1061,157 @@
             ? expected[key].test(error[key]) : deepStrict(error[key], expected[key]))) return;
       assertion(error, expected, 'throws', message);
     }
-    assertion(undefined, expected, 'throws', message ?? 'Missing expected exception');
+    const error = new AssertionError({ expected, operator: 'throws',
+      message: 'Missing expected exception' + (expected?.name ? ' (' + expected.name + ')' : '') +
+        (message ? ': ' + message : '.') });
+    Error.captureStackTrace(error, throws);
+    throw error;
+  }
+  const noRejection = Symbol('no rejection');
+  async function promiseRejection(promiseFn) {
+    const callable = typeof promiseFn === 'function';
+    const promise = callable ? promiseFn() : promiseFn;
+    if (!(promise instanceof Promise) && !(promise && typeof promise === 'object' &&
+        typeof promise.then === 'function' && typeof promise.catch === 'function')) {
+      if (callable) {
+        const type = promise == null ? String(promise) : typeof promise === 'object' && promise.constructor ?
+          'an instance of ' + promise.constructor.name : 'type ' + typeof promise + ' (' + inspect(promise) + ')';
+        throw Object.assign(new TypeError('Expected instance of Promise to be returned from the "promiseFn" function but got ' +
+          type + '.'), { code: 'ERR_INVALID_RETURN_VALUE' });
+      }
+      throw invalidArgumentValue('promiseFn', 'of type function or an instance of Promise', promiseFn);
+    }
+    try {
+      await promise;
+      return { actual: noRejection };
+    } catch (actual) {
+      return { actual };
+    }
+  }
+  function rejectionMatch(actual, expected) {
+    if (expected == null) return { matched: true };
+    if (expected instanceof RegExp) return { matched: expected.test(String(actual)) };
+    if (typeof expected === 'function') {
+      if (expected.prototype && actual instanceof expected) return { matched: true };
+      if (expected === Error || Error.isPrototypeOf(expected)) return { matched: false };
+      const result = Reflect.apply(expected, {}, [actual]);
+      return { matched: result === true, validation: true, result };
+    }
+    if (typeof expected !== 'object') throw invalidArgumentValue('error', 'an object or function', expected);
+    const keys = Object.keys(expected);
+    if (expected instanceof Error) keys.push('name', 'message');
+    if (keys.length === 0 && actual !== null && typeof actual === 'object') {
+      throw Object.assign(new TypeError("The argument 'error' may not be an empty object. Received " + inspect(expected)),
+        { code: 'ERR_INVALID_ARG_VALUE' });
+    }
+    return { matched: actual !== null && typeof actual === 'object' &&
+      keys.every((key) => key in actual && (expected[key] instanceof RegExp && typeof actual[key] === 'string'
+        ? expected[key].test(actual[key]) : deepStrict(actual[key], expected[key]))) };
+  }
+  async function rejects(promiseFn, expected, message) {
+    const { actual } = await promiseRejection(promiseFn);
+    if (typeof expected === 'string') [message, expected] = [expected, undefined];
+    if (actual === noRejection) {
+      const error = new AssertionError({ expected, operator: 'rejects',
+        message: 'Missing expected rejection' + (expected?.name ? ' (' + expected.name + ')' : '') +
+          (message ? ': ' + message : '.') });
+      Error.captureStackTrace(error, rejects);
+      throw error;
+    }
+    const { matched, validation, result } = rejectionMatch(actual, expected);
+    if (matched) return;
+    const generated = message == null;
+    if (generated && validation) {
+      message = 'The ' + (expected.name ? '"' + expected.name + '" ' : '') +
+        'validation function is expected to return "true". Received ' + inspect(result) +
+        (actual instanceof Error ? '\n\nCaught error:\n\n' + actual : '');
+    }
+    const error = new AssertionError({ actual, expected, operator: 'rejects', message });
+    error.generatedMessage = generated;
+    throw error;
+  }
+  async function doesNotReject(promiseFn, expected, message) {
+    const { actual } = await promiseRejection(promiseFn);
+    if (actual === noRejection) return;
+    if (typeof expected === 'string') [message, expected] = [expected, undefined];
+    if (!rejectionMatch(actual, expected).matched) throw actual;
+    const error = new AssertionError({ actual, expected, operator: 'doesNotReject',
+      message: 'Got unwanted rejection' + (message ? ': ' + message : '.') +
+        '\nActual message: "' + actual?.message + '"' });
+    Error.captureStackTrace(error, doesNotReject);
+    throw error;
+  }
+  function ifError(actual) {
+    if (actual == null) return;
+    const reason = typeof actual === 'object' && typeof actual.message === 'string'
+      ? (actual.message || actual.constructor?.name || '') : inspect(actual);
+    const error = new AssertionError({ actual, expected: null, operator: 'ifError',
+      message: 'ifError got unwanted exception: ' + reason });
+    Error.captureStackTrace(error, ifError);
+    if (typeof actual.stack === 'string') {
+      const original = actual.stack.split('\n').filter((frame) => frame.startsWith('    at '));
+      const frames = error.stack.split('\n');
+      const common = frames.findIndex((frame) => original.includes(frame));
+      error.stack = [...(common < 0 ? frames : frames.slice(0, common)), ...original].join('\n');
+    }
+    throw error;
+  }
+  class CallTracker {
+    #calls = new Map();
+    #tracked(fn) {
+      if (!this.#calls.has(fn)) {
+        throw Object.assign(new TypeError("The argument 'tracked' is not a tracked function. Received " + inspect(fn)),
+          { code: 'ERR_INVALID_ARG_VALUE' });
+      }
+      return this.#calls.get(fn);
+    }
+    calls(fn, expected = 1) {
+      if (process._exiting) {
+        throw Object.assign(new Error('The operation is unavailable during exit'), { code: 'ERR_UNAVAILABLE_DURING_EXIT' });
+      }
+      if (typeof fn === 'number') [fn, expected] = [undefined, fn];
+      if (typeof expected !== 'number') throw invalidArgumentValue('expected', 'of type number', expected);
+      if (!Number.isInteger(expected) || expected < 0 || expected > 0xffffffff) {
+        throw Object.assign(new RangeError('Expected call count must be an unsigned 32-bit integer'),
+          { code: 'ERR_OUT_OF_RANGE' });
+      }
+      if (fn === undefined) fn = Function.prototype;
+      if (typeof fn !== 'function') throw invalidArgumentValue('fn', 'of type function', fn);
+      const record = { expected, calls: [], name: fn.name || 'calls', stack: new Error() };
+      const tracked = new Proxy(fn, {
+        __proto__: null,
+        apply(target, thisArg, args) {
+          record.calls.push(Object.freeze({ thisArg, arguments: Object.freeze(args) }));
+          return Reflect.apply(target, thisArg, args);
+        },
+      });
+      this.#calls.set(tracked, record);
+      return tracked;
+    }
+    getCalls(fn) { return Object.freeze(this.#tracked(fn).calls.slice()); }
+    reset(fn) {
+      if (fn === undefined) this.#calls.forEach((entry) => { entry.calls = []; });
+      else this.#tracked(fn).calls = [];
+    }
+    report() {
+      const errors = [];
+      this.#calls.forEach(({ expected, calls, name, stack }) => {
+        if (calls.length !== expected) {
+          errors.push({ message: 'Expected the ' + name + ' function to be executed ' + expected +
+            ' time(s) but was executed ' + calls.length + ' time(s).',
+            actual: calls.length, expected, operator: name, stack });
+        }
+      });
+      return errors;
+    }
+    verify() {
+      const details = this.report();
+      if (details.length === 0) return;
+      const error = new AssertionError({ message: details.length === 1 ? details[0].message :
+        'Functions were not called the expected number of times' });
+      error.details = details;
+      throw error;
+    }
   }
   function matchString(value, regexp, message, negate) {
     if (!(regexp instanceof RegExp)) {
@@ -1074,6 +1224,7 @@
   }
   const assert = Object.assign(ok, {
     ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, throws,
+    rejects, doesNotReject, ifError, CallTracker,
     equal(a, b, message) { if (a != b) assertion(a, b, '==', message); },
     notEqual(a, b, message) { if (a == b) assertion(a, b, '!=', message); },
     match(value, regexp, message) { matchString(value, regexp, message, false); },

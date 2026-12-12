@@ -880,6 +880,39 @@ fn buffer_writes_searches_and_swaps() {
 }
 
 #[test]
+fn assert_async_errors_and_call_tracking() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const tracker = new assert.CallTracker();
+      const obj = { f: tracker.calls(function f(n) { return n * 2; }, 1) };
+      assert.throws(() => tracker.verify(), /Expected the f function/);
+      assert.strictEqual(obj.f(4), 8);
+      const calls = tracker.getCalls(obj.f);
+      assert.strictEqual(calls[0].thisArg, obj);
+      assert.deepStrictEqual(calls[0].arguments, [4]);
+      assert(Object.isFrozen(calls[0].arguments));
+      tracker.verify();
+      tracker.reset();
+      assert.strictEqual(tracker.getCalls(obj.f).length, 0);
+      const original = new Error('no good');
+      assert.throws(() => assert.ifError(original), { actual: original, operator: 'ifError' });
+      assert.ifError(undefined);
+      let finished = false;
+      (async () => {
+        await assert.rejects(() => Promise.reject(original), { message: /good$/ });
+        await assert.rejects(assert.rejects(Promise.resolve()), { operator: 'rejects' });
+        await assert.rejects(assert.doesNotReject(Promise.reject(original), /different/), (err) => err === original);
+        await assert.doesNotReject(async () => {});
+        finished = true;
+      })();
+      process.on('exit', () => assert(finished));
+    "#,
+    );
+}
+
+#[test]
 fn buffer_inspect_and_assert_compatibility() {
     let f = Fixture::new();
     let output = f.check(r#"

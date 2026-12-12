@@ -1,4 +1,11 @@
 # runner	path
+node	node/parallel/test-assert-async.js
+node	node/parallel/test-assert-builtins-not-read-from-filesystem.js
+node	node/parallel/test-assert-calltracker-calls.js
+node	node/parallel/test-assert-calltracker-getCalls.js
+node	node/parallel/test-assert-calltracker-report.js
+node	node/parallel/test-assert-calltracker-verify.js
+node	node/parallel/test-assert-if-error.js
 node	node/parallel/test-buffer-ascii.js
 node	node/parallel/test-buffer-badhex.js
 node	node/parallel/test-buffer-bigint64.js
