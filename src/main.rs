@@ -126,6 +126,7 @@ pub(crate) struct Runtime {
     http: builtins::http::Http,
     web: builtins::web::Web,
     vm: builtins::vm::Vm,
+    workers: builtins::worker_threads::Workers,
     crypto: builtins::crypto::Crypto,
     zlib: builtins::zlib::Zlib,
     modules: esm::Modules,
@@ -136,6 +137,8 @@ pub(crate) struct Runtime {
     pub(crate) exec_argv: Vec<String>,
     pub(crate) is_main_thread: bool,
     pub(crate) thread_id: u32,
+    pub(crate) worker_exit_code: Option<u8>,
+    pub(crate) worker_control: Option<std::sync::Arc<builtins::worker_threads::WorkerControl>>,
     #[cfg(unix)]
     umask: libc::mode_t,
 }
@@ -161,6 +164,7 @@ pub(crate) fn run_isolate(
     exec_argv: Vec<String>,
     is_main_thread: bool,
     thread_id: u32,
+    worker_control: Option<std::sync::Arc<builtins::worker_threads::WorkerControl>>,
 ) -> (u8, Option<String>) {
     #[cfg(unix)]
     let umask = unsafe {
@@ -169,6 +173,12 @@ pub(crate) fn run_isolate(
         mask
     };
     let mut isolate = v8::Isolate::new(Default::default());
+    if let Some(ref control) = worker_control {
+        control.set_handle(isolate.thread_safe_handle());
+        if control.is_terminated() {
+            return (1, None);
+        }
+    }
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_promise_reject_callback(on_rejection);
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
@@ -193,6 +203,7 @@ pub(crate) fn run_isolate(
         http: Default::default(),
         web: Default::default(),
         vm: Default::default(),
+        workers: Default::default(),
         crypto: Default::default(),
         zlib: Default::default(),
         modules: esm::Modules::default(),
@@ -203,6 +214,8 @@ pub(crate) fn run_isolate(
         exec_argv,
         is_main_thread,
         thread_id,
+        worker_exit_code: None,
+        worker_control: worker_control.clone(),
         #[cfg(unix)]
         umask,
     });
@@ -214,6 +227,12 @@ pub(crate) fn run_isolate(
     match run(scope, &argv, &exec_args, eval_code.as_deref()) {
         Some(code) => (code, None),
         None => {
+            if let Some(code) = scope.get_slot::<Runtime>().and_then(|r| r.worker_exit_code) {
+                return (code, None);
+            }
+            if worker_control.as_ref().is_some_and(|c| c.is_terminated()) {
+                return (1, None);
+            }
             if let Some(message) = scope.message()
                 && let Some(line) = message.get_line_number(scope)
                 && let Some(file) = message.get_script_resource_name(scope)
@@ -277,6 +296,7 @@ fn main() -> ExitCode {
         opts.exec_argv,
         true,
         0,
+        None,
     );
     ExitCode::from(code)
 }
@@ -385,6 +405,13 @@ fn run(
     let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
     loop {
+        if scope
+            .get_slot::<Runtime>()
+            .and_then(|r| r.worker_control.as_ref())
+            .is_some_and(|c| c.is_terminated())
+        {
+            return Some(1);
+        }
         v8::scope!(let scope, scope);
         loop {
             let ran_task = v8::Platform::pump_message_loop(&platform, scope, false);
@@ -445,15 +472,28 @@ fn run(
             emitted_before_exit = false;
             continue;
         }
+        let is_worker = !scope.get_slot::<Runtime>().unwrap().is_main_thread;
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
         let io = &mut scope.get_slot_mut::<Runtime>().unwrap().io;
         if io.is_pending() {
-            if let Some(completion) = io.wait(timeout) {
+            let io_timeout = if is_worker {
+                Some(timeout.map_or(Duration::from_millis(20), |t| {
+                    t.min(Duration::from_millis(20))
+                }))
+            } else {
+                timeout
+            };
+            if let Some(completion) = io.wait(io_timeout) {
                 completion.resolve(scope)?;
                 emitted_before_exit = false;
             }
         } else if let Some(timeout) = timeout {
-            std::thread::sleep(timeout);
+            let sleep_dur = if is_worker {
+                timeout.min(Duration::from_millis(20))
+            } else {
+                timeout
+            };
+            std::thread::sleep(sleep_dur);
         } else {
             if !emitted_before_exit {
                 step.call(scope, nil, &[before_exit])?;

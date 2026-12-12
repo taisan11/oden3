@@ -80,7 +80,17 @@ fn invoke<'s>(
             let count = scope.get_slot::<Runtime>()?.io.len();
             v8::Integer::new_from_unsigned(scope, count as u32).into()
         }
-        "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
+        "exit" => {
+            let code = value.int32_value(scope)?.rem_euclid(256);
+            if scope.get_slot::<Runtime>()?.is_main_thread {
+                std::process::exit(code);
+            }
+            if let Some(runtime) = scope.get_slot_mut::<Runtime>() {
+                runtime.worker_exit_code = Some(code as u8);
+            }
+            scope.terminate_execution();
+            return None;
+        }
         "abort" => {
             let mut stderr = io::stderr().lock();
             let _ = writeln!(stderr, "----- Native stack trace -----");

@@ -339,16 +339,18 @@
         const isEval = Boolean(options && options.eval);
         const [threadId, done] = host('workerThreads', 'start', String(filename), isEval);
         this.threadId = threadId;
-        done.then(([exitCode, errorMessage]) => {
+        this._exitPromise = done.then(([exitCode, errorMessage]) => {
           if (errorMessage != null) {
             const err = new Error(errorMessage);
             if (this.listenerCount('error') > 0) this.emit('error', err);
           }
           this.emit('exit', exitCode);
+          return exitCode;
         });
       }
       terminate() {
-        return Promise.resolve(0);
+        host('workerThreads', 'terminate', this.threadId);
+        return this._exitPromise;
       }
     }
     builtins.worker_threads = {

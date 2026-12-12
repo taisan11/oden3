@@ -1,8 +1,52 @@
 use crate::{Runtime, host::string, js_string};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
+};
 use v8::{Global, Local, PinScope, Value};
 
 static NEXT_THREAD_ID: AtomicU32 = AtomicU32::new(1);
+
+pub struct WorkerControl {
+    terminated: AtomicBool,
+    handle: Mutex<Option<v8::IsolateHandle>>,
+}
+
+impl WorkerControl {
+    pub fn new() -> Self {
+        Self {
+            terminated: AtomicBool::new(false),
+            handle: Mutex::new(None),
+        }
+    }
+
+    pub fn set_handle(&self, handle: v8::IsolateHandle) {
+        let mut slot = self.handle.lock().unwrap();
+        if self.terminated.load(Ordering::Acquire) {
+            handle.terminate_execution();
+        }
+        *slot = Some(handle);
+    }
+
+    pub fn is_terminated(&self) -> bool {
+        self.terminated.load(Ordering::Acquire)
+    }
+
+    pub fn terminate(&self) {
+        self.terminated.store(true, Ordering::Release);
+        if let Some(handle) = self.handle.lock().unwrap().as_ref() {
+            handle.terminate_execution();
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Workers {
+    controls: Arc<Mutex<HashMap<u32, Arc<WorkerControl>>>>,
+}
 
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -22,10 +66,15 @@ pub fn dispatch<'s>(
             let source = string(scope, args.get(2))?;
             let is_eval = args.get(3).is_true();
             let thread_id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
-            let runtime = scope.get_slot::<Runtime>()?;
-            let abort_on_uncaught = runtime.abort_on_uncaught_exception;
-            let expose_internals = runtime.expose_internals;
-            let exec_argv = runtime.exec_argv.clone();
+            let (abort_on_uncaught, expose_internals, exec_argv, controls) = {
+                let runtime = scope.get_slot::<Runtime>()?;
+                (
+                    runtime.abort_on_uncaught_exception,
+                    runtime.expose_internals,
+                    runtime.exec_argv.clone(),
+                    runtime.workers.controls.clone(),
+                )
+            };
             let exec_path = std::env::current_exe()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
@@ -40,6 +89,9 @@ pub fn dispatch<'s>(
                 (vec![exec_path, path], None)
             };
 
+            let control = Arc::new(WorkerControl::new());
+            controls.lock().unwrap().insert(thread_id, control.clone());
+
             let resolver = v8::PromiseResolver::new(scope)?;
             let promise = resolver.get_promise(scope);
             let global = Global::new(scope, resolver);
@@ -48,6 +100,7 @@ pub fn dispatch<'s>(
                 global,
                 async move {
                     let (tx, rx) = tokio::sync::oneshot::channel();
+                    let worker_control = control.clone();
                     std::thread::spawn(move || {
                         let result = crate::run_isolate(
                             argv,
@@ -57,11 +110,15 @@ pub fn dispatch<'s>(
                             exec_argv,
                             false,
                             thread_id,
+                            Some(worker_control),
                         );
                         let _ = tx.send(result);
                     });
-                    rx.await
-                        .unwrap_or((1, Some("Worker thread panicked".into())))
+                    let result = rx
+                        .await
+                        .unwrap_or((1, Some("Worker thread panicked".into())));
+                    controls.lock().unwrap().remove(&thread_id);
+                    result
                 },
                 |scope, (code, error)| {
                     let code_val: Local<Value> = v8::Integer::new(scope, i32::from(code)).into();
@@ -79,6 +136,21 @@ pub fn dispatch<'s>(
 
             let id_val: Local<Value> = v8::Integer::new_from_unsigned(scope, thread_id).into();
             Some(v8::Array::new_with_elements(scope, &[id_val, promise.into()]).into())
+        }
+        "terminate" => {
+            let thread_id = args.get(2).uint32_value(scope)?;
+            if let Some(control) = scope
+                .get_slot::<Runtime>()?
+                .workers
+                .controls
+                .lock()
+                .unwrap()
+                .get(&thread_id)
+                .cloned()
+            {
+                control.terminate();
+            }
+            Some(v8::undefined(scope).into())
         }
         _ => Some(crate::throw_error(
             scope,
