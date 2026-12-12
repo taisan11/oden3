@@ -233,6 +233,8 @@ const { once } = require('node:events');
 const { MessageChannel } = require('node:worker_threads');
 const { port1, port2 } = new MessageChannel();
 const watchdog = setTimeout(() => { throw new Error('messages were not delivered'); }, 2000);
+port2.on('message', () => { throw new Error('removed listener was called'); });
+port2.removeAllListeners();
 port1.postMessage(1);
 port1.postMessage(2);
 setTimeout(async () => {

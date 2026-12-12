@@ -391,14 +391,27 @@
       #started = false;
       #queue = [];
       #pending;
-      constructor() {
-        super();
-        this.on('newListener', (name) => {
-          if (name === 'message' && this.listenerCount(name) === 0) this.start();
-        });
-        this.on('removeListener', (name) => {
-          if (name === 'message' && this.listenerCount(name) === 0) this.#started = false;
-        });
+      addListener(name, listener) {
+        super.addListener(name, listener);
+        if (name === 'message' && this.listenerCount(name) === 1) this.start();
+        return this;
+      }
+      on(name, listener) { return this.addListener(name, listener); }
+      prependListener(name, listener) {
+        super.prependListener(name, listener);
+        if (name === 'message' && this.listenerCount(name) === 1) this.start();
+        return this;
+      }
+      removeListener(name, listener) {
+        super.removeListener(name, listener);
+        if (name === 'message' && this.listenerCount(name) === 0) this.#started = false;
+        return this;
+      }
+      off(name, listener) { return this.removeListener(name, listener); }
+      removeAllListeners(...args) {
+        super.removeAllListeners(...args);
+        if ((!args.length || args[0] === 'message') && this.listenerCount('message') === 0) this.#started = false;
+        return this;
       }
       static pair() {
         const port1 = new MessagePort(), port2 = new MessagePort();
