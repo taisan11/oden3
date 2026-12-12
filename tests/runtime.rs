@@ -287,6 +287,54 @@ fn process_exit_events_and_warnings() {
 }
 
 #[test]
+fn process_timing_resources_and_uncaught_callbacks() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const start = process.hrtime();
+      const ns = process.hrtime.bigint();
+      const uptime = process.uptime();
+      const seen = [];
+      const types = () => process.getActiveResourcesInfo();
+      process.on('uncaughtExceptionMonitor', (e, origin) => {
+        assert.strictEqual(origin, 'uncaughtException');
+        seen.push('monitor:' + e.message);
+      });
+      process.on('uncaughtException', (e) => seen.push('event:' + e.message));
+      process.setUncaughtExceptionCaptureCallback((e) => {
+        seen.push('capture:' + e.message);
+        process.setUncaughtExceptionCaptureCallback(null);
+      });
+      assert.strictEqual(process.hasUncaughtExceptionCaptureCallback(), true);
+      process.nextTick(() => { throw Error('tick'); });
+      queueMicrotask(() => { throw Error('microtask'); });
+      queueMicrotask(() => seen.push('microtask continued'));
+      let count = 0;
+      const timer = setInterval(() => {
+        assert(types().includes('Timeout'));
+        if (++count === 1) throw Error('interval');
+        clearInterval(+timer);
+        assert(!types().includes('Timeout'));
+        assert(process.hrtime.bigint() >= ns);
+        assert(process.hrtime(start)[1] >= 0);
+        assert(process.uptime() >= uptime);
+        assert.deepStrictEqual(seen, [
+          'monitor:entry', 'capture:entry', 'monitor:tick', 'event:tick',
+          'monitor:microtask', 'event:microtask', 'microtask continued',
+          'monitor:interval', 'event:interval',
+        ]);
+      }, 1);
+      process.unref(timer);
+      assert(!types().includes('Timeout'));
+      process.ref(timer);
+      assert(types().includes('Timeout'));
+      throw Error('entry');
+    "#,
+    );
+}
+
+#[test]
 fn module_builtin_create_require() {
     let f = Fixture::new();
     f.write("peer/value.js", "module.exports = { id: 42 };");

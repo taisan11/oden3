@@ -127,6 +127,14 @@ fn invoke<'s>(
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();
             v8::Number::new(scope, elapsed * 1000.0).into()
         }
+        "clockNs" => {
+            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_nanos();
+            v8::BigInt::new_from_u64(scope, elapsed as u64).into()
+        }
+        "fsRequestCount" => {
+            let count = scope.get_slot::<Runtime>()?.io.promises.len();
+            v8::Integer::new_from_unsigned(scope, count as u32).into()
+        }
         "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
         "pid" => v8::Integer::new_from_unsigned(scope, std::process::id()).into(),
         "ppid" => {

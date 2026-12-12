@@ -16,11 +16,7 @@
   const enqueue = Promise.prototype.then.bind(Promise.resolve());
   function validateCallback(callback) {
     if (typeof callback !== 'function') {
-      const received = callback == null ? String(callback) :
-        typeof callback === 'object' ? 'an instance of ' + (callback.constructor?.name || 'Object') :
-        'type ' + typeof callback + ' (' + builtins.util.inspect(callback) + ')';
-      throw Object.assign(new TypeError('The "callback" argument must be of type function. Received ' + received),
-        { code: 'ERR_INVALID_ARG_TYPE' });
+      throw invalidArgumentValue('callback', 'of type function', callback);
     }
   }
   function queueMicrotask(callback) {
@@ -28,7 +24,7 @@
     enqueue(() => {
       if (microtaskFailed) return;
       try {
-        callback();
+        invoke(callback, undefined, []);
       } catch (error) {
         microtaskError = error;
         microtaskFailed = true;
@@ -153,9 +149,28 @@
     ticks.push(() => callback(...args));
   };
 
-  const { builtins, path, process, Buffer, finishExit } = makeBuiltins(host, argv, timers, nextTick);
+  const { builtins, path, process, Buffer, finishExit, invalidArgumentValue } =
+    makeBuiltins(host, argv, timers, nextTick);
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
+  process.getActiveResourcesInfo = () => [
+    ...Array(host('fsRequestCount')).fill('FSReqPromise'),
+    ...Array.from(pending.values()).filter(({ timer }) => timer[refed]).map(() => 'Timeout'),
+    ...Array.from(immediates.values()).filter((immediate) => immediate[refed]).map(() => 'Immediate'),
+  ];
+  let captureCallback;
+  process.hasUncaughtExceptionCaptureCallback = () => captureCallback !== undefined;
+  process.setUncaughtExceptionCaptureCallback = (fn) => {
+    if (fn === null) { captureCallback = undefined; return; }
+    if (typeof fn !== 'function') {
+      throw invalidArgumentValue('fn', 'of type function or null', fn);
+    }
+    if (captureCallback !== undefined) {
+      throw Object.assign(new Error('`process.setupUncaughtExceptionCapture()` was called while a capture callback was already active'),
+        { code: 'ERR_UNCAUGHT_EXCEPTION_CAPTURE_ALREADY_SET' });
+    }
+    captureCallback = fn;
+  };
   const testBuiltin = makeTestBuiltin(process, timers);
   builtins.test = testBuiltin.test;
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer);
@@ -468,9 +483,24 @@
     throw error;
   }
 
+  function dispatchUncaught(error) {
+    const origin = 'uncaughtException';
+    process.emit('uncaughtExceptionMonitor', error, origin);
+    if (captureCallback) captureCallback(error);
+    else if (!process.emit('uncaughtException', error, origin)) throw error;
+  }
+
+  function invoke(callback, receiver, args) {
+    try {
+      return Reflect.apply(callback, receiver, args);
+    } catch (error) {
+      dispatchUncaught(error);
+    }
+  }
+
   return function step(operation, name, referrer) {
     switch (operation) {
-      case 'entry': return load(argv[1], null);
+      case 'entry': return invoke(load, undefined, [argv[1], null]);
       case 'isModule': return isModule(name);
       case 'resolveImport': return resolveImport(name, referrer);
       case 'builtinExports': return Object.keys(builtins[name]);
@@ -478,13 +508,13 @@
       case 'importCommonJS': return load(name, undefined, false);
     }
     if (microtaskFailed) throw microtaskError;
-    if (operation === 'beforeExit') { process.emit('beforeExit', process.exitCode ?? 0); return; }
+    if (operation === 'beforeExit') { invoke(process.emit, process, ['beforeExit', process.exitCode ?? 0]); return; }
     if (operation === 'exit') {
       testBuiltin.check();
       return finishExit();
     }
     if (operation === 'ticks') {
-      for (let i = 0; i < ticks.length; ++i) ticks[i]();
+      for (let i = 0; i < ticks.length; ++i) invoke(ticks[i], undefined, []);
       ticks.length = 0;
       return;
     }
@@ -494,7 +524,7 @@
       const immediate = immediateBatch[immediateIndex++];
       if (immediate._destroyed) continue;
       clearImmediate(immediate);
-      Reflect.apply(immediate.callback, immediate, immediate.args);
+      invoke(immediate.callback, immediate, immediate.args);
       return 0;
     }
     immediateBatch = [];
@@ -513,13 +543,18 @@
     }
     if (first && first.at <= now) {
       const { timer } = first;
-      pending.delete(firstId);
-      if (timer._onTimeout) Reflect.apply(timer._onTimeout, timer, timer.args ?? []);
-      if (!pending.has(firstId)) {
-        if (timer._repeat && timer._idleTimeout >= 0 && timer._onTimeout) {
-          timer._idleTimeout = timer._repeat;
-          queueTimeout(timer, firstId, timer._repeat);
-        } else timer._destroyed = true;
+      try {
+        if (timer._onTimeout) Reflect.apply(timer._onTimeout, timer, timer.args ?? []);
+      } catch (error) {
+        dispatchUncaught(error);
+      } finally {
+        if (pending.get(firstId) === first) {
+          pending.delete(firstId);
+          if (timer._repeat && timer._idleTimeout >= 0 && timer._onTimeout) {
+            timer._idleTimeout = timer._repeat;
+            queueTimeout(timer, firstId, timer._repeat);
+          } else timer._destroyed = true;
+        }
       }
       return 0;
     }

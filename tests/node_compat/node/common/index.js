@@ -19,6 +19,16 @@ function mustNotCall(message = 'Unexpected callback') {
   return () => assert.fail(message);
 }
 
+function expectsError(validator, expected) {
+  return mustCall((...args) => {
+    assert.strictEqual(args.length, 1);
+    const [error] = args;
+    assert.strictEqual(Object.prototype.propertyIsEnumerable.call(error, 'message'), false);
+    assert.throws(() => { throw error; }, validator);
+    return true;
+  }, expected);
+}
+
 function invalidArgTypeHelper(value) {
   if (value == null) return ' Received ' + String(value);
   if (typeof value === 'object') return ' Received an instance of ' + value.constructor.name;
@@ -35,7 +45,7 @@ function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
 
 const tmpdir = path.resolve(process.cwd(), 'tmp');
 module.exports = {
-  mustCall, mustNotCall, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
+  mustCall, mustNotCall, expectsError, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
   skipIf32Bits() {
     if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');
   },

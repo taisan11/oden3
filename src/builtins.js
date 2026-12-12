@@ -986,10 +986,34 @@
     return Object.setPrototypeOf(new EventEmitter(), Process.prototype);
   }
   Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
+  function hrtime(time) {
+    const now = hrtime.bigint();
+    let sec = Number(now / 1000000000n);
+    let nsec = Number(now % 1000000000n);
+    if (time !== undefined) {
+      if (!Array.isArray(time)) throw invalidArgumentValue('time', 'an instance of Array', time);
+      if (time.length !== 2) {
+        throw Object.assign(new RangeError('The value of "time" is out of range. It must be 2. Received ' + time.length),
+          { code: 'ERR_OUT_OF_RANGE' });
+      }
+      sec -= time[0];
+      nsec -= time[1];
+      if (nsec < 0) { sec--; nsec += 1000000000; }
+    }
+    return [sec, nsec];
+  }
+  hrtime.bigint = () => host('clockNs');
+  function changeReference(target, method) {
+    const callback = target?.[Symbol.for('nodejs.' + method)] || target?.[method];
+    if (typeof callback === 'function') Reflect.apply(callback, target, []);
+  }
   const process = Object.assign(new Process(), {
     argv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
     cwd: () => host('cwd'),
+    hrtime, uptime: () => host('clock') / 1000,
+    ref: (target) => changeReference(target, 'ref'),
+    unref: (target) => changeReference(target, 'unref'),
     stdout: stream('stdout'), stderr: stream('stderr'),
     _exiting: false,
     exit(code = process.exitCode ?? 0) {
@@ -1047,5 +1071,5 @@
     querystring, url,
     events: EventEmitter, util, os, buffer: { Buffer, SlowBuffer, kMaxLength }, assert, 'assert/strict': assertStrict,
   };
-  return { builtins, path, process, Buffer, finishExit };
+  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue };
 })

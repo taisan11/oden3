@@ -56,7 +56,6 @@ node	node/parallel/test-buffer-write.js	behavior-mismatch	AssertionError: TypeEr
 node	node/parallel/test-buffer-zero-fill-cli.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-zero-fill.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception
-node	node/parallel/test-event-emitter-emit-context.js	upstream-harness	TypeError: common.expectsError is not a function
 node	node/parallel/test-event-emitter-error-monitor.js	missing-api	TypeError: EventEmitter.once is not a function
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
@@ -67,7 +66,6 @@ node	node/parallel/test-events-getmaxlisteners.js	missing-api	ReferenceError: Ev
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-once.js	behavior-mismatch	Error: kaboom
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-events-uncaught-exception-stack.js	behavior-mismatch	test-events-uncaught-exception-stack.js:16:34
 node	node/parallel/test-fs-append-file-sync.js	missing-api	TypeError: fs.appendFileSync is not a function
 node	node/parallel/test-fs-buffertype-writesync.js	behavior-mismatch	AssertionError: TypeError: fs.writeSync is not a function
 node	node/parallel/test-fs-existssync-false.js	upstream-harness	TypeError: common.mustSucceed is not a function
@@ -153,10 +151,7 @@ node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-process-env-tz.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
 node	node/parallel/test-process-euid-egid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-exception-capture-errors.js	behavior-mismatch	AssertionError: TypeError: process.setUncaughtExceptionCaptureCallback is not a function
 node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-builtin-or-dependency	Error: Cannot find module 'v8' from
-node	node/parallel/test-process-exception-capture-should-abort-on-uncaught.js	missing-api	TypeError: process.hasUncaughtExceptionCaptureCallback is not a function
-node	node/parallel/test-process-exception-capture.js	missing-api	TypeError: process.hasUncaughtExceptionCaptureCallback is not a function
 node	node/parallel/test-process-exec-argv.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-execpath.js	missing-api	TypeError: fs.realpathSync is not a function
 node	node/parallel/test-process-execve-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
@@ -177,24 +172,16 @@ node	node/parallel/test-process-getactivehandles.js	missing-builtin-or-dependenc
 node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: fs.open is not a function
 node	node/parallel/test-process-getactiveresources-track-active-handles.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-process-getactiveresources-track-active-requests.js	missing-api	TypeError: fs.open is not a function
-node	node/parallel/test-process-getactiveresources-track-interval-lifetime.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
-node	node/parallel/test-process-getactiveresources-track-multiple-timers.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
-node	node/parallel/test-process-getactiveresources-track-timer-lifetime.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
-node	node/parallel/test-process-getactiveresources.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
 node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
-node	node/parallel/test-process-hrtime-bigint.js	missing-api	TypeError: Cannot read properties of undefined (reading 'bigint')
-node	node/parallel/test-process-hrtime.js	missing-api	TypeError: process.hrtime is not a function
 node	node/parallel/test-process-initgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
 node	node/parallel/test-process-kill-pid.js	behavior-mismatch	AssertionError: TypeError: process.kill is not a function
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
-node	node/parallel/test-process-next-tick.js	behavior-mismatch	exit status: 1
 node	node/parallel/test-process-no-deprecation.js	behavior-mismatch	AssertionError: received unexpected warning
 node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
 node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
 node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
-node	node/parallel/test-process-ref-unref.js	missing-api	TypeError: process.ref is not a function
 node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'node')
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
 node	node/parallel/test-process-setgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
@@ -203,14 +190,13 @@ node	node/parallel/test-process-title-cli.js	behavior-mismatch	AssertionError: u
 node	node/parallel/test-process-uid-gid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-umask-mask.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-umask.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	Error: MyError
-node	node/parallel/test-process-uptime.js	missing-api	TypeError: process.uptime is not a function
+node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError: '' strictEqual 'Monitored: Shall exit\n
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-querystring-escape.js	behavior-mismatch	URIError: URI malformed
 node	node/parallel/test-querystring.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-require-cache.js	missing-fixture	Error: Cannot find module '../fixtures/semicolon' from
-node	node/parallel/test-require-delete-array-iterator.js	missing-api	TypeError: value.split is not a function or its return value is not iterable
+node	node/parallel/test-require-delete-array-iterator.js	behavior-mismatch	TypeError: values is not iterable
 node	node/parallel/test-require-enoent-dir.js	missing-api	TypeError: fs.rmSync is not a function
 node	node/parallel/test-require-exceptions.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-require-extension-over-directory.js	behavior-mismatch	AssertionError: test-require-extension-over-directory failed to import fixture requirements
@@ -232,7 +218,6 @@ node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-depen
 node	node/parallel/test-timers-immediate-queue-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-timers-immediate-unref-simple.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-timers-interval-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-timers-interval-throw.js	behavior-mismatch	Error: IntervalError
 node	node/parallel/test-timers-linked-list.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/linkedlist' from
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
 node	node/parallel/test-timers-nested.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/util' from
@@ -247,8 +232,6 @@ node	node/parallel/test-timers-reset-process-domain-on-throw.js	missing-builtin-
 node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-timers-timeout-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-timers-uncaught-exception.js	behavior-mismatch	Error: BAM!
-node	node/parallel/test-timers-unref-throw-then-ref.js	behavior-mismatch	Error: Timeout Error
 node	node/parallel/test-timers-unrefd-interval-still-fires.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-timers-unrefed-in-callback.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-url-domain-ascii-unicode.js	missing-api	TypeError: domainToASCII is not a function
