@@ -335,7 +335,7 @@ fn run(
             "; })()"
         ),
     )?;
-    let origin = crate::origin(scope, "oden3:test", false)?;
+    let origin = crate::origin(scope, "node:internal/test_runner/oden3", false)?;
     let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let source = v8::String::new(scope, include_str!("child_process.js"))?;
     let origin = crate::origin(scope, "oden3:child_process", false)?;

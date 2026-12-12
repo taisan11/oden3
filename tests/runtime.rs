@@ -1262,7 +1262,7 @@ fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
         r#"
         import { suite, test } from 'node:test';
         suite('group', () => {
-          test('selected <case>', () => {});
+          test('selected <case>', t => t.diagnostic('# done'));
           test('selected but skipped', () => { throw Error('skip pattern not applied'); });
           test('not matched', () => { throw Error('name pattern not applied'); });
         });
@@ -1291,7 +1291,10 @@ fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     assert!(tap.contains("ok 1 - selected <case>") && tap.contains("# tests 1"));
     assert!(!tap.contains("not matched") && !tap.contains("selected but skipped"));
     let xml = fs::read_to_string(f.0.join("results.xml")).unwrap();
-    assert!(xml.contains("name=\"selected &lt;case&gt;\" classname=\"group\""));
+    assert!(xml.contains("name=\"selected &lt;case>\" time=\""));
+    assert!(xml.contains("classname=\"group\" file=\""));
+    assert!(xml.contains("\t\t<!-- # done -->"));
+    assert!(tap.contains("    # \\# done\n    1..1\n"));
 
     let output = f.run(&["--test", "missing.test.js"]);
     assert_eq!(output.status.code(), Some(1));

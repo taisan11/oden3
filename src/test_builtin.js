@@ -2,7 +2,7 @@
   'use strict';
 
   const { assert } = builtins;
-  const reporters = makeTestReporters(process);
+  const { reporters, useColor } = makeTestReporters(process, builtins);
   let queue = Promise.resolve();
   let suite;
   let pending = 0;
@@ -292,7 +292,7 @@
       Error.prepareStackTrace = (_, frames) => frames;
       for (const frame of new Error().stack) {
         let file = frame.getFileName();
-        if (file && !file.startsWith('oden3:')) {
+        if (file && !file.startsWith('oden3:') && !file.startsWith('node:internal/')) {
           if (file.startsWith('file:')) file = builtins.url.fileURLToPath(file);
           return { file, line: frame.getLineNumber(), column: frame.getColumnNumber() };
         }
@@ -317,8 +317,16 @@
   }
 
   function errorData(error) {
-    return { message: error?.message ?? String(error), name: error?.name, stack: error?.stack,
-      code: error?.code, failureType: error?.failureType };
+    const cause = error?.code === 'ERR_TEST_FAILURE' ? error.cause : error;
+    function inspect(value) {
+      try { return builtins.util.inspect(value, { customInspect: false }); }
+      catch { return undefined; }
+    }
+    return { message: error?.message ?? String(error), name: cause?.name, stack: cause?.stack,
+      code: cause?.code ?? error?.code, failureType: error?.failureType ?? 'testCodeFailure',
+      operator: cause?.operator,
+      actual: cause?.operator === undefined ? undefined : inspect(cause.actual),
+      expected: cause?.operator === undefined ? undefined : inspect(cause.expected) };
   }
 
   function report(type, entry, extra = {}) {
@@ -330,10 +338,12 @@
 
   function reportResult(entry, failure, started) {
     if (!eventToken) return;
-    const details = { duration_ms: Date.now() - started, type: entry.tests ? 'suite' : 'test' };
+    const details = { duration_ms: Number(process.hrtime.bigint() - started) / 1e6,
+      type: entry.tests ? 'suite' : 'test' };
     if (failure) details.error = errorData(failure.error);
     const skip = entry.skip || undefined;
-    const result = { details, skip, todo: skip ? undefined : entry.todo, expectFailure: entry.expectedFailure };
+    const result = { details, skip, todo: skip ? undefined : entry.todo, expectFailure: entry.expectedFailure,
+      presentation: { color: useColor(), columns: process.stdout.columns } };
     report('complete', entry, { ...result, passed: !failure });
     report(failure ? 'fail' : 'pass', entry, result);
     for (const message of entry.diagnostics ?? []) report('diagnostic', entry, { message });
@@ -622,9 +632,9 @@
   }
 
   function callback(fn, context) {
-    if (fn.length < 2) return fn(context);
+    if (fn.length < 2) return fn.call(context, context);
     return new Promise((resolve, reject) => {
-      const returned = fn(context, (error) => error == null ? resolve() : reject(error));
+      const returned = fn.call(context, context, (error) => error == null ? resolve() : reject(error));
       if (returned?.then) {
         reject(new Error('Test cannot use both a callback and a promise'));
         Promise.resolve(returned).catch(() => {});
@@ -648,10 +658,13 @@
     }
   }
 
+  class TestContext {}
+  class SuiteContext {}
+
   function createContext(entry) {
     const controller = new AbortController();
     entry.controller = controller;
-    return {
+    return Object.setPrototypeOf({
       name: entry.name,
       fullName: entry.fullName,
       filePath: process.argv[1],
@@ -660,7 +673,7 @@
       workerId: Number(process.env.NODE_TEST_WORKER_ID ?? 0),
       get passed() { return entry.passed === true; },
       diagnostic(message) { (entry.diagnostics ??= []).push(String(message)); },
-    };
+    }, entry.tests ? SuiteContext.prototype : TestContext.prototype);
   }
 
   function concurrency(entry) {
@@ -821,7 +834,7 @@
   }
 
   async function execute(entry) {
-    const started = Date.now();
+    const started = process.hrtime.bigint();
     const matchesName = (test) => matches(namePatterns, test.name) || matches(namePatterns, test.fullName);
     function hasMatchingChild(test) {
       return test.tests?.some(child => matchesName(child) || hasMatchingChild(child));

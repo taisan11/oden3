@@ -5520,10 +5520,8 @@ test-runner/test-output-coverage-with-mock-cjs.mjs	SKIP	upstream-runtime-skip
 test-runner/test-output-coverage-with-mock.mjs	SKIP	upstream-runtime-skip
 test-runner/test-output-default-output.mjs	FAIL	assertion-mismatch
 test-runner/test-output-describe-it.mjs	FAIL	assertion-mismatch
-test-runner/test-output-dot-output-custom-columns.mjs	FAIL	assertion-mismatch
 test-runner/test-output-dot-reporter-coverage-threshold.mjs	SKIP	upstream-runtime-skip
 test-runner/test-output-dot-reporter.mjs	FAIL	assertion-mismatch
-test-runner/test-output-eval-dot.mjs	FAIL	assertion-mismatch
 test-runner/test-output-eval-spec.mjs	FAIL	assertion-mismatch
 test-runner/test-output-eval-tap.mjs	FAIL	assertion-mismatch
 test-runner/test-output-filtered-suite-delayed-build.mjs	FAIL	assertion-mismatch
@@ -5534,9 +5532,6 @@ test-runner/test-output-global-after-should-fail-the-test.mjs	FAIL	assertion-mis
 test-runner/test-output-global-hooks-with-no-tests.mjs	FAIL	assertion-mismatch
 test-runner/test-output-hooks-spec-reporter.mjs	FAIL	assertion-mismatch
 test-runner/test-output-hooks.mjs	FAIL	assertion-mismatch
-test-runner/test-output-junit-classname-hierarchy.mjs	FAIL	assertion-mismatch
-test-runner/test-output-junit-empty-diagnostic.mjs	FAIL	assertion-mismatch
-test-runner/test-output-junit-quote.mjs	FAIL	assertion-mismatch
 test-runner/test-output-junit-reporter.mjs	FAIL	assertion-mismatch
 test-runner/test-output-lcov-reporter.mjs	SKIP	upstream-runtime-skip
 test-runner/test-output-name-pattern-with-only.mjs	FAIL	assertion-mismatch
@@ -5555,7 +5550,6 @@ test-runner/test-output-source-mapped-locations.mjs	FAIL	assertion-mismatch
 test-runner/test-output-spec-reporter-cli.mjs	FAIL	assertion-mismatch
 test-runner/test-output-spec-reporter-watch-restart.mjs	FAIL	missing-api-or-behavior
 test-runner/test-output-spec-reporter.mjs	FAIL	assertion-mismatch
-test-runner/test-output-tap-escape.mjs	FAIL	assertion-mismatch
 test-runner/test-output-test-diagnostic-warning-without-test-only-flag.mjs	FAIL	assertion-mismatch
 test-runner/test-output-test-runner-plan-timeout.mjs	FAIL	assertion-mismatch
 test-runner/test-output-test-runner-plan.mjs	FAIL	assertion-mismatch
