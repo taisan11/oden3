@@ -231,6 +231,12 @@
       return context?.has(this.#token) ? context.get(this.#token) : this.#defaultValue;
     }
     disable() {
+      const previous = getContext();
+      if (previous?.has(this.#token)) {
+        const context = new Map(previous);
+        context.delete(this.#token);
+        setContext(context.size ? context : undefined);
+      }
       this.#token = {};
     }
     enterWith(store) {

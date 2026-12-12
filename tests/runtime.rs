@@ -199,6 +199,35 @@ fn unhandled_rejection_restores_the_rejecting_async_context() {
 }
 
 #[test]
+fn async_local_storage_disable_releases_the_current_store() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      const other = new AsyncLocalStorage();
+      other.enterWith('preserved');
+      const ref = (() => {
+        const store = {};
+        storage.enterWith(store);
+        storage.disable();
+        return new WeakRef(store);
+      })();
+      setImmediate(() => {
+        gc();
+        assert.strictEqual(storage.getStore(), undefined);
+        assert.strictEqual(other.getStore(), 'preserved');
+        assert.strictEqual(ref.deref(), undefined);
+      });
+      "#,
+    );
+    let output = fixture.run(&["--expose-gc", "main.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
