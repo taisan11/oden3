@@ -674,7 +674,13 @@ fn esm_static_imports_and_top_level_await() {
         if (typeof require !== 'undefined' || typeof module !== 'undefined') throw Error('ESM bindings');
         if (path !== prefixedPath.default || join !== path.join || new EventEmitter().emit('missing')) throw Error('builtins');
         if (B !== Buffer || legacy.value !== 40 || globalThis.legacyLoads !== 1) throw Error('commonjs bridge');
-        const message = await readFile(join(process.cwd(), 'message.txt'), 'utf8');
+        const filename = join(process.cwd(), 'message.txt');
+        const [message, missing, second] = await Promise.all([
+          readFile(filename, 'utf8'),
+          readFile(filename + '.missing').then(() => 'unexpected', (error) => error.code),
+          readFile(filename, 'utf8'),
+        ]);
+        if (missing !== 'ENOENT' || second !== message) throw Error('concurrent filesystem promises');
         console.log(message, count, process.argv[2]);
     "#);
     let output = f.run(&["main.mjs", "arg"]);
@@ -767,6 +773,21 @@ fn esm_errors_and_idle_top_level_await() {
     let output = f.run(&["main.js"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("Unsupported module type"));
+}
+
+#[test]
+fn async_rejections_reach_process_listeners() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const promise = (async () => { throw Error('rejected'); })();
+      process.on('unhandledRejection', (reason, rejected) => {
+        check(rejected === promise && reason.message === 'rejected', 'rejection arguments');
+        console.log('handled');
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "handled\n");
 }
 
 #[test]

@@ -345,6 +345,9 @@
   }
 
   return function step(operation, name, referrer) {
+    if (operation === 'rejection') {
+      return process.listenerCount('unhandledRejection') > 0 && process.emit('unhandledRejection', name, referrer);
+    }
     switch (operation) {
       case 'entry': return invoke(load, undefined, [argv[1], null]);
       case 'isModule': return isModule(name);

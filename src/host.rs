@@ -3,8 +3,6 @@ use std::{
     fs,
     io::{self, Write},
     path::Path,
-    sync::mpsc,
-    time::Duration,
 };
 use v8::{Global, Local, PinScope, Value};
 
@@ -16,94 +14,28 @@ enum FileOp {
 type FileResult = Result<Option<Vec<u8>>, (String, io::Error)>;
 
 impl FileOp {
-    fn run(self) -> FileResult {
+    async fn run(self) -> FileResult {
         match self {
-            Self::Read(path) => fs::read(&path).map(Some).map_err(|err| (path, err)),
-            Self::Write(path, bytes) => fs::write(&path, bytes)
+            Self::Read(path) => tokio::fs::read(&path)
+                .await
+                .map(Some)
+                .map_err(|err| (path, err)),
+            Self::Write(path, bytes) => tokio::fs::write(&path, bytes)
+                .await
                 .map(|()| None)
                 .map_err(|err| (path, err)),
         }
     }
 }
 
-pub struct Completion(Global<v8::PromiseResolver>, FileResult);
-type Task = (usize, FileOp);
-type Worker = (mpsc::Sender<Task>, mpsc::Receiver<(usize, FileResult)>);
-
-#[derive(Default)]
-pub struct AsyncIo {
-    worker: Option<Worker>,
-    promises: std::collections::HashMap<usize, Global<v8::PromiseResolver>>,
-    next_id: usize,
-}
-
-impl AsyncIo {
-    fn submit(&mut self, resolver: Global<v8::PromiseResolver>, op: FileOp) -> io::Result<()> {
-        if self.worker.is_none() {
-            let (send, tasks) = mpsc::channel::<Task>();
-            let (results, receive) = mpsc::channel();
-            std::thread::Builder::new()
-                .name("oden3-fs".into())
-                .spawn(move || {
-                    for (id, op) in tasks {
-                        if results.send((id, op.run())).is_err() {
-                            break;
-                        }
-                    }
-                })?;
-            self.worker = Some((send, receive));
-        }
-        let id = self.next_id;
-        self.next_id += 1;
-        self.worker
-            .as_ref()
-            .unwrap()
-            .0
-            .send((id, op))
-            .map_err(io::Error::other)?;
-        self.promises.insert(id, resolver);
-        Ok(())
-    }
-
-    pub fn is_pending(&self) -> bool {
-        !self.promises.is_empty()
-    }
-
-    pub fn ready(&mut self) -> Option<Completion> {
-        let (id, result) = self.worker.as_ref()?.1.try_recv().ok()?;
-        self.promises
-            .remove(&id)
-            .map(|resolver| Completion(resolver, result))
-    }
-
-    pub fn wait(&mut self, timeout: Option<Duration>) -> Option<Completion> {
-        let receiver = &self.worker.as_ref()?.1;
-        let (id, result) = match timeout {
-            Some(duration) => receiver.recv_timeout(duration).ok()?,
-            None => receiver.recv().ok()?,
-        };
-        self.promises
-            .remove(&id)
-            .map(|resolver| Completion(resolver, result))
-    }
-}
-
-pub fn complete(
-    scope: &mut PinScope<'_, '_>,
-    Completion(resolver, result): Completion,
-) -> Option<()> {
-    let resolver = Local::new(scope, resolver);
+fn complete_file<'s>(
+    scope: &mut PinScope<'s, '_>,
+    result: FileResult,
+) -> Option<Result<Local<'s, Value>, Local<'s, Value>>> {
     match result {
-        Ok(bytes) => {
-            let value = result_value(scope, bytes)?;
-            resolver.resolve(scope, value)
-        }
-        Err((path, error)) => {
-            let error = file_error(scope, &path, error);
-            resolver.reject(scope, error)
-        }
-    }?;
-    Some(())
+        Ok(bytes) => Some(Ok(result_value(scope, bytes)?)),
+        Err((path, error)) => Some(Err(file_error(scope, &path, error))),
+    }
 }
 
 pub fn dispatch<'s>(
@@ -154,7 +86,7 @@ fn invoke<'s>(
             v8::BigInt::new_from_u64(scope, elapsed as u64).into()
         }
         "fsRequestCount" => {
-            let count = scope.get_slot::<Runtime>()?.io.promises.len();
+            let count = scope.get_slot::<Runtime>()?.io.len();
             v8::Integer::new_from_unsigned(scope, count as u32).into()
         }
         "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
@@ -348,16 +280,16 @@ fn invoke<'s>(
             let path = string(scope, value)?;
             if matches!(op.as_str(), "readAsync" | "writeAsync") {
                 let file_op = if op == "readAsync" {
-                    FileOp::Read(path.clone())
+                    FileOp::Read(path)
                 } else {
-                    FileOp::Write(path.clone(), bytes(scope, args.get(2))?)
+                    FileOp::Write(path, bytes(scope, args.get(2))?)
                 };
                 let resolver = v8::PromiseResolver::new(scope)?;
                 let global = Global::new(scope, resolver);
-                if let Err(error) = scope.get_slot_mut::<Runtime>()?.io.submit(global, file_op) {
-                    let error = file_error(scope, &path, error);
-                    resolver.reject(scope, error)?;
-                }
+                scope
+                    .get_slot_mut::<Runtime>()?
+                    .io
+                    .submit(global, file_op.run(), complete_file);
                 return Some(resolver.get_promise(scope).into());
             }
             let result = match op.as_str() {
