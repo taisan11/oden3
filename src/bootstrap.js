@@ -537,6 +537,11 @@
             this.emit('response', res);
           },
           (err) => {
+            if (err && typeof err.message === 'string' && /failed to lookup address|name or service not known|nodename nor servname/i.test(err.message)) {
+              err.code = 'ENOTFOUND';
+              err.syscall = 'getaddrinfo';
+              err.hostname = this._host;
+            }
             callback(err);
           },
         );
