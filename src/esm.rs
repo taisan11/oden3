@@ -3,13 +3,19 @@ use std::collections::HashMap;
 use url::Url;
 use v8::{Global, Local, PinScope, Value};
 
+type ModuleKey = (String, Option<String>);
+
+struct CachedModule {
+    module: Global<v8::Module>,
+    descriptor: Global<v8::Object>,
+    synthetic_exports: Vec<String>,
+}
+
 #[derive(Default)]
 pub struct Modules {
     bridge: Option<Global<v8::Function>>,
     entry: Option<String>,
-    cache: HashMap<String, Global<v8::Module>>,
-    synthetic_exports: HashMap<String, Vec<String>>,
-    descriptors: HashMap<String, Global<v8::Object>>,
+    cache: HashMap<ModuleKey, CachedModule>,
 }
 
 pub fn install(scope: &mut PinScope<'_, '_>, bridge: Local<v8::Function>) {
@@ -130,13 +136,15 @@ fn load<'s>(
     attributes: Local<'s, v8::Object>,
     from_require: Option<Local<'s, v8::Object>>,
 ) -> Option<Local<'s, v8::Module>> {
-    if let Some(module) = scope.get_slot::<Runtime>()?.modules.cache.get(name) {
-        let module = Local::new(scope, module);
+    let import_type = get(scope, attributes, "type")?;
+    let import_type = import_type
+        .is_string()
+        .then(|| import_type.to_rust_string_lossy(scope));
+    let key = (name.into(), import_type);
+    if let Some(cached) = scope.get_slot::<Runtime>()?.modules.cache.get(&key) {
+        let module = Local::new(scope, &cached.module);
         if from_require.is_none() {
-            let descriptor = Local::new(
-                scope,
-                scope.get_slot::<Runtime>()?.modules.descriptors.get(name)?,
-            );
+            let descriptor = Local::new(scope, &cached.descriptor);
             let context = v8::Object::new(scope);
             set(scope, context, "format", get(scope, descriptor, "format")?)?;
             set(scope, context, "attributes", attributes.into())?;
@@ -155,6 +163,7 @@ fn load<'s>(
             .ok()?
     };
     let kind = get(scope, descriptor, "format")?.to_rust_string_lossy(scope);
+    let mut synthetic_exports = Vec::new();
     let module = if kind == "module" {
         let text = get(scope, descriptor, "source")?.to_rust_string_lossy(scope);
         let text = text.trim_start_matches('\u{feff}');
@@ -186,46 +195,41 @@ fn load<'s>(
         };
         if let Some(keys) = keys {
             let keys = Local::<v8::Array>::try_from(keys).ok()?;
-            let mut names = Vec::new();
             for i in 0..keys.length() {
                 let key = Local::<v8::String>::try_from(keys.get_index(scope, i)?).ok()?;
                 if key.to_rust_string_lossy(scope) != "default" {
-                    names.push(key.to_rust_string_lossy(scope));
+                    synthetic_exports.push(key.to_rust_string_lossy(scope));
                     export_names.push(key);
                 }
             }
-            scope
-                .get_slot_mut::<Runtime>()?
-                .modules
-                .synthetic_exports
-                .insert(name.into(), names);
         }
         let module_name = v8::String::new(scope, name)?;
         v8::Module::create_synthetic_module(scope, module_name, &export_names, evaluate_synthetic)
     };
-    let global = Global::new(scope, module);
-    let descriptor = Global::new(scope, descriptor);
-    scope
-        .get_slot_mut::<Runtime>()?
-        .modules
-        .descriptors
-        .insert(name.into(), descriptor);
+    let cached = CachedModule {
+        module: Global::new(scope, module),
+        descriptor: Global::new(scope, descriptor),
+        synthetic_exports,
+    };
     scope
         .get_slot_mut::<Runtime>()?
         .modules
         .cache
-        .insert(name.into(), global);
+        .insert(key, cached);
     Some(module)
 }
 
-fn module_name(scope: &PinScope<'_, '_>, module: Local<v8::Module>) -> Option<String> {
+fn cached_module<'a>(
+    scope: &'a PinScope<'_, '_>,
+    module: Local<v8::Module>,
+) -> Option<(&'a str, &'a CachedModule)> {
     scope
         .get_slot::<Runtime>()?
         .modules
         .cache
         .iter()
-        .find(|(_, handle)| module == **handle)
-        .map(|(name, _)| name.clone())
+        .find(|(_, cached)| module == cached.module)
+        .map(|((name, _), cached)| (name.as_str(), cached))
 }
 
 pub extern "C" fn initialize_import_meta<'s>(
@@ -234,7 +238,7 @@ pub extern "C" fn initialize_import_meta<'s>(
     meta: Local<'s, v8::Object>,
 ) {
     v8::callback_scope!(unsafe scope, context);
-    if let Some(filename) = module_name(scope, module) {
+    if let Some(filename) = cached_module(scope, module).map(|(name, _)| name.to_owned()) {
         populate_import_meta(scope, meta, &filename);
     }
 }
@@ -318,7 +322,7 @@ fn resolve_static<'s>(
     referrer: Local<'s, v8::Module>,
 ) -> Option<Local<'s, v8::Module>> {
     v8::callback_scope!(unsafe scope, context);
-    let filename = module_name(scope, referrer)?;
+    let filename = cached_module(scope, referrer)?.0.to_owned();
     let attributes = attributes_object(scope, attributes, 3)?;
     resolve(scope, specifier.into(), &filename, attributes)
 }
@@ -328,28 +332,16 @@ fn evaluate_synthetic<'s>(
     module: Local<'s, v8::Module>,
 ) -> Option<Local<'s, Value>> {
     v8::callback_scope!(unsafe scope, context);
-    let name = module_name(scope, module)?;
-    let descriptor = Local::new(
-        scope,
-        scope
-            .get_slot::<Runtime>()?
-            .modules
-            .descriptors
-            .get(&name)?,
-    );
+    let (name, cached) = cached_module(scope, module)?;
+    let name = name.to_owned();
+    let descriptor = Local::new(scope, &cached.descriptor);
+    let keys = cached.synthetic_exports.clone();
     let kind = get(scope, descriptor, "format")?.to_rust_string_lossy(scope);
     let value = if kind == "builtin" {
         bridge(scope, "importBuiltin", name.strip_prefix("node:")?, None)?
     } else {
         bridge_value(scope, "importCommonJS", &name, descriptor.into())?
     };
-    let keys = scope
-        .get_slot::<Runtime>()?
-        .modules
-        .synthetic_exports
-        .get(&name)
-        .cloned()
-        .unwrap_or_default();
     for key in keys {
         let export = if kind == "builtin" {
             get(scope, Local::<v8::Object>::try_from(value).ok()?, &key)?

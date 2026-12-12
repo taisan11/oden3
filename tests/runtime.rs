@@ -1836,6 +1836,41 @@ fn esm_named_imports_follow_commonjs_reexports() {
 }
 
 #[test]
+fn esm_load_cache_distinguishes_import_types_for_one_url() {
+    let f = Fixture::new();
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import { registerHooks } from 'node:module';
+        const url = new URL('./dual.mjs', import.meta.url).href;
+        let loads = 0;
+        registerHooks({
+            resolve(name, context, next) {
+                return name === 'dual' ? { url, shortCircuit: true } : next(name, context);
+            },
+            load(name, context, next) {
+                if (name !== url) return next(name, context);
+                loads++;
+                return context.importAttributes.type === 'json'
+                    ? { format: 'json', source: '{"answer":42}', shortCircuit: true }
+                    : { format: 'module', source: 'export default 9', shortCircuit: true };
+            }
+        });
+        const js = await import('dual');
+        const json = await import('dual', { with: { type: 'json' } });
+        assert.equal(js.default, 9);
+        assert.equal(json.default.answer, 42);
+        assert.equal(await import('dual'), js);
+        assert.equal(await import('dual', { with: { type: 'json' } }), json);
+        assert.equal(loads, 2);
+    "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn esm_import_meta_is_bound_to_the_defining_module() {
     let f = Fixture::new();
     f.write(
