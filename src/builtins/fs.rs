@@ -219,7 +219,8 @@ fn link(from: &Path, to: &Path, directory: bool) -> io::Result<()> {
 }
 
 fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -> io::Result<()> {
-    let kind = fs::symlink_metadata(from)?.file_type();
+    let source = fs::symlink_metadata(from)?;
+    let kind = source.file_type();
     let dest = fs::symlink_metadata(to).ok();
     if kind.is_dir() {
         if !recursive {
@@ -254,32 +255,53 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             )?;
         }
     } else {
-        if let Some(dest) = dest {
+        if let Some(dest) = &dest {
+            if kind.is_symlink() && dest.is_symlink() {
+                #[cfg(unix)]
+                let same = source.dev() == dest.dev() && source.ino() == dest.ino();
+                #[cfg(not(unix))]
+                let same = {
+                    let parent = |path: &Path| {
+                        path.parent()
+                            .filter(|parent| !parent.as_os_str().is_empty())
+                            .unwrap_or(Path::new("."))
+                            .canonicalize()
+                    };
+                    from.file_name() == to.file_name() && parent(from)? == parent(to)?
+                };
+                if same {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                }
+            }
             if exclusive {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
             if !force {
                 return Ok(());
             }
-            if kind.is_symlink() || (kind.is_file() && dest.is_symlink()) {
-                if kind.is_file() && same_copy_file(from, to)? {
-                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::fs::FileTypeExt;
-                    if dest.file_type().is_symlink_dir() {
-                        fs::remove_dir(to)?;
-                    } else {
-                        fs::remove_file(to)?;
-                    }
-                }
-                #[cfg(not(windows))]
-                fs::remove_file(to)?;
-            }
         }
-        if kind.is_symlink() {
-            link(&fs::read_link(from)?, to, from.is_dir())?;
+        let source_link = kind.is_symlink().then(|| fs::read_link(from)).transpose()?;
+        let link_directory = source_link.is_some() && from.is_dir();
+        if let Some(dest) = dest
+            && (kind.is_symlink() || (kind.is_file() && dest.is_symlink()))
+        {
+            if kind.is_file() && same_copy_file(from, to)? {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput));
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::FileTypeExt;
+                if dest.file_type().is_symlink_dir() {
+                    fs::remove_dir(to)?;
+                } else {
+                    fs::remove_file(to)?;
+                }
+            }
+            #[cfg(not(windows))]
+            fs::remove_file(to)?;
+        }
+        if let Some(source_link) = source_link {
+            link(&source_link, to, link_directory)?;
         } else if kind.is_file() {
             copy_file(from, to)?;
         } else {

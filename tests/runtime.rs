@@ -899,6 +899,23 @@ fn filesystem_cp_does_not_follow_destination_symlinks() {
 }
 
 #[test]
+#[cfg(unix)]
+fn filesystem_cp_symlink_onto_itself_preserves_the_link() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.symlinkSync('missing-target', 'link');
+      for (const dest of ['link', './link']) {
+        assert.throws(() => fs.cpSync('link', dest), { code: 'EINVAL' });
+        assert.strictEqual(fs.readlinkSync('link'), 'missing-target');
+      }
+    "#,
+    );
+}
+
+#[test]
 fn filesystem_streams_pipe_ranges_and_close() {
     let f = Fixture::new();
     f.write("source", "0123456789");
