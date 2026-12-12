@@ -282,7 +282,8 @@
     entry.parent = parent;
     entry.fullName = parent === root ? entry.name : parent.fullName + ' > ' + entry.name;
     entry.selectionName = parent === root ? entry.name : parent.selectionName + ' ' + entry.name;
-    entry.expectFailure = entry.options.expectFailure || parent.expectFailure;
+    const expectFailure = entry.options.expectFailure;
+    entry.expectFailure = expectFailure == null || expectFailure === false ? parent.expectFailure : expectFailure;
     entry.hooks = Object.create(null);
     entry.id = nextId++;
     entry.nesting = (parent.nesting ?? -1) + 1;

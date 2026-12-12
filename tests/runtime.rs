@@ -1313,6 +1313,21 @@ fn node_test_children_inherit_suite_expected_failures() {
 }
 
 #[test]
+fn node_test_accepts_an_empty_expected_failure_label() {
+    let f = Fixture::new();
+    f.write(
+        "empty-label.js",
+        r#"
+        const { test } = require('node:test');
+        test('empty label', { expectFailure: '' }, () => { throw new Error('known bug'); });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-reporter=tap", "empty-label.js"]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("ok 1 - empty label # EXPECTED FAILURE\n"));
+}
+
+#[test]
 fn node_test_cli_filters_space_separated_ancestor_names() {
     let f = Fixture::new();
     f.write(
