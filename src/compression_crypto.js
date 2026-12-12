@@ -193,7 +193,7 @@
     #brotli;
     #flushWrites;
     constructor(kind, options) {
-      super(options);
+      super(options?.encoding === undefined ? options : { ...options, encoding: undefined });
       if (this.destroyed) return;
       this.#brotli = kind >= 6;
       this.#flushWrites = this.#brotli && options?.flush === 1;

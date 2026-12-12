@@ -1760,6 +1760,36 @@ fn brotli_decoder_flush_drains_output_without_finishing() {
 }
 
 #[test]
+fn zlib_stream_constructors_ignore_encoding() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { once } = require('node:events');
+      const z = require('node:zlib');
+      (async () => {
+        for (const [create, decompress] of [
+          [z.createBrotliCompress, z.brotliDecompressSync],
+          [z.createGzip, z.gunzipSync],
+        ]) {
+          const stream = create({ encoding: 'utf8' });
+          const chunks = [];
+          stream.on('data', chunk => {
+            assert(Buffer.isBuffer(chunk));
+            chunks.push(chunk);
+          });
+          const ended = once(stream, 'end');
+          stream.end('binary output');
+          await ended;
+          assert.strictEqual(decompress(Buffer.concat(chunks)).toString(), 'binary output');
+        }
+        console.log('binary zlib streams ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "binary zlib streams ok\n");
+}
+
+#[test]
 fn inflate_ends_after_one_zero_watermark_read() {
     let output = Fixture::new().check(
         r#"
