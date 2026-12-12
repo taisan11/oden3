@@ -162,6 +162,7 @@
   const flushChunk = Symbol('zlib flush');
   class Zlib extends Transform {
     #id;
+    #ended = false;
     constructor(kind, options) {
       super(options);
       if (this.destroyed) return;
@@ -172,14 +173,26 @@
       let output;
       try {
         const flush = chunk[flushChunk] === true;
-        output = Buffer.from(zlibCall('process', this.#id, chunk, finish, flush));
+        const [bytes, ended] = zlibCall('process', this.#id, chunk, finish, flush);
+        output = Buffer.from(bytes);
+        this.#ended = ended;
       } catch (error) {
         return callback(error);
       }
       callback(null, output.length ? output : undefined);
     }
+    _write(chunk, encoding, callback) {
+      if (this.#ended) return callback();
+      super._write(chunk, encoding, error => {
+        if (!error && this.#ended) this.push(null);
+        callback(error);
+      });
+    }
     _transform(chunk, encoding, callback) { this.#process(chunk, false, callback); }
-    _flush(callback) { this.#process(empty, true, callback); }
+    _flush(callback) {
+      if (this.#ended) return callback();
+      this.#process(empty, true, callback);
+    }
     _destroy(error, callback) {
       if (#id in this && this.#id !== undefined) {
         zlibCall('drop', this.#id);

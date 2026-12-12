@@ -1,4 +1,4 @@
-use super::{ByteResult, byte_job};
+use super::{ByteResult, byte_job, byte_result};
 use crate::{
     Runtime,
     host::{bytes, string},
@@ -38,8 +38,10 @@ struct Gunzip {
     padded: bool,
 }
 
+type Decoded = (Vec<u8>, bool);
+
 impl Gunzip {
-    fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
+    fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Decoded> {
         let has_data = !data.is_empty();
         let mut member = self
             .member
@@ -63,7 +65,7 @@ impl Gunzip {
         }
         let output = mem::take(&mut member.get_mut().data);
         self.member = Some(member);
-        Ok(output)
+        Ok((output, self.padded))
     }
 }
 
@@ -71,7 +73,7 @@ macro_rules! codecs {
     ($($name:ident: $decoder:literal),+ $(,)?) => {
         enum Codec { Gunzip(Gunzip), $($name($name<Output>)),+ }
         impl Codec {
-            fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
+            fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Decoded> {
                 match self {
                     Self::Gunzip(codec) => codec.process(data, finish, flush),
                     $(Self::$name(codec) => {
@@ -88,7 +90,7 @@ macro_rules! codecs {
                         }
                         if finish { codec.try_finish()?; }
                         else if flush || ($decoder && has_data) { codec.flush()?; }
-                        Ok(mem::take(&mut codec.get_mut().data))
+                        Ok((mem::take(&mut codec.get_mut().data), $decoder && !data.is_empty()))
                     }),+
                 }
             }
@@ -174,7 +176,11 @@ pub fn dispatch<'s>(
                         }
                     })());
                 }
-                result(Codec::new(id, level, limit).process(&data, true, false))
+                result(
+                    Codec::new(id, level, limit)
+                        .process(&data, true, false)
+                        .map(|(data, _)| data),
+                )
             })
         }
         "new" => {
@@ -196,7 +202,17 @@ pub fn dispatch<'s>(
             } else {
                 codecs.get_mut(&id)?.process(&data, false, flush)
             };
-            byte_job(scope, false, move || result(output))
+            let ended = output.as_ref().is_ok_and(|(_, ended)| *ended);
+            match byte_result(scope, result(output.map(|(data, _)| data)))? {
+                Ok(bytes) => {
+                    let ended = v8::Boolean::new(scope, ended).into();
+                    Some(v8::Array::new_with_elements(scope, &[bytes, ended]).into())
+                }
+                Err(error) => {
+                    scope.throw_exception(error);
+                    None
+                }
+            }
         }
         "drop" => {
             scope.get_slot_mut::<Runtime>()?.zlib.codecs.remove(&id);

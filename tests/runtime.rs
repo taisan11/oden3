@@ -1654,6 +1654,23 @@ fn decompression_accepts_node_compatible_trailing_bytes() {
           stream.end();
           await done;
           assert.strictEqual(Buffer.concat(data).toString(), expected);
+          for (const sameChunk of [true, false]) {
+            const ending = create({ readableHighWaterMark: 1 });
+            const readableEnd = once(ending, 'end');
+            const tail = Buffer.of(create === zlib.createGunzip ? 0 : 77);
+            ending.write(sameChunk ? Buffer.concat([input, tail]) : input);
+            if (!sameChunk) {
+              ending.resume();
+              await new Promise(resolve => setImmediate(resolve));
+              assert.strictEqual(ending.readableEnded, false);
+              ending.write(tail);
+            } else {
+              ending.resume();
+            }
+            await readableEnd;
+            assert.strictEqual(ending.writableEnded, false);
+            ending.end();
+          }
         }
         assert.throws(() => zlib.gunzipSync(Buffer.concat([zlib.gzipSync('hello'), Buffer.alloc(16, 77)])),
           { code: 'Z_DATA_ERROR' });
