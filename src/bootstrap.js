@@ -331,7 +331,8 @@
         local = fileURLToPath(filename);
       }
       if (typeof local === 'string' && path.isAbsolute(local)) {
-        return makeRequire(local.endsWith('/') ? local : path.dirname(local));
+        const directory = local.endsWith('/') || (path.sep === '\\' && local.endsWith('\\'));
+        return makeRequire(directory ? local : path.dirname(local));
       }
     } catch {}
     throw Object.assign(new TypeError("The argument 'filename' must be a file URL object, file URL " +

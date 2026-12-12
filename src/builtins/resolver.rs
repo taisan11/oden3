@@ -1,4 +1,4 @@
-use crate::{host::file_error, js_string};
+use crate::{canonical_path, host::file_error, js_string};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
@@ -171,7 +171,7 @@ fn target<'s>(
     star: Option<&str>,
     depth: usize,
 ) -> Option<Target> {
-    if depth >= 512 {
+    if depth >= if cfg!(windows) { 128 } else { 512 } {
         let message = js_string(scope, "Maximum call stack size exceeded");
         let error = v8::Exception::range_error(scope, message.try_into().ok()?);
         scope.throw_exception(error);
@@ -315,7 +315,10 @@ fn not_found(mode: &str) -> &'static str {
 }
 
 fn relative(request: &str) -> bool {
-    request.starts_with("./") || request.starts_with("../") || matches!(request, "." | "..")
+    request.starts_with("./")
+        || request.starts_with("../")
+        || matches!(request, "." | "..")
+        || (cfg!(windows) && (request.starts_with(r".\") || request.starts_with(r"..\")))
 }
 
 fn package(
@@ -437,18 +440,8 @@ pub fn dispatch<'s>(
         };
     let (code, message) = match resolved {
         Ok(Some(path)) => {
-            return match fs::canonicalize(&path) {
-                Ok(path) => {
-                    let path = path.to_string_lossy();
-                    Some(js_string(
-                        scope,
-                        if cfg!(windows) {
-                            path.strip_prefix(r"\\?\").unwrap_or(&path)
-                        } else {
-                            &path
-                        },
-                    ))
-                }
+            return match canonical_path(&path) {
+                Ok(path) => Some(js_string(scope, &path.to_string_lossy())),
                 Err(error) => {
                     let error = file_error(scope, &path.to_string_lossy(), error);
                     scope.throw_exception(error);

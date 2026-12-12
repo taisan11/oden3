@@ -200,12 +200,19 @@ fn invoke<'s>(
             },
         ),
         "hostname" => {
-            let hostname = fs::read_to_string("/proc/sys/kernel/hostname")
-                .or_else(|_| std::env::var("HOSTNAME"))
-                .unwrap_or_default();
+            let hostname = if cfg!(windows) {
+                std::env::var("COMPUTERNAME").unwrap_or_default()
+            } else {
+                fs::read_to_string("/proc/sys/kernel/hostname")
+                    .or_else(|_| std::env::var("HOSTNAME"))
+                    .unwrap_or_default()
+            };
             js_string(scope, hostname.trim_end())
         }
-        "home" => js_string(scope, &std::env::var("HOME").unwrap_or_default()),
+        "home" => {
+            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+            js_string(scope, &std::env::var(key).unwrap_or_default())
+        }
         "tmpdir" => js_string(scope, &std::env::temp_dir().to_string_lossy()),
         "parallelism" => {
             let count = std::thread::available_parallelism().map_or(1, usize::from);

@@ -135,18 +135,19 @@
   function fileURLToPath(input) {
     const url = typeof input === 'string' ? new URL(input) : input;
     if (!(url instanceof URL)) throw invalidArgument('path', 'a string or URL', typeof url);
-    const result = host('url', 2, url.pathname, Boolean(url.hostname), url.protocol === 'file:');
+    const result = host('url', 2, url.pathname, Boolean(url.hostname), url.protocol === 'file:', url.href);
     switch (result) {
       case 1: throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
       case 2: throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
       case 3: throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
       case 4: throw new URIError('URI malformed');
+      case 5: throw Object.assign(new TypeError('File URL must have an absolute Windows path'), { code: 'ERR_INVALID_FILE_URL_PATH' });
       default: return result;
     }
   }
   function pathToFileURL(filename) {
     const resolved = path.resolve(filename);
-    const href = host('url', 1, resolved, filename.endsWith('/'));
+    const href = host('url', 1, resolved, filename.endsWith('/') || (path === win32 && filename.endsWith('\\')));
     if (href === null) throw new URIError('URI malformed');
     return new URL(href);
   }

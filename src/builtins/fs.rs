@@ -377,9 +377,9 @@ fn create_copy_destination(path: &Path, permissions: &fs::Permissions) -> io::Re
 }
 
 fn same_copy_file(from: &Path, to: &Path) -> io::Result<bool> {
-    if let (Ok(source), Ok(target)) = (from.metadata(), to.metadata()) {
+    if let (Ok(_source), Ok(_target)) = (from.metadata(), to.metadata()) {
         #[cfg(unix)]
-        let same = source.dev() == target.dev() && source.ino() == target.ino();
+        let same = _source.dev() == _target.dev() && _source.ino() == _target.ino();
         #[cfg(not(unix))]
         let same = from.canonicalize()? == to.canonicalize()?;
         return Ok(same);
@@ -807,13 +807,7 @@ pub fn dispatch<'s>(
 }
 
 fn path_text(path: PathBuf) -> Output {
-    let path = path.to_string_lossy();
-    let path = if cfg!(windows) {
-        path.strip_prefix(r"\\?\").unwrap_or(&path)
-    } else {
-        &path
-    };
-    Output::Text(path.to_owned())
+    Output::Text(crate::display_path(path).to_string_lossy().into_owned())
 }
 
 #[cfg(all(test, unix))]
