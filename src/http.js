@@ -1,4 +1,4 @@
-(function (host, builtins) {
+(function (host, builtins, validateAbortOptions, abortError, onAbort) {
   'use strict';
 
   const { net, process } = builtins;
@@ -164,12 +164,11 @@
     function failed(reason) {
       if (finished) return;
       cleanup();
-      if (request && message) {
+      if (message) {
         message.aborted = true;
         message.emit('aborted');
         message.destroy(message.listenerCount('error') ? reason : undefined);
-      } else if (message) message.destroy(reason);
-      else onError(reason);
+      } else onError(reason);
     }
     function ended() {
       if (message && length === Infinity && !chunked) finish();
@@ -243,7 +242,7 @@
     socket.on('data', read);
     socket.once('end', ended);
     socket.once('error', failed);
-    if (request) socket.once('close', closed);
+    socket.once('close', closed);
     return cleanup;
   }
 
@@ -467,6 +466,7 @@
     #config;
     #socket;
     #connected;
+    #removeAbort;
     constructor(config) {
       super({ autoDestroy: false });
       this.#config = config;
@@ -479,9 +479,19 @@
         },
       };
       if (config.callback) this.once('response', config.callback);
+      const signal = validateAbortOptions(config.options);
+      if (signal) {
+        const abort = () => this.destroy(abortError(signal));
+        if (signal.aborted) process.nextTick(abort);
+        else this.#removeAbort = onAbort(signal, abort);
+      }
       this.#connected = new Promise((resolve) => process.nextTick(() => this.#connect(resolve)));
     }
-    _destroy(reason, callback) { this.#socket?.destroy(); callback(reason); }
+    _destroy(reason, callback) {
+      this.#removeAbort?.();
+      this.#socket?.destroy();
+      callback(reason);
+    }
     #connect(resolve) {
       const { options, hostname, port, proxy, agent, protocol } = this.#config;
       if (this.destroyed) { resolve(null); return; }
@@ -500,7 +510,7 @@
         });
         agent.track(socket);
         this.socket = this.connection = socket;
-        socket.once('close', () => { agent.done(name); resolve(null); });
+        socket.once('close', () => { this.#removeAbort?.(); agent.done(name); resolve(null); });
         this.emit('socket', socket);
         const timeout = options.timeout ?? agent.timeout;
         if (timeout) socket.setTimeout(timeout, () => this.emit('timeout'));

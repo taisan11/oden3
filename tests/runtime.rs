@@ -735,6 +735,42 @@ fn destroying_http_server_response_closes_the_connection() {
 }
 
 #[test]
+fn http_request_honors_pre_aborted_and_in_flight_signals() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('request did not abort'); }, 2000);
+        const cause = Error('canceled');
+        const controller = new AbortController();
+        let received = 0;
+        const server = http.createServer((req) => {
+          check(++received === 1 && req.url === '/live', 'only live request reaches server');
+          controller.abort(cause);
+        });
+        function checkAbort(err) {
+          check(err.name === 'AbortError' && err.code === 'ABORT_ERR' && err.cause === cause, 'AbortError');
+        }
+        server.listen(0, '127.0.0.1', () => {
+          const origin = 'http://127.0.0.1:' + server.address().port;
+          const aborted = http.get(origin + '/pre', { signal: AbortSignal.abort(cause) });
+          aborted.on('socket', () => { throw Error('pre-aborted request acquired a socket'); });
+          aborted.on('error', (err) => {
+            checkAbort(err);
+            const live = http.request(origin + '/live', { signal: controller.signal });
+            let sawAbort = false;
+            live.on('error', (err) => { checkAbort(err); sawAbort = true; });
+            live.on('close', () => {
+              check(sawAbort, 'in-flight request emitted AbortError');
+              server.close(() => clearTimeout(deadline));
+            });
+            live.end();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     let fixture = Fixture::new();
     fixture.write("message.cjs", "module.exports = 'hello';");

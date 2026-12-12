@@ -424,7 +424,7 @@
     },
   };
   installTcp(host, builtins);
-  const getProxyConfig = installHttp(host, builtins);
+  const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
   const { makeServerRequest, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
   Object.assign(globalThis, fetchGlobals);
   Object.defineProperty(globalThis, 'Oden', {
