@@ -3836,7 +3836,7 @@ parallel/test-runner-global-setup-watch-mode.mjs	FAIL	missing-api-or-behavior
 parallel/test-runner-import-no-scheme.js	FAIL	assertion-mismatch
 parallel/test-runner-inspect.mjs	FAIL	missing-builtin-or-dependency
 parallel/test-runner-junit-invalid-xml.js	FAIL	assertion-mismatch
-parallel/test-runner-log.mjs	FAIL	syntax-or-module-format
+parallel/test-runner-log.mjs	FAIL	assertion-mismatch
 parallel/test-runner-misc.js	FAIL	assertion-mismatch
 parallel/test-runner-mock-dual-package.js	FAIL	missing-builtin-or-dependency
 parallel/test-runner-mock-timers-date.js	FAIL	assertion-mismatch
