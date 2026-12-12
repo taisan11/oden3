@@ -224,6 +224,29 @@ Promise.all([received, change]).then(([[value], [event, filename]]) => {
 }
 
 #[test]
+fn message_port_queues_messages_until_listener_is_added() {
+    let fixture = Fixture::new();
+    fixture.check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { MessageChannel } = require('node:worker_threads');
+const { port1, port2 } = new MessageChannel();
+const watchdog = setTimeout(() => { throw new Error('messages were not delivered'); }, 2000);
+port1.postMessage(1);
+port1.postMessage(2);
+setTimeout(async () => {
+  assert.deepEqual(await once(port2, 'message'), [1]);
+  assert.deepEqual(await once(port2, 'message'), [2]);
+  port1.close();
+  port2.close();
+  clearTimeout(watchdog);
+}, 25);
+"#,
+    );
+}
+
+#[test]
 fn async_hooks_tracks_resources_and_propagates_local_storage() {
     let fixture = Fixture::new();
     fixture.write(

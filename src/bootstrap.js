@@ -388,7 +388,18 @@
       #peer;
       #closed = false;
       #referenced = true;
-      #pending = new Set();
+      #started = false;
+      #queue = [];
+      #pending;
+      constructor() {
+        super();
+        this.on('newListener', (name) => {
+          if (name === 'message' && this.listenerCount(name) === 0) this.start();
+        });
+        this.on('removeListener', (name) => {
+          if (name === 'message' && this.listenerCount(name) === 0) this.#started = false;
+        });
+      }
       static pair() {
         const port1 = new MessagePort(), port2 = new MessagePort();
         port1.#peer = port2;
@@ -398,28 +409,40 @@
       postMessage(value, transfer) {
         const peer = this.#peer;
         if (this.#closed || peer.#closed) return;
-        const message = structuredClone(value, { transfer });
-        const immediate = timers.setImmediate(() => {
-          peer.#pending.delete(immediate);
-          if (!peer.#closed) peer.emit('message', message);
+        peer.#queue.push(structuredClone(value, { transfer }));
+        peer.#schedule();
+      }
+      #schedule() {
+        if (this.#closed || !this.#started || this.#pending || !this.#queue.length) return;
+        this.#pending = timers.setImmediate(() => {
+          this.#pending = undefined;
+          if (!this.#closed && this.#started) {
+            const message = this.#queue.shift();
+            this.#schedule();
+            this.emit('message', message);
+          }
         });
-        peer.#pending.add(immediate);
-        if (!peer.#referenced) immediate.unref();
+        if (!this.#referenced) this.#pending.unref();
+      }
+      start() {
+        this.#started = true;
+        this.#schedule();
       }
       ref() {
         this.#referenced = true;
-        for (const immediate of this.#pending) immediate.ref();
+        this.#pending?.ref();
       }
       unref() {
         this.#referenced = false;
-        for (const immediate of this.#pending) immediate.unref();
+        this.#pending?.unref();
       }
       hasRef() { return this.#referenced; }
       close() {
         if (this.#closed) return;
         this.#closed = true;
-        for (const immediate of this.#pending) timers.clearImmediate(immediate);
-        this.#pending.clear();
+        if (this.#pending) timers.clearImmediate(this.#pending);
+        this.#pending = undefined;
+        this.#queue.length = 0;
         nextTick(() => this.emit('close'));
       }
     }
