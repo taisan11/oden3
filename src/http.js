@@ -248,11 +248,13 @@
 
   class IncomingMessage extends PassThrough {
     aborted = false;
-    constructor(socket, headers, rawHeaders) {
+    constructor(socket, headers = {}, rawHeaders = []) {
       super();
       this.socket = this.connection = socket;
       this.headers = headers;
       this.rawHeaders = rawHeaders;
+      this.trailers = {};
+      this.rawTrailers = [];
     }
     destroy(reason) {
       if (!this.readableEnded) this.socket.destroy();

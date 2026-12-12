@@ -650,6 +650,27 @@ fn client_proxy_routing_restores_configuration_and_honors_bypass() {
 }
 
 #[test]
+fn http_incoming_message_starts_with_empty_headers_and_trailers() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { IncomingMessage } = require('node:http');
+        const { Socket } = require('node:net');
+        const socket = new Socket();
+        const first = new IncomingMessage(socket);
+        const second = new IncomingMessage(socket);
+        assert.strictEqual(first.socket, socket);
+        for (const [key, empty] of Object.entries({
+          headers: {}, rawHeaders: [], trailers: {}, rawTrailers: [],
+        })) {
+          assert.deepStrictEqual(first[key], empty);
+          assert.notStrictEqual(first[key], second[key]);
+        }
+        "#,
+    );
+}
+
+#[test]
 fn interrupted_http_upload_does_not_exit_the_server() {
     Fixture::new().check(
         r#"
