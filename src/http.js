@@ -55,28 +55,13 @@
     return {
       'http:': parse(read('HTTP_PROXY')),
       'https:': parse(read('HTTPS_PROXY')),
-      bypass: bypass ?? '',
-      rules: (bypass || '').toLowerCase().split(',').map((name) => name.trim()).filter(Boolean),
+      bypass: (bypass || '').toLowerCase().split(',').map((name) => name.trim()).filter(Boolean).join(','),
     };
-  }
-
-  function ipv4(value) {
-    return net.isIPv4(value) ? value.split('.').reduce((sum, byte) => sum * 256 + +byte, 0) : NaN;
   }
 
   function selectProxy(config, protocol, hostname, port) {
     if (!config?.[protocol]) return null;
-    const host = unbracket(hostname.toLowerCase());
-    for (const rule of config.rules) {
-      if (rule === '*') return null;
-      const range = /^([\d.]+)-([\d.]+)$/.exec(rule);
-      if (range && ipv4(range[1]) <= ipv4(host) && ipv4(host) <= ipv4(range[2])) return null;
-      const withPort = /^(\[[^\]]+\]|[^:]+):(\d+)$/.exec(rule);
-      if (withPort && +withPort[2] !== port) continue;
-      const name = unbracket(withPort?.[1] ?? rule).replace(/^\*\./, '.');
-      if (name === host || (name.startsWith('.') && (host.endsWith(name) || host === name.slice(1)))) return null;
-    }
-    return config[protocol];
+    return host('fetch', 'bypassProxy', config.bypass, hostname, port) ? null : config[protocol];
   }
 
   class Headers {

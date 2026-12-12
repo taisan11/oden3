@@ -4,10 +4,10 @@ use crate::{
     js_string,
 };
 use reqwest::{
-    Client, Method, NoProxy, Proxy, Response, Url,
+    Client, Method, Proxy, Response, Url,
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, net::Ipv4Addr, sync::Arc};
 use tokio::sync::{Mutex, OnceCell};
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
@@ -44,29 +44,82 @@ enum Head {
     OpaqueRedirect,
 }
 
+fn unbracket(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+fn bypass_proxy(rules: &str, hostname: &str, port: u16) -> bool {
+    let host = unbracket(hostname);
+    let ipv4 = host.parse::<Ipv4Addr>();
+    rules
+        .split(',')
+        .filter(|rule| !rule.is_empty())
+        .any(|rule| {
+            if rule == "*" {
+                return true;
+            }
+            if let Ok(ip) = ipv4
+                && let Some((start, end)) = rule.split_once('-')
+                && let (Ok(start), Ok(end)) = (start.parse::<Ipv4Addr>(), end.parse::<Ipv4Addr>())
+                && (start..=end).contains(&ip)
+            {
+                return true;
+            }
+            let mut name = rule;
+            if let Some((target, digits)) = rule.rsplit_once(':')
+                && ((!target.is_empty() && !target.contains(':'))
+                    || target.starts_with('[') && target.ends_with(']'))
+                && !digits.is_empty()
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                if digits.parse::<u16>() != Ok(port) {
+                    return false;
+                }
+                name = target;
+            }
+            let name = unbracket(name);
+            let name = name.strip_prefix("*.").map_or(name, |_| &name[1..]);
+            name == host
+                || name
+                    .strip_prefix('.')
+                    .is_some_and(|base| base == host || host.ends_with(name))
+        })
+}
+
 async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
     let proxied;
-    let client = if let Some((http, https, bypass)) = &input.proxies {
-        let mut builder = Client::builder()
+    let configured = input.proxies.is_some();
+    let client = if let Some((http, https, bypass)) = input.proxies {
+        let parse = |value: &str| {
+            if value.is_empty() {
+                Ok(None)
+            } else {
+                Url::parse(value)
+                    .map(Some)
+                    .map_err(|_| "Invalid fetch proxy configuration".to_owned())
+            }
+        };
+        let http = parse(&http)?;
+        let https = parse(&https)?;
+        proxied = Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("node")
-            .no_proxy();
-        let invalid = |_| "Invalid fetch proxy configuration".to_owned();
-        if !http.is_empty() {
-            builder = builder.proxy(
-                Proxy::http(http)
-                    .map_err(invalid)?
-                    .no_proxy(NoProxy::from_string(bypass)),
-            );
-        }
-        if !https.is_empty() {
-            builder = builder.proxy(
-                Proxy::https(https)
-                    .map_err(invalid)?
-                    .no_proxy(NoProxy::from_string(bypass)),
-            );
-        }
-        proxied = builder.build().map_err(invalid)?;
+            .no_proxy()
+            .proxy(Proxy::custom(move |url| {
+                let proxy = match url.scheme() {
+                    "http" => &http,
+                    "https" => &https,
+                    _ => return None,
+                };
+                let port = url.port_or_known_default()?;
+                (!bypass_proxy(&bypass, url.host_str()?, port))
+                    .then(|| proxy.clone())
+                    .flatten()
+            }))
+            .build()
+            .map_err(|_| "Invalid fetch proxy configuration".to_owned())?;
         &proxied
     } else {
         client
@@ -89,7 +142,7 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
             HeaderValue::from_bytes(&value).map_err(failed)?,
         );
     }
-    if input.proxies.is_some() {
+    if configured {
         for (name, value) in [
             ("connection", "keep-alive"),
             ("accept", "*/*"),
@@ -233,6 +286,12 @@ pub fn dispatch<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
     let op = string(scope, args.get(1))?;
+    if op == "bypassProxy" {
+        let rules = string(scope, args.get(2))?;
+        let host = string(scope, args.get(3))?;
+        let port = args.get(4).uint32_value(scope)? as u16;
+        return Some(v8::Boolean::new(scope, bypass_proxy(&rules, &host, port)).into());
+    }
     if op == "start" {
         let url = string(scope, args.get(2))?;
         let method = string(scope, args.get(3))?;

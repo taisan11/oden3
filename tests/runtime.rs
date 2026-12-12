@@ -631,6 +631,16 @@ fn client_proxy_routing_restores_configuration_and_honors_bypass() {
         assert.equal(await request(), 'direct');
         reset();
         assert.equal(await request(), 'direct');
+        for (const [NO_PROXY, expected] of [
+          ['127.0.0.1:' + target.address().port, 'direct'],
+          ['127.0.0.1:' + proxy.address().port, marker],
+          ['127.0.0.0-127.0.0.2', 'direct'],
+        ]) {
+          const restoreRules = http.setGlobalProxyFromEnv({ HTTP_PROXY: endpoint, NO_PROXY });
+          assert.equal(await request(), expected);
+          assert.equal(await (await fetch(url)).text(), expected);
+          restoreRules();
+        }
         proxy.close();
         target.close();
         "#,
