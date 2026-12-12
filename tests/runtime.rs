@@ -1749,6 +1749,76 @@ fn esm_dynamic_imports_and_shared_cache() {
 }
 
 #[test]
+fn esm_json_attributes_and_module_urls() {
+    let f = Fixture::new();
+    f.write("value.json", r#"{"answer":42}"#);
+    f.write("counter.mjs", "export const marker = {};");
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import data from './value.json' with { type: 'json' };
+        import { createRequire } from 'node:module';
+        assert.equal(data, createRequire(import.meta.url)('./value.json'));
+        assert.equal(data.answer, 42);
+        await assert.rejects(import('./value.json'), { code: 'ERR_IMPORT_ATTRIBUTE_MISSING' });
+        await assert.rejects(import('./value.json', { with: { type: 'other' } }), {
+            code: 'ERR_IMPORT_ATTRIBUTE_UNSUPPORTED'
+        });
+        const one = await import('./counter.mjs?one');
+        assert.equal(one, await import('./counter.mjs?one'));
+        assert.notEqual(one.marker, (await import('./counter.mjs#two')).marker);
+        assert.equal((await import('data:text/javascript,export%20default%2042')).default, 42);
+    "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn synchronous_module_hooks_chain_and_load_sources() {
+    let f = Fixture::new();
+    f.write("main.cjs", r#"
+        const assert = require('node:assert/strict');
+        const { registerHooks } = require('node:module');
+        const calls = [];
+        const inner = registerHooks({
+            resolve(id, context, next) {
+                calls.push('inner ' + id);
+                if (id.startsWith('virtual:')) return { url: id, shortCircuit: true };
+                return next(id, context);
+            },
+            load(url, context, next) {
+                switch (url) {
+                    case 'virtual:esm': return { format: 'module', source: 'export const n = 42', shortCircuit: true };
+                    case 'virtual:cjs': return { format: 'commonjs', source: 'exports.n = 42', shortCircuit: true };
+                    case 'virtual:tla': return { format: 'module', source: 'await 0', shortCircuit: true };
+                    case 'virtual:bad': return { format: 'commonjs', source: 42, shortCircuit: true };
+                    default: return next(url, context);
+                }
+            }
+        });
+        const outer = registerHooks({
+            resolve(id, context, next) {
+                calls.push('outer ' + id);
+                assert.ok(context.parentURL.endsWith('/main.cjs'));
+                return next(id, context);
+            }
+        });
+        assert.equal(require('virtual:esm').n, 42);
+        assert.deepEqual(calls, ['outer virtual:esm', 'inner virtual:esm']);
+        assert.equal(require('virtual:cjs').n, 42);
+        assert.throws(() => require('virtual:tla'), { code: 'ERR_REQUIRE_ASYNC_MODULE' });
+        assert.throws(() => require('virtual:bad'), { code: 'ERR_INVALID_RETURN_PROPERTY_VALUE' });
+        outer[Symbol.dispose]();
+        inner.deregister();
+        assert.throws(() => require('virtual:cjs'), { code: 'MODULE_NOT_FOUND' });
+    "#);
+    let output = f.run(&["main.cjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn esm_import_meta_is_bound_to_the_defining_module() {
     let f = Fixture::new();
     f.write(

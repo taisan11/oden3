@@ -52,11 +52,11 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | abort | 10 | 1 | 8 | 0 | 1 | 0 | 0 |
 | async-hooks | 94 | 30 | 42 | 15 | 7 | 0 | 0 |
 | client-proxy | 77 | 0 | 75 | 0 | 2 | 0 | 0 |
-| es-module | 224 | 25 | 135 | 58 | 6 | 0 | 0 |
+| es-module | 224 | 40 | 120 | 58 | 6 | 0 | 0 |
 | internet | 37 | 0 | 0 | 0 | 37 | 0 | 0 |
 | known_issues | 19 | 0 | 0 | 1 | 1 | 16 | 1 |
 | message | 11 | 1 | 7 | 3 | 0 | 0 | 0 |
-| module-hooks | 62 | 0 | 58 | 4 | 0 | 0 | 0 |
+| module-hooks | 62 | 42 | 16 | 4 | 0 | 0 | 0 |
 | parallel | 5,376 | 579 | 2,406 | 1,176 | 1,215 | 0 | 0 |
 | pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
 | pummel | 71 | 7 | 41 | 4 | 19 | 0 | 0 |
@@ -72,9 +72,9 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | wasi | 27 | 0 | 27 | 0 | 0 | 0 | 0 |
 | wasm-allocation | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | wpt | 26 | 0 | 23 | 1 | 2 | 0 | 0 |
-| **Total** | **6,424** | **653** | **3,075** | **1,306** | **1,373** | **16** | **1** |
+| **Recorded baseline total** | **6,424** | **710** | **3,018** | **1,306** | **1,373** | **16** | **1** |
 
-Most frequent remaining categories: 1,646 missing builtins/dependencies, 1,330 upstream runtime skips, 1,305 blocked by CLI flags, 498 assertion mismatches, 385 missing APIs/behaviors, and 335 syntax/module-format failures. The most frequently missing imports included HTTP, net, worker_threads, and vm.
+The ESM loader supports JSON import attributes, JavaScript and JSON data URLs, distinct file URL query/fragment identities, and statically detected CommonJS named exports. `module.registerHooks()` supports synchronous resolve/load chains for import and require, including hook redirects, virtual modules, and deregistration. Require can load synchronous ESM through hooks; without hooks, the previous `ERR_REQUIRE_ESM` behavior remains. Asynchronous `module.register()` hooks and WASM imports are not implemented. Only the two module-suite baselines were refreshed.
 
 Excluded whole groups (counts are upstream tracked file entries, not test scripts):
 
