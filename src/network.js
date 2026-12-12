@@ -1038,7 +1038,7 @@
 
     listen(...args) {
       let port = 0;
-      let hostAddr = '0.0.0.0';
+      let hostAddr = '';
       let cb;
       if (args[0] && typeof args[0] === 'object') {
         port = Number(args[0].port) || 0;
