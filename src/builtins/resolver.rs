@@ -413,10 +413,12 @@ pub fn dispatch<'s>(
         Path::new(&from)
     };
     let globals = if let Ok(globals) = Local::<v8::Array>::try_from(args.get(4)) {
+        let cwd = std::env::current_dir().ok();
         (0..globals.length())
             .map(|i| {
-                let root = globals.get_index(scope, i)?;
-                Some(PathBuf::from(string(scope, root)?))
+                let value = globals.get_index(scope, i)?;
+                let root = string(scope, value)?;
+                Some(absolute(cwd.as_deref().unwrap_or(Path::new(".")), &root))
             })
             .collect::<Option<_>>()?
     } else {

@@ -365,6 +365,9 @@ fn module_builtin_create_require() {
       mod._initPaths();
       assert.strictEqual(req('shared'), 'shared');
       assert.strictEqual(mod.globalPaths[0], process.env.NODE_PATH);
+      process.env.NODE_PATH = path.join('missing') + path.sep + '..' + path.sep + 'extra';
+      mod._initPaths();
+      assert.strictEqual(req.resolve('shared'), path.join(__dirname, 'extra', 'shared', 'index.js'));
     "#,
     );
 }
