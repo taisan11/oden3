@@ -459,9 +459,9 @@
     }
   }
 
-  return function step(operation, name, referrer) {
+  return function step(operation, name, referrer, context) {
     if (operation === 'rejection') {
-      return asyncHooks.runRejection(referrer, () =>
+      return asyncHooks.runRejection(referrer, context, () =>
         process.listenerCount('unhandledRejection') > 0 && process.emit('unhandledRejection', name, referrer));
     }
     switch (operation) {

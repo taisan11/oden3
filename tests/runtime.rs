@@ -166,6 +166,39 @@ fn async_hooks_tracks_native_promise_lifecycle() {
 }
 
 #[test]
+fn unhandled_rejection_restores_the_rejecting_async_context() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage, createHook } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      const tracked = process.argv[2] === 'tracked';
+      if (tracked) createHook({ init() {} }).enable();
+      let reject;
+      const promise = storage.run('creator', () => new Promise((_, fail) => { reject = fail; }));
+      let called = false;
+      process.on('unhandledRejection', (error, rejected) => {
+        assert.strictEqual(rejected, promise);
+        assert.strictEqual(error, 'failure');
+        assert.strictEqual(storage.getStore(), 'rejecter');
+        called = true;
+      });
+      storage.run('rejecter', () => reject('failure'));
+      setImmediate(() => {
+        assert.strictEqual(called, true);
+        assert.strictEqual(storage.getStore(), undefined);
+      });
+      "#,
+    );
+    for mode in ["tracked", "untracked"] {
+        let output = fixture.run(&["--no-deprecation", "main.js", mode]);
+        assert!(output.status.success(), "{mode}: {}", stderr(&output));
+    }
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

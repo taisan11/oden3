@@ -95,7 +95,7 @@
   function promiseRecord(promise, trigger) {
     let record = promises.get(promise);
     if (record === undefined) {
-      record = { id: ++nextId, trigger, resource: promise, promise: true, context: getContext() };
+      record = { id: ++nextId, trigger, resource: promise, promise: true };
       promises.set(promise, record);
       finalized.register(promise, { id: record.id, promise: true });
     }
@@ -277,13 +277,11 @@
     static snapshot() { return AsyncResource.bind((fn, ...args) => fn(...args)); }
   }
 
-  function runRejection(promise, callback) {
-    const record = promises.get(promise);
-    if (record === undefined) return callback();
+  function runRejection(promise, context, callback) {
     const previous = current;
-    current = record;
+    current = promises.get(promise) ?? previous;
     try {
-      return withContext(record.context, callback, undefined, []);
+      return withContext(context, callback, undefined, []);
     } finally {
       current = previous;
     }

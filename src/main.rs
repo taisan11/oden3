@@ -32,7 +32,7 @@ fn display_path(path: PathBuf) -> PathBuf {
 struct Runtime {
     start: Instant,
     timers: builtins::timers::Deadlines,
-    rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
+    rejections: Vec<UnhandledRejection>,
     io: async_jobs::Jobs,
     files: builtins::fs::Files,
     fetch: builtins::fetch::Fetch,
@@ -44,6 +44,12 @@ struct Runtime {
     next_child_id: u32,
     #[cfg(unix)]
     umask: libc::mode_t,
+}
+
+struct UnhandledRejection {
+    promise: Global<v8::Promise>,
+    reason: Global<Value>,
+    context: Global<Value>,
 }
 
 fn main() -> ExitCode {
@@ -260,15 +266,20 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> O
             return Some(1);
         }
         while !scope.get_slot::<Runtime>().unwrap().rejections.is_empty() {
-            let (promise, reason) = scope
+            let UnhandledRejection {
+                promise,
+                reason,
+                context,
+            } = scope
                 .get_slot_mut::<Runtime>()
                 .unwrap()
                 .rejections
                 .remove(0);
             let promise = Local::new(scope, promise);
             let reason = Local::new(scope, reason);
+            let context = Local::new(scope, context);
             if step
-                .call(scope, nil, &[rejection, reason, promise.into()])?
+                .call(scope, nil, &[rejection, reason, promise.into(), context])?
                 .is_true()
             {
                 continue;
@@ -374,12 +385,17 @@ extern "C" fn on_rejection(message: v8::PromiseRejectMessage) {
         v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
             let promise = Global::new(scope, promise);
             if let Some(value) = message.get_value() {
-                let value = Global::new(scope, value);
+                let reason = Global::new(scope, value);
+                let context = Global::new(scope, scope.get_continuation_preserved_embedder_data());
                 scope
                     .get_slot_mut::<Runtime>()
                     .unwrap()
                     .rejections
-                    .push((promise, value));
+                    .push(UnhandledRejection {
+                        promise,
+                        reason,
+                        context,
+                    });
             }
         }
         v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
@@ -388,7 +404,7 @@ extern "C" fn on_rejection(message: v8::PromiseRejectMessage) {
                 .get_slot_mut::<Runtime>()
                 .unwrap()
                 .rejections
-                .retain(|(other, _)| *other != promise);
+                .retain(|rejection| rejection.promise != promise);
         }
         _ => {}
     }
