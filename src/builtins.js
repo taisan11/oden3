@@ -1638,6 +1638,11 @@
     unref: (target) => changeReference(target, 'unref'),
     stdout: stream('stdout'), stderr: stream('stderr'),
     _exiting: false,
+    ...(host('workerThreads', 'isMainThread') ? {
+      abort() {
+        host('abort');
+      },
+    } : {}),
     exit(code = process.exitCode ?? 0) {
       process.exitCode = code;
       host('exit', finishExit());

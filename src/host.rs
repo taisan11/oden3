@@ -26,6 +26,7 @@ fn invoke<'s>(
         "crypto" => return crate::builtins::crypto::dispatch(scope, args),
         "fetch" => return crate::builtins::fetch::dispatch(scope, args),
         "fs" => return crate::builtins::fs::dispatch(scope, args),
+        "http" => return crate::builtins::http::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
@@ -51,7 +52,9 @@ fn invoke<'s>(
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),
+        "vm" => return crate::builtins::vm::dispatch(scope, args),
         "web" => return crate::builtins::web::dispatch(scope, args),
+        "workerThreads" => return crate::builtins::worker_threads::dispatch(scope, args),
         "zlib" => return crate::builtins::zlib::dispatch(scope, args),
         "getAsyncContext" => scope.get_continuation_preserved_embedder_data(),
         "setAsyncContext" => {
@@ -95,7 +98,72 @@ fn invoke<'s>(
             let count = scope.get_slot::<Runtime>()?.io.len();
             v8::Integer::new_from_unsigned(scope, count as u32).into()
         }
-        "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
+        "exit" => {
+            let code = value.int32_value(scope)?.rem_euclid(256);
+            if scope.get_slot::<Runtime>()?.is_main_thread {
+                std::process::exit(code);
+            }
+            if let Some(runtime) = scope.get_slot_mut::<Runtime>() {
+                runtime.worker_exit_code = Some(code as u8);
+            }
+            scope.terminate_execution();
+            return None;
+        }
+        "abort" => {
+            let mut stderr = io::stderr().lock();
+            let _ = writeln!(stderr, "----- Native stack trace -----");
+            let _ = writeln!(stderr);
+            let _ = writeln!(stderr, "----- JavaScript stack trace -----");
+            if let Some(trace) = v8::StackTrace::current_stack_trace(scope, 10) {
+                for i in 0..trace.get_frame_count() {
+                    if let Some(frame) = trace.get_frame(scope, i) {
+                        let script = frame
+                            .get_script_name(scope)
+                            .map(|s| s.to_rust_string_lossy(scope))
+                            .unwrap_or_else(|| "<anonymous>".into());
+                        let func = frame
+                            .get_function_name(scope)
+                            .map(|s| s.to_rust_string_lossy(scope))
+                            .unwrap_or_default();
+                        let line = frame.get_line_number();
+                        let col = frame.get_column();
+                        if func.is_empty() {
+                            let _ = writeln!(stderr, "{}: {script}:{line}:{col}", i + 1);
+                        } else {
+                            let _ = writeln!(stderr, "{}: {func} ({script}:{line}:{col})", i + 1);
+                        }
+                    }
+                }
+            }
+            let _ = stderr.flush();
+            drop(stderr);
+            #[cfg(windows)]
+            std::process::exit(134);
+            #[cfg(not(windows))]
+            std::process::abort();
+        }
+        "causeSegfault" => {
+            #[cfg(unix)]
+            unsafe {
+                libc::signal(libc::SIGSEGV, libc::SIG_DFL);
+                libc::raise(libc::SIGSEGV);
+            }
+            std::process::abort();
+        }
+        "execArgv" => {
+            let args: Vec<_> = scope
+                .get_slot::<Runtime>()?
+                .exec_argv
+                .clone()
+                .into_iter()
+                .map(|arg| js_string(scope, &arg))
+                .collect();
+            v8::Array::new_with_elements(scope, &args).into()
+        }
+        "exposeInternals" => {
+            let exposed = scope.get_slot::<Runtime>()?.expose_internals;
+            v8::Boolean::new(scope, exposed).into()
+        }
         "endianness" => js_string(
             scope,
             if cfg!(target_endian = "little") {

@@ -62,6 +62,10 @@ impl Jobs {
         });
     }
 
+    pub fn enter(&self) -> runtime::EnterGuard<'_> {
+        self.runtime.enter()
+    }
+
     pub fn len(&self) -> usize {
         self.promises.len()
     }

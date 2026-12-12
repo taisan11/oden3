@@ -49,7 +49,7 @@ Linux baseline by directory (counts are runnable entry points, not support files
 
 | Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail | Unexpected pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| abort | 10 | 1 | 8 | 0 | 1 | 0 | 0 |
+| abort | 10 | 8 | 1 | 0 | 1 | 0 | 0 |
 | async-hooks | 94 | 30 | 42 | 15 | 7 | 0 | 0 |
 | client-proxy | 77 | 0 | 75 | 0 | 2 | 0 | 0 |
 | es-module | 224 | 42 | 118 | 58 | 6 | 0 | 0 |

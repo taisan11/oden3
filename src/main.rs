@@ -29,7 +29,93 @@ fn display_path(path: PathBuf) -> PathBuf {
     path
 }
 
-struct Runtime {
+struct CliOptions {
+    abort_on_uncaught_exception: bool,
+    expose_internals: bool,
+    eval_code: Option<String>,
+    v8_flags: Vec<String>,
+    exec_argv: Vec<String>,
+    script: Option<std::ffi::OsString>,
+    rest: Vec<std::ffi::OsString>,
+}
+
+fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptions), String> {
+    let executable = args.next().unwrap_or_default();
+    let mut opts = CliOptions {
+        abort_on_uncaught_exception: false,
+        expose_internals: false,
+        eval_code: None,
+        v8_flags: Vec::new(),
+        exec_argv: Vec::new(),
+        script: None,
+        rest: Vec::new(),
+    };
+    let mut parsing_flags = true;
+    while let Some(arg) = args.next() {
+        if !parsing_flags {
+            if opts.eval_code.is_none() && opts.script.is_none() {
+                opts.script = Some(arg);
+            } else {
+                opts.rest.push(arg);
+            }
+            continue;
+        }
+        let text = arg.to_string_lossy();
+        if text == "--" {
+            parsing_flags = false;
+            continue;
+        }
+        if text == "--abort-on-uncaught-exception" {
+            opts.abort_on_uncaught_exception = true;
+            opts.exec_argv.push(text.into_owned());
+        } else if text == "--expose-internals" {
+            opts.expose_internals = true;
+            opts.exec_argv.push(text.into_owned());
+        } else if text == "-e" || text == "--eval" {
+            let Some(code) = args.next() else {
+                return Err(format!("{text} requires an argument"));
+            };
+            let code = code.to_string_lossy().into_owned();
+            opts.exec_argv.push(text.into_owned());
+            opts.exec_argv.push(code.clone());
+            opts.eval_code = Some(code);
+        } else if let Some(code) = text.strip_prefix("--eval=") {
+            opts.eval_code = Some(code.to_owned());
+            opts.exec_argv.push(text.into_owned());
+        } else if text.starts_with("--max-old-space-size=")
+            || text.starts_with("--max-semi-space-size=")
+        {
+            opts.exec_argv.push(text.into_owned());
+            opts.v8_flags.push(arg.to_string_lossy().into_owned());
+        } else if matches!(
+            text.as_ref(),
+            "--no-deprecation" | "--no-warnings" | "--expose-gc" | "--expose_gc"
+        ) {
+            if matches!(text.as_ref(), "--expose-gc" | "--expose_gc") {
+                opts.v8_flags.push("--expose-gc".into());
+            }
+            opts.exec_argv.push(text.into_owned());
+        } else if text == "--max-old-space-size" || text == "--max-semi-space-size" {
+            let Some(val) = args.next() else {
+                return Err(format!("{text} requires an argument"));
+            };
+            let val = val.to_string_lossy().into_owned();
+            opts.v8_flags.push(format!("{text}={val}"));
+            opts.exec_argv.push(text.into_owned());
+            opts.exec_argv.push(val);
+        } else {
+            parsing_flags = false;
+            if opts.eval_code.is_none() {
+                opts.script = Some(arg);
+            } else {
+                opts.rest.push(arg);
+            }
+        }
+    }
+    Ok((executable, opts))
+}
+
+pub(crate) struct Runtime {
     start: Instant,
     timers: builtins::timers::Deadlines,
     rejections: Vec<UnhandledRejection>,
@@ -37,12 +123,22 @@ struct Runtime {
     files: builtins::fs::Files,
     fetch: builtins::fetch::Fetch,
     servers: builtins::serve::Servers,
+    http: builtins::http::Http,
     web: builtins::web::Web,
+    vm: builtins::vm::Vm,
+    workers: builtins::worker_threads::Workers,
     crypto: builtins::crypto::Crypto,
     zlib: builtins::zlib::Zlib,
     modules: esm::Modules,
     children: std::collections::HashMap<u32, subprocess::Process>,
     next_child_id: u32,
+    pub(crate) abort_on_uncaught_exception: bool,
+    pub(crate) expose_internals: bool,
+    pub(crate) exec_argv: Vec<String>,
+    pub(crate) is_main_thread: bool,
+    pub(crate) thread_id: u32,
+    pub(crate) worker_exit_code: Option<u8>,
+    pub(crate) worker_control: Option<std::sync::Arc<builtins::worker_threads::WorkerControl>>,
     #[cfg(unix)]
     umask: libc::mode_t,
 }
@@ -53,61 +149,36 @@ struct UnhandledRejection {
     context: Global<Value>,
 }
 
-fn main() -> ExitCode {
-    let mut args = std::env::args_os();
-    let executable = args.next().unwrap_or_default();
-    let mut exec_args = Vec::new();
-    let script = loop {
-        match args.next() {
-            Some(arg)
-                if matches!(
-                    arg.to_str(),
-                    Some("--no-deprecation" | "--no-warnings" | "--expose-gc" | "--expose_gc")
-                ) =>
-            {
-                exec_args.push(arg.into_string().unwrap());
-            }
-            Some(arg) if arg == "--" => break args.next(),
-            arg => break arg,
-        }
-    };
-    let Some(script) = script else {
-        eprintln!("Usage: oden3 [options] <script.js> [args...]");
-        return ExitCode::from(1);
-    };
-    let script = std::path::absolute(script).and_then(|path| canonical_path(&path));
-    let script = match script {
-        Ok(script) => script,
-        Err(error) => {
-            eprintln!("oden3: {error}");
-            return ExitCode::from(1);
-        }
-    };
-    let argv = [
-        std::env::current_exe().unwrap_or_else(|_| executable.into()),
-        script,
-    ]
-    .into_iter()
-    .map(|arg| arg.to_string_lossy().into_owned())
-    .chain(args.map(|arg| arg.to_string_lossy().into_owned()))
-    .collect::<Vec<_>>();
+pub(crate) fn abort_uncaught() -> ! {
+    #[cfg(windows)]
+    std::process::exit(0x80000003u32 as i32);
+    #[cfg(not(windows))]
+    std::process::abort();
+}
 
+pub(crate) fn run_isolate(
+    argv: Vec<String>,
+    eval_code: Option<String>,
+    abort_on_uncaught: bool,
+    expose_internals: bool,
+    exec_argv: Vec<String>,
+    is_main_thread: bool,
+    thread_id: u32,
+    worker_control: Option<std::sync::Arc<builtins::worker_threads::WorkerControl>>,
+) -> (u8, Option<String>) {
     #[cfg(unix)]
     let umask = unsafe {
-        // Read the inherited mask before V8 and Tokio start threads.
         let mask = libc::umask(0);
         libc::umask(mask);
         mask
     };
-    if exec_args
-        .iter()
-        .any(|arg| matches!(arg.as_str(), "--expose-gc" | "--expose_gc"))
-    {
-        v8::V8::set_flags_from_string("--expose-gc");
-    }
-    v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
-    v8::V8::initialize();
     let mut isolate = v8::Isolate::new(Default::default());
+    if let Some(ref control) = worker_control {
+        control.set_handle(isolate.thread_safe_handle());
+        if control.is_terminated() {
+            return (1, None);
+        }
+    }
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_promise_reject_callback(on_rejection);
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
@@ -115,10 +186,12 @@ fn main() -> ExitCode {
     let io = match async_jobs::Jobs::new() {
         Ok(io) => io,
         Err(error) => {
-            eprintln!("oden3: {error}");
-            return ExitCode::from(1);
+            let msg = error.to_string();
+            eprintln!("oden3: {msg}");
+            return (1, Some(msg));
         }
     };
+    let exec_args = exec_argv.clone();
     isolate.set_slot(Runtime {
         start: Instant::now(),
         timers: Default::default(),
@@ -127,12 +200,22 @@ fn main() -> ExitCode {
         files: Default::default(),
         fetch: Default::default(),
         servers: Default::default(),
+        http: Default::default(),
         web: Default::default(),
+        vm: Default::default(),
+        workers: Default::default(),
         crypto: Default::default(),
         zlib: Default::default(),
         modules: esm::Modules::default(),
         children: Default::default(),
         next_child_id: 0,
+        abort_on_uncaught_exception: abort_on_uncaught,
+        expose_internals,
+        exec_argv,
+        is_main_thread,
+        thread_id,
+        worker_exit_code: None,
+        worker_control: worker_control.clone(),
         #[cfg(unix)]
         umask,
     });
@@ -141,28 +224,93 @@ fn main() -> ExitCode {
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     v8::tc_scope!(let scope, scope);
-    match run(scope, &argv, &exec_args) {
-        Some(code) => ExitCode::from(code),
+    match run(scope, &argv, &exec_args, eval_code.as_deref()) {
+        Some(code) => (code, None),
         None => {
+            if let Some(code) = scope.get_slot::<Runtime>().and_then(|r| r.worker_exit_code) {
+                return (code, None);
+            }
+            if worker_control.as_ref().is_some_and(|c| c.is_terminated()) {
+                return (1, None);
+            }
             if let Some(message) = scope.message()
                 && let Some(line) = message.get_line_number(scope)
                 && let Some(file) = message.get_script_resource_name(scope)
             {
                 eprintln!("{}:{line}", file.to_rust_string_lossy(scope));
             }
-            if let Some(error) = scope.exception() {
-                report_error(scope, error);
+            let err_msg = scope.exception().map(|error| {
+                let text = format_error(scope, error);
+                eprintln!("{text}");
+                text
+            });
+            if abort_on_uncaught {
+                abort_uncaught();
             }
-            ExitCode::from(1)
+            (1, err_msg)
         }
     }
+}
+
+fn main() -> ExitCode {
+    let (executable, opts) = match parse_cli(std::env::args_os()) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            eprintln!("oden3: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let exec_path = std::env::current_exe().unwrap_or_else(|_| executable.into());
+    let mut argv = vec![exec_path.to_string_lossy().into_owned()];
+    if opts.eval_code.is_none() {
+        let Some(script) = opts.script else {
+            eprintln!("Usage: oden3 [options] <script.js> [args...]");
+            return ExitCode::from(1);
+        };
+        let script = std::path::absolute(script).and_then(|path| canonical_path(&path));
+        let script = match script {
+            Ok(script) => script,
+            Err(error) => {
+                eprintln!("oden3: {error}");
+                return ExitCode::from(1);
+            }
+        };
+        argv.push(script.to_string_lossy().into_owned());
+    }
+    argv.extend(
+        opts.rest
+            .into_iter()
+            .map(|arg| arg.to_string_lossy().into_owned()),
+    );
+
+    if !opts.v8_flags.is_empty() {
+        v8::V8::set_flags_from_string(&opts.v8_flags.join(" "));
+    }
+    v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
+    v8::V8::initialize();
+    let (code, _) = run_isolate(
+        argv,
+        opts.eval_code,
+        opts.abort_on_uncaught_exception,
+        opts.expose_internals,
+        opts.exec_argv,
+        true,
+        0,
+        None,
+    );
+    ExitCode::from(code)
 }
 
 #[path = "vendor/node_streams.rs"]
 mod node_streams;
 
-fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> Option<u8> {
-    let entry = &argv[1];
+fn run(
+    scope: &mut PinScope<'_, '_>,
+    argv: &[String],
+    exec_args: &[String],
+    eval_code: Option<&str>,
+) -> Option<u8> {
+    let entry = argv.get(1).map(String::as_str).unwrap_or("[eval]");
     let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
     let origin = origin(scope, "oden3:bootstrap", false)?;
     let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
@@ -236,7 +384,12 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> O
         let preload = js_string(scope, &preload.to_string_lossy());
         step.call(scope, nil, &[operation, preload])?;
     }
-    let entry_promise = if esm::is_module(scope, entry)? {
+    let entry_promise = if let Some(code) = eval_code {
+        let operation = js_string(scope, "eval");
+        let code = js_string(scope, code);
+        step.call(scope, nil, &[operation, code])?;
+        None
+    } else if esm::is_module(scope, entry)? {
         Some(esm::run_entry(scope, entry)?)
     } else {
         let entry = js_string(scope, "entry");
@@ -252,6 +405,13 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> O
     let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
     loop {
+        if scope
+            .get_slot::<Runtime>()
+            .and_then(|r| r.worker_control.as_ref())
+            .is_some_and(|c| c.is_terminated())
+        {
+            return Some(1);
+        }
         v8::scope!(let scope, scope);
         loop {
             let ran_task = v8::Platform::pump_message_loop(&platform, scope, false);
@@ -312,15 +472,28 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> O
             emitted_before_exit = false;
             continue;
         }
+        let is_worker = !scope.get_slot::<Runtime>().unwrap().is_main_thread;
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
         let io = &mut scope.get_slot_mut::<Runtime>().unwrap().io;
         if io.is_pending() {
-            if let Some(completion) = io.wait(timeout) {
+            let io_timeout = if is_worker {
+                Some(timeout.map_or(Duration::from_millis(20), |t| {
+                    t.min(Duration::from_millis(20))
+                }))
+            } else {
+                timeout
+            };
+            if let Some(completion) = io.wait(io_timeout) {
                 completion.resolve(scope)?;
                 emitted_before_exit = false;
             }
         } else if let Some(timeout) = timeout {
-            std::thread::sleep(timeout);
+            let sleep_dur = if is_worker {
+                timeout.min(Duration::from_millis(20))
+            } else {
+                timeout
+            };
+            std::thread::sleep(sleep_dur);
         } else {
             if !emitted_before_exit {
                 step.call(scope, nil, &[before_exit])?;
@@ -369,7 +542,7 @@ pub fn origin<'s>(
     ))
 }
 
-fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
+fn format_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> String {
     v8::tc_scope!(let scope, scope);
     let key = js_string(scope, "stack");
     let display = Local::<v8::Object>::try_from(error)
@@ -377,11 +550,14 @@ fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
         .and_then(|object| object.get(scope, key))
         .filter(|stack| stack.is_string())
         .unwrap_or(error);
-    let display = display
+    display
         .to_string(scope)
         .map(|text| text.to_rust_string_lossy(scope))
-        .unwrap_or_else(|| "<exception could not be displayed>".into());
-    eprintln!("{display}");
+        .unwrap_or_else(|| "<exception could not be displayed>".into())
+}
+
+fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
+    eprintln!("{}", format_error(scope, error));
 }
 
 extern "C" fn on_rejection(message: v8::PromiseRejectMessage) {

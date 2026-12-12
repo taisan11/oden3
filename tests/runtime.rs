@@ -1244,7 +1244,7 @@ fn node_main_preload_bootstraps_common_without_mocking_test_imports() {
       common.mustCall(() => {})();
       common.mustNotCall();
       assert.throws(() => require('node:net'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
-      assert.throws(() => require('node:worker_threads'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+      assert.strictEqual(require('node:worker_threads').isMainThread, true);
       const previous = process.umask(0o077);
       assert.strictEqual(previous, 0o022);
       assert.strictEqual(process.umask(), 0o077);
