@@ -281,6 +281,7 @@
   function initialize(entry, parent) {
     entry.parent = parent;
     entry.fullName = parent === root ? entry.name : parent.fullName + ' > ' + entry.name;
+    entry.expectFailure = entry.options.expectFailure || parent.expectFailure;
     entry.hooks = Object.create(null);
     entry.id = nextId++;
     entry.nesting = (parent.nesting ?? -1) + 1;
@@ -352,8 +353,9 @@
   }
 
   function expectedFailure(entry, failure) {
-    const option = entry.options.expectFailure;
-    if (option == null || option === false || entry.skip || entry.todo) return failure;
+    const option = entry.expectFailure;
+    if (option == null || entry.skip || entry.todo) return failure;
+    entry.expectedFailure = typeof option === 'string' ? option || true : option.label || true;
     if (!failure) return { error: testError('test was expected to fail but passed', 'expectedFailure') };
     let match = option;
     if (typeof option === 'boolean' || typeof option === 'string') match = undefined;
@@ -362,7 +364,6 @@
       try { assert.throws(() => { throw failure.error; }, match); }
       catch { return failure; }
     }
-    entry.expectedFailure = option === '' ? true : typeof option === 'string' ? option : true;
     return undefined;
   }
 
@@ -872,9 +873,6 @@
         }, entry.options.timeout ?? defaultTimeout, error => entry.controller.abort(error));
       }
     } catch (error) { failure = { error }; }
-    if (!failure && entry.failedChildren) {
-      failure = { error: testError(entry.failedChildren + ' subtest(s) failed', 'subtestsFailed') };
-    }
     entry.passed = !failure;
     entry.finished = true;
     try { await runHooks(entry, 'after', entry.context, true); }
@@ -889,6 +887,9 @@
     catch (error) { failure ??= { error }; }
     entry.controller.abort();
     failure = expectedFailure(entry, failure);
+    if (!failure && entry.failedChildren) {
+      failure = { error: testError(entry.failedChildren + ' subtest(s) failed', 'subtestsFailed') };
+    }
     const inheritedTodo = parents.some(parent => parent.todo);
     if (failure && inheritedTodo && !entry.todo) entry.todo = true;
     reportResult(entry, failure, started);

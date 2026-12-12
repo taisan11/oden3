@@ -1295,6 +1295,24 @@ fn node_test_suite_timeout_does_not_start_queued_children() {
 }
 
 #[test]
+fn node_test_children_inherit_suite_expected_failures() {
+    let f = Fixture::new();
+    f.write(
+        "expected.js",
+        r#"
+        const { after, suite, test } = require('node:test');
+        suite('expected suite', { expectFailure: 'known bug' }, () => {
+          after(() => { throw new Error('suite bug'); });
+          test('expected child', () => { throw new Error('child bug'); });
+        });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-reporter=tap", "expected.js"]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("ok 1 - expected child # EXPECTED FAILURE known bug"));
+}
+
+#[test]
 fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     let f = Fixture::new();
     f.write(
