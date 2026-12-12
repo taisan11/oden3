@@ -287,7 +287,7 @@
     chunks = [];
     headersSent = false;
     headers = new Headers();
-    _write(data, encoding, callback) { this.chunks.push(data); callback(); }
+    _write(data, encoding, callback) { this.chunks.push(Buffer.from(data)); callback(); }
     setHeader(name, value) { this.headers.set(name, value); return this; }
     getHeader(name) { return this.headers.get(name); }
     hasHeader(name) { return this.headers.has(name); }

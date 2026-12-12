@@ -664,6 +664,32 @@ fn interrupted_http_upload_does_not_exit_the_server() {
 }
 
 #[test]
+fn http_write_callback_can_reuse_the_buffer() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const server = http.createServer((req, res) => {
+          const data = Buffer.from('a');
+          res.write(data, () => {
+            data[0] = 98;
+            res.end(data);
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          http.get('http://127.0.0.1:' + server.address().port, (res) => {
+            let body = '';
+            res.on('data', (chunk) => { body += chunk; });
+            res.on('end', () => {
+              check(body === 'ab', 'original write retained');
+              server.close();
+            });
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     let fixture = Fixture::new();
     fixture.write("message.cjs", "module.exports = 'hello';");
