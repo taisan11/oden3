@@ -1871,6 +1871,23 @@ fn esm_load_cache_distinguishes_import_types_for_one_url() {
 }
 
 #[test]
+fn esm_data_urls_keep_query_text_in_module_source() {
+    let f = Fixture::new();
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import result from 'data:text/javascript,export default true?42:0#ignored';
+        import data from 'data:application/json,{"value":"a?b%23c"}#ignored' with { type: 'json' };
+        assert.equal(result, 42);
+        assert.equal(data.value, 'a?b#c');
+    "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn esm_import_meta_is_bound_to_the_defining_module() {
     let f = Fixture::new();
     f.write(

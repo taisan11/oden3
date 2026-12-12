@@ -460,7 +460,7 @@
     }, (url, context) => {
       if (url.startsWith('node:')) return { format: 'builtin', source: null };
       if (url.startsWith('data:')) {
-        const data = new builtins.url.URL(url).pathname;
+        const data = new builtins.url.URL(url).href.slice(5).split('#', 1)[0];
         const comma = data.indexOf(',');
         const header = data.slice(0, comma);
         const mime = header.split(';')[0].toLowerCase();
