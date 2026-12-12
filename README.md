@@ -29,6 +29,68 @@ On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ 
 
 Baseline: **222/488 original fixtures pass** (196/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **231/500** pass. The remaining 269 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
+### Node.js main test port
+
+A separate snapshot at [Node.js commit `51647ddd843bfb314474f7255260c35199f0f8e7`](https://github.com/nodejs/node/tree/51647ddd843bfb314474f7255260c35199f0f8e7/test) lives in `tests/node_compat/node-main`. It keeps Node's original test scripts, `common/`, `fixtures/` (including WPT data), runner metadata, and the upstream PTY helper. The snapshot does not replace or inflate the original 488-fixture compatibility denominator.
+
+```sh
+cargo test --release --locked --test node_compat node_main_compatibility -- --ignored --nocapture
+# Or use an already-built runtime:
+python3 tests/node_compat/run-node-main.py target/release/oden3
+```
+
+The full run is opt-in and requires Linux with unprivileged user namespaces, OverlayFS, Python 3, util-linux (`unshare`, `mount`, `prlimit`), and iproute2. It runs scripts directly with oden3, up to eight at a time, with a five-second default deadline, isolated PID and network namespaces, and a disposable writable overlay per test. The runner maps the current user to UID 0 inside its namespace. It isolates test data and local ports, but is not a sandbox for untrusted scripts. It runs sequential and stress groups serially, compares `.out` files for message and PTY tests, provides PTY `.in` input if present, and treats `known_issues` failures as expected. The internet suite is skipped unless `--internet` is passed to the Python runner; that opt-in allows it to use host networking. Use `--help` for worker and timeout overrides.
+
+`tests/node_compat/node-main-known-failures.tsv` records all non-passing outcomes on Linux. Scripts requiring Node CLI flags are blocked rather than run with different semantics; the manifest also identifies resource-limited and explicitly disabled cases. Node's `.status` files are kept as upstream metadata, not evaluated by this runner. The new corpus still uses upstream's unmodified `common` helpers: many scripts stop at an unsupported harness dependency before entering the test body. WPT is counted by its Node wrapper scripts, not by the individual cases the upstream Node-specific discovery harness would expand. The legacy selected WPT runner remains available.
+
+Linux baseline by directory (counts are runnable entry points, not support files):
+
+| Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail |
+|---|---:|---:|---:|---:|---:|---:|
+| abort | 10 | 0 | 10 | 0 | 0 | 0 |
+| async-hooks | 94 | 0 | 28 | 66 | 0 | 0 |
+| client-proxy | 77 | 0 | 76 | 1 | 0 | 0 |
+| es-module | 224 | 0 | 165 | 59 | 0 | 0 |
+| internet | 37 | 0 | 0 | 0 | 37 | 0 |
+| known_issues | 19 | 0 | 0 | 1 | 1 | 17 |
+| message | 11 | 0 | 8 | 3 | 0 | 0 |
+| module-hooks | 62 | 0 | 58 | 4 | 0 | 0 |
+| parallel | 5,376 | 2 | 4,099 | 1,273 | 2 | 0 |
+| pseudo-tty | 41 | 0 | 35 | 6 | 0 | 0 |
+| pummel | 71 | 0 | 64 | 4 | 3 | 0 |
+| report | 22 | 0 | 17 | 5 | 0 | 0 |
+| sea | 46 | 0 | 46 | 0 | 0 | 0 |
+| sequential | 128 | 0 | 104 | 24 | 0 | 0 |
+| sqlite | 1 | 0 | 0 | 1 | 0 | 0 |
+| system-ca | 9 | 0 | 1 | 8 | 0 | 0 |
+| test-runner | 115 | 0 | 112 | 3 | 0 | 0 |
+| test426 | 2 | 0 | 1 | 1 | 0 | 0 |
+| tick-processor | 5 | 0 | 5 | 0 | 0 | 0 |
+| trace_events | 17 | 0 | 15 | 2 | 0 | 0 |
+| wasi | 27 | 0 | 27 | 0 | 0 | 0 |
+| wasm-allocation | 4 | 0 | 3 | 1 | 0 | 0 |
+| wpt | 26 | 0 | 25 | 1 | 0 | 0 |
+| **Total** | **6,424** | **2** | **4,899** | **1,463** | **43** | **17** |
+
+Excluded whole groups (counts are upstream tracked file entries, not test scripts):
+
+| Group | Files | Reason |
+|---|---:|---|
+| addons | 179 | Compiled Node addons |
+| benchmark | 45 | Node benchmark driver and benchmark tree |
+| cctest | 43 | Native C++ runner |
+| doctool | 4 | Node documentation build tooling |
+| embedding | 22 | Native Node embedding executables |
+| ffi | 34 | Native FFI fixture library and Node FFI build |
+| fuzzers | 3 | Native C++ fuzz targets |
+| js-native-api | 145 | Compiled native addons |
+| node-api | 119 | Compiled native addons |
+| nop | 1 | Native helper program |
+| overlapped-checker | 2 | Native Win32 helper |
+| tools | 4 | Tooling test suites |
+| v8-updates | 5 | V8 update tooling checks |
+| **Total** | **606** | **13 groups** |
+
 ## 対応範囲 / Supported subset
 
 - CommonJS: `require`, `module.exports`, `exports`, `__filename`, `__dirname`, `require.resolve`, `require.main`, and module caching (including circular imports). Resolves relative and absolute paths, `.js`/`.json`, directory indexes, and ancestor `node_modules` with `package.json` `main` and index fallback.
