@@ -129,6 +129,7 @@ fn invoke<'s>(
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
+        "util" => return crate::builtins::util::dispatch(scope, args),
         "clock" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();
             v8::Number::new(scope, elapsed * 1000.0).into()

@@ -4,6 +4,7 @@ pub mod querystring;
 pub mod resolver;
 pub mod timers;
 pub mod url;
+pub mod util;
 
 use v8::{Local, PinScope, Value};
 

@@ -153,6 +153,7 @@ node	node/parallel/test-timers-user-call.js
 node	node/parallel/test-timers-zero-timeout.js
 node	node/parallel/test-timers.js
 node	node/parallel/test-url-fileurltopath.js
+node	node/parallel/test-util-inspect-long-running.js
 bun	bun/assert/assert-doesNotMatch.test.cjs
 bun	bun/assert/assert-match.test.cjs
 bun	bun/assert/assert.test.cjs
@@ -174,4 +175,5 @@ bun-esm	bun/path/resolve.test.js
 bun-esm	bun/path/win32-exists.test.js
 bun-esm	bun/path/zero-length-strings.test.js
 bun-esm	bun/process/call-constructor.test.js
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-long-running.test.mjs
 direct	bun/process-nexttick.mjs

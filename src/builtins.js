@@ -661,30 +661,8 @@
     },
   });
 
-  function inspect(value, options = {}) {
-    const seen = new Set();
-    const refs = new Map();
-    const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
-    const limit = options?.maxArrayLength === null ? Infinity : Math.max(0, options?.maxArrayLength ?? 100);
-    const breakLength = options?.breakLength ?? 80;
-    function collection(open, close, entries, level) {
-      if (!entries.length) return open + close;
-      const single = open + ' ' + entries.join(', ') + ' ' + close;
-      if (!single.includes('\n') && single.length + level * 2 <= breakLength) return single;
-      return open + '\n' + entries.map((entry) => '  '.repeat(level + 1) + entry).join(',\n') +
-        '\n' + '  '.repeat(level) + close;
-    }
-    function repr(item, level) {
-      if (typeof item === 'string') {
-        const backtick = String.fromCharCode(96);
-        const quote = !item.includes("'") ? "'" : !item.includes('"') ? '"' :
-          !item.includes(backtick) && !item.includes('$' + '{') ? backtick : "'";
-        return quote + item.replace(/[\x00-\x1f\x60\x7f\\'"]/g, (char) =>
-          char === quote || char === '\\' ? '\\' + char : ({
-            '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
-          })[char] ?? (char.charCodeAt(0) < 32 || char === '\x7f'
-            ? '\\x' + char.charCodeAt(0).toString(16).padStart(2, '0') : char)) + quote;
-      }
+  function inspectAdapter(op, item, limit) {
+    if (op === 0) {
       if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
       if (typeof item === 'bigint') return String(item) + 'n';
       if (typeof item === 'number' && Object.is(item, -0)) return '-0';
@@ -692,82 +670,89 @@
       if (item instanceof Error) return item.stack || String(item);
       if (item instanceof RegExp) return String(item);
       if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
-      if (seen.has(item)) {
-        if (!refs.has(item)) refs.set(item, refs.size + 1);
-        return '[Circular *' + refs.get(item) + ']';
-      }
-      const array = Array.isArray(item);
-      const map = item instanceof Map;
-      const set = item instanceof Set;
-      if (level > depth) return array ? '[Array]' : map ? '[Map]' : set ? '[Set]' : '[Object]';
+      return;
+    }
+    if (op === 1) {
+      return Array.isArray(item) ? '[Array]' : item instanceof Map ? '[Map]' :
+        item instanceof Set ? '[Set]' : '[Object]';
+    }
+    if (op === 2) {
       if (Buffer.isBuffer(item)) return '<Buffer' + (item.length ? ' ' + Array.from(item.subarray(0, 50), (b) => b.toString(16).padStart(2, '0')).join(' ') : '') + (item.length > 50 ? ' ...' : '') + '>';
-      seen.add(item);
-      const entries = [];
-      const keys = Reflect.ownKeys(item).filter((key) => Object.prototype.propertyIsEnumerable.call(item, key));
-      const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
-      const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
-      const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
-      function property(key) {
-        const descriptor = Object.getOwnPropertyDescriptor(item, key);
-        return descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
-          descriptor?.set ? '[Setter]' : repr(descriptor?.value, level + 1);
-      }
+      return;
+    }
+    const array = Array.isArray(item);
+    const map = item instanceof Map;
+    const set = item instanceof Set;
+    const keys = Reflect.ownKeys(item).filter((key) => Object.prototype.propertyIsEnumerable.call(item, key));
+    const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
+    const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
+    const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
+    function property(key, label) {
+      const descriptor = Object.getOwnPropertyDescriptor(item, key);
+      const accessor = descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
+        descriptor?.set ? '[Setter]' : null;
+      if (label === undefined) return accessor ? [0, accessor] : [1, descriptor?.value];
+      const tag = typeof key === 'symbol' || /^[a-z_$][\w$]*$/i.test(key) ? 3 : 4;
+      return accessor ? [tag, label, accessor, true] : [tag, label, descriptor?.value];
+    }
+    function* entries() {
       if (array) {
         let next = 0;
-        for (const key of keys) {
-          if (!indexKey(key) || entries.length >= limit) break;
+        let count = 0;
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
+          if (!indexKey(key) || count >= limit) break;
           const index = Number(key);
           if (next < index) {
-            entries.push(holes(index - next));
+            yield [0, holes(index - next)];
             next = index;
-            if (entries.length >= limit) break;
+            if (++count >= limit) break;
           }
-          entries.push(property(key));
+          yield property(key);
+          count++;
           next++;
         }
-        if (next < item.length) entries.push((entries.length >= limit ? remaining : holes)(item.length - next));
+        if (next < item.length) yield [0, (count >= limit ? remaining : holes)(item.length - next)];
       } else if (map || set) {
+        let count = 0;
         for (const member of item) {
-          if (entries.length >= limit) {
-            entries.push(remaining(item.size - entries.length));
+          if (count >= limit) {
+            yield [0, remaining(item.size - count)];
             break;
           }
-          entries.push(map ? repr(member[0], level + 1) + ' => ' + repr(member[1], level + 1) : repr(member, level + 1));
+          yield map ? [2, member[0], member[1]] : [1, member];
+          count++;
         }
       }
-      for (const key of keys) {
-        if (array && indexKey(key)) continue;
-        const label = typeof key === 'symbol' ? String(key) : /^[a-z_$][\w$]*$/i.test(key) ? key : repr(key, 0);
-        entries.push(label + ': ' + property(key));
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (!array || !indexKey(key)) yield property(key, String(key));
       }
-      seen.delete(item);
-      const prefix = refs.has(item) ? '<ref *' + refs.get(item) + '> ' : '';
-      const open = array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' : '{';
-      return collection(prefix + open, array ? ']' : '}', entries, level);
     }
-    return repr(value, 0);
+    const iterator = entries();
+    return [() => iterator.next().value,
+      () => array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' : '{', array];
+  }
+  function inspect(value, options = {}) {
+    const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
+    const limit = options?.maxArrayLength === null ? Infinity : Math.max(0, options?.maxArrayLength ?? 100);
+    return host('util', true, value, inspectAdapter, depth, limit, options?.breakLength ?? 80);
+  }
+  function formatValue(token, value) {
+    switch (token) {
+      case undefined: return typeof value === 'string' ? value : inspect(value);
+      case 's': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0 }) : String(value);
+      case 'd': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value));
+      case 'i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10));
+      case 'f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value));
+      case 'j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
+      case 'c': return '';
+      case 'o': return inspect(value, { depth: 4 });
+      default: return inspect(value);
+    }
   }
   function format(...args) {
-    if (!args.length) return '';
-    const display = (value) => typeof value === 'string' ? value : inspect(value);
-    if (typeof args[0] !== 'string' || args.length === 1) return args.map(display).join(' ');
-    let index = 1;
-    const first = args[0].replace(/%[sdifjoOc%]/g, (token) => {
-      if (token === '%%') return '%';
-      if (index >= args.length) return token;
-      const value = args[index++];
-      switch (token) {
-        case '%s': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0 }) : String(value);
-        case '%d': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value));
-        case '%i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10));
-        case '%f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value));
-        case '%j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
-        case '%c': return '';
-        case '%o': return inspect(value, { depth: 4 });
-        default: return inspect(value);
-      }
-    });
-    return [first, ...args.slice(index).map(display)].join(' ');
+    return host('util', false, args, formatValue);
   }
   function promisify(fn) {
     if (typeof fn !== 'function') throw new TypeError('Expected a function');

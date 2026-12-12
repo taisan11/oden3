@@ -974,6 +974,10 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.strictEqual(inspect([, 1,,]), '[ <1 empty item>, 1, <1 empty item> ]');
         assert.strictEqual(inspect({ get value() { throw Error('getter'); } }), '{ value: [Getter] }');
         assert.strictEqual(inspect({ a: { b: 1 } }, { depth: 0 }), '{ a: [Object] }');
+        assert.strictEqual(inspect(new Map([['a', new Set([1, 2])]]), { maxArrayLength: 1 }),
+          "Map(1) { 'a' => Set(2) { 1, ... 1 more item } }");
+        assert.strictEqual(inspect({ 'odd key': '\ud800' }, { breakLength: 8 }),
+          "{\n  'odd key': '\ud800'\n}");
         console.log({ "1st": 'a', nested: [1, 2] }, new Map([[1, new Set([2])]]));
     "#);
     assert_eq!(
