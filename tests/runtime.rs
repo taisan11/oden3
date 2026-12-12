@@ -1646,6 +1646,17 @@ fn package_script_forwards_literal_arguments_from_package_directory() {
 }
 
 #[test]
+fn package_script_accepts_equals_form() {
+    let f = Fixture::new();
+    f.write("package.json", r#"{"scripts":{"build":"exit 4"}}"#);
+    let output = f.run(&["--no-warnings", "--run=build"]);
+    assert_eq!(output.status.code(), Some(4), "{}", stderr(&output));
+    let output = f.run(&["--run=missing"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).starts_with("Missing script: \"missing\" for "));
+}
+
+#[test]
 #[cfg(unix)]
 fn package_script_receives_signals_at_the_runner_pid() {
     use std::io::{BufRead, BufReader};

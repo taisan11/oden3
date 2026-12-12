@@ -68,8 +68,8 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             parsing_flags = false;
             continue;
         }
-        if text == "--run" {
-            opts.package_run = Some(None);
+        if text == "--run" || text.starts_with("--run=") {
+            opts.package_run = Some(text.strip_prefix("--run=").map(str::to_owned));
             opts.rest.extend(args);
             break;
         }
@@ -269,9 +269,9 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
-    if opts.package_run.is_some() {
+    if let Some(name) = opts.package_run {
         initialize_v8();
-        return ExitCode::from(cli::run_package_script(opts.rest.into_iter()));
+        return ExitCode::from(cli::run_package_script(name.as_deref(), opts.rest.into_iter()));
     }
     let exec_path = std::env::current_exe().unwrap_or_else(|_| executable.into());
     let mut argv = vec![exec_path.to_string_lossy().into_owned()];

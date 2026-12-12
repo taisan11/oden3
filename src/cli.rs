@@ -7,8 +7,8 @@ use std::{
 };
 use v8::Local;
 
-pub fn run_package_script(mut args: impl Iterator<Item = OsString>) -> u8 {
-    let mut name = None;
+pub fn run_package_script(name: Option<&str>, mut args: impl Iterator<Item = OsString>) -> u8 {
+    let mut name = name.map(OsString::from);
     for arg in args.by_ref() {
         if arg == "--" {
             break;
