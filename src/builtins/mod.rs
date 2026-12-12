@@ -5,6 +5,7 @@ pub mod fs;
 pub mod path;
 pub mod querystring;
 pub mod resolver;
+pub mod serve;
 pub mod timers;
 pub mod url;
 pub mod util;

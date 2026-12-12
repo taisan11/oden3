@@ -128,6 +128,32 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 
 - Global `fetch`, `Request`, `Response`, and `Headers` follow the [WinterTC Minimum Common API](https://min-common-api.proposal.wintertc.org/) and [WHATWG Fetch](https://fetch.spec.whatwg.org/) model. HTTP and HTTPS run on Tokio via reqwest with Rustls; responses stream as bytes. Supports redirects, `data:` URLs, abort signals, string/binary/Blob/form uploads, and response body readers including JSON and common form encodings.
 - Other globals include `Event`, `EventTarget`, `DOMException`, `AbortController`, `AbortSignal`, `TextEncoder`, `TextDecoder`, `atob`/`btoa`, `Blob`/`File`/`FormData`, Web Streams, `structuredClone` for ordinary V8-serializable values with optional `ArrayBuffer` transfers, and `crypto.getRandomValues`/`crypto.randomUUID`.
-- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, proxy configuration, subresource integrity, stream uploads, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
+- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, proxy configuration, subresource integrity, stream uploads via `fetch`, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
+
+### HTTP server
+
+```js
+const server = Oden.serve({
+  port: 3000,
+  fetch(request) {
+    return new Response(`Hello from ${new URL(request.url).pathname}`);
+  },
+  onListen({ hostname, port }) {
+    console.log(`Listening on ${hostname}:${port}`);
+  },
+});
+```
+
+`Oden.serve(handler)` uses the defaults: HTTP/1.1 on `127.0.0.1:3000`. Set
+`hostname` to change the bind address or use `port: 0` to select a free port.
+The server exposes `hostname`, the actual `port`, and a `url` (a `URL` object).
+Handlers receive a Web `Request` and return a `Response` or a promise for one.
+Incoming request bodies and outgoing response bodies stream using Web Streams.
+
+The server keeps the process alive until stopped. `server.stop()` and
+`server.shutdown()` both return `server.finished`. Shutdown closes the listener
+and waits for active responses to finish. An optional `signal` starts the same
+shutdown when aborted. A handler can initiate shutdown, but should not await it
+before returning its own response.
 
 Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, Node's `http`/`net` modules, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.
