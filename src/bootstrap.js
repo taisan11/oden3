@@ -326,7 +326,21 @@
   function resolveImport(request, referrer) {
     if (isBuiltin(request)) return request.startsWith('node:') ? request : 'node:' + request;
     if (request.startsWith('node:')) return resolve(request, path.dirname(referrer));
+    if (/^file:/i.test(request)) {
+      const url = new builtins.url.URL(request);
+      if (/[?#]/.test(url.href)) throw new TypeError('File imports with a query or fragment are not supported');
+      request = builtins.url.fileURLToPath(url);
+    }
     return resolveFile('import', request, referrer);
+  }
+
+  function resolveImportMeta(request, referrer) {
+    try {
+      return resolveImport(request, referrer);
+    } catch (error) {
+      if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error;
+      throw Object.assign(new TypeError(error.message), { code: error.code });
+    }
   }
 
   function dispatchUncaught(error) {
@@ -352,6 +366,7 @@
       case 'entry': return invoke(load, undefined, [argv[1], null]);
       case 'isModule': return isModule(name);
       case 'resolveImport': return resolveImport(name, referrer);
+      case 'resolveImportMeta': return resolveImportMeta(name, referrer);
       case 'builtinExports': return Object.keys(builtins[name]);
       case 'importBuiltin': return builtins[name];
       case 'importCommonJS': return load(name, undefined, false);

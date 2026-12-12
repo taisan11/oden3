@@ -1,10 +1,12 @@
 use crate::{Runtime, js_string, origin, throw_error};
-use std::{collections::HashMap, fs};
+use std::{collections::HashMap, fs, path::Path};
+use url::Url;
 use v8::{Global, Local, PinScope, Value};
 
 #[derive(Default)]
 pub struct Modules {
     bridge: Option<Global<v8::Function>>,
+    entry: Option<String>,
     cache: HashMap<String, Global<v8::Module>>,
     builtin_exports: HashMap<String, Vec<String>>,
 }
@@ -18,6 +20,7 @@ pub fn run_entry<'s>(
     scope: &mut PinScope<'s, '_>,
     filename: &str,
 ) -> Option<Local<'s, v8::Promise>> {
+    scope.get_slot_mut::<Runtime>()?.modules.entry = Some(filename.into());
     let module = load(scope, filename)?;
     evaluate(scope, module)
 }
@@ -122,6 +125,85 @@ fn module_name(scope: &PinScope<'_, '_>, module: Local<v8::Module>) -> Option<St
         .iter()
         .find(|(_, handle)| module == **handle)
         .map(|(name, _)| name.clone())
+}
+
+pub extern "C" fn initialize_import_meta<'s>(
+    context: Local<'s, v8::Context>,
+    module: Local<'s, v8::Module>,
+    meta: Local<'s, v8::Object>,
+) {
+    v8::callback_scope!(unsafe scope, context);
+    if let Some(filename) = module_name(scope, module) {
+        populate_import_meta(scope, meta, &filename);
+    }
+}
+
+fn populate_import_meta<'s>(
+    scope: &mut PinScope<'s, '_>,
+    meta: Local<'s, v8::Object>,
+    filename: &str,
+) -> Option<()> {
+    let url = Url::from_file_path(filename).ok()?;
+    let dirname = Path::new(filename).parent()?.to_string_lossy();
+    let is_main = scope.get_slot::<Runtime>()?.modules.entry.as_deref() == Some(filename);
+    let filename = js_string(scope, filename);
+    let url = js_string(scope, url.as_str());
+    let dirname = js_string(scope, &dirname);
+    let main = v8::Boolean::new(scope, is_main).into();
+    let resolve = v8::Function::builder(resolve_import_meta)
+        .data(filename)
+        .length(1)
+        .constructor_behavior(v8::ConstructorBehavior::Throw)
+        .build(scope)?;
+    resolve.set_name(v8::String::new(scope, "resolve")?);
+    for (key, value) in [
+        ("url", url),
+        ("resolve", resolve.into()),
+        ("filename", filename),
+        ("dirname", dirname),
+        ("main", main),
+    ] {
+        let key = v8::String::new(scope, key)?;
+        meta.create_data_property(scope, key.into(), value)?;
+    }
+    Some(())
+}
+
+fn resolve_import_meta<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: v8::FunctionCallbackArguments<'s>,
+    mut result: v8::ReturnValue<'_, Value>,
+) {
+    let Some(specifier) = args.get(0).to_string(scope) else {
+        return;
+    };
+    let specifier = specifier.to_rust_string_lossy(scope);
+    if let Ok(url) = Url::parse(&specifier) {
+        result.set(js_string(scope, url.as_str()));
+        return;
+    }
+    let filename = args.data().to_rust_string_lossy(scope);
+    if specifier.starts_with('/') || specifier.starts_with("./") || specifier.starts_with("../") {
+        if let Some(url) = Url::from_file_path(&filename)
+            .ok()
+            .and_then(|base| base.join(&specifier).ok())
+        {
+            result.set(js_string(scope, url.as_str()));
+        } else {
+            let message = v8::String::new(scope, "Invalid module specifier URL").unwrap();
+            let error = v8::Exception::type_error(scope, message);
+            scope.throw_exception(error);
+        }
+        return;
+    }
+    if let Some(name) = bridge(scope, "resolveImportMeta", &specifier, Some(&filename)) {
+        let name = name.to_rust_string_lossy(scope);
+        if name.starts_with("node:") {
+            result.set(js_string(scope, &name));
+        } else if let Ok(url) = Url::from_file_path(&name) {
+            result.set(js_string(scope, url.as_str()));
+        }
+    }
 }
 
 fn resolve_static<'s>(

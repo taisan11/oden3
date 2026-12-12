@@ -51,6 +51,7 @@ fn main() -> ExitCode {
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_promise_reject_callback(on_rejection);
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
+    isolate.set_host_initialize_import_meta_object_callback(esm::initialize_import_meta);
     let io = match async_jobs::Jobs::new() {
         Ok(io) => io,
         Err(error) => {
