@@ -1646,6 +1646,38 @@ fn package_script_forwards_literal_arguments_from_package_directory() {
 }
 
 #[test]
+#[cfg(unix)]
+fn package_script_receives_signals_at_the_runner_pid() {
+    use std::io::{BufRead, BufReader};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::Stdio;
+
+    let f = Fixture::new();
+    f.write(
+        "package.json",
+        r#"{"scripts":{"test":"exec sh -c 'echo $$; exec sleep 30'"}}"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&f.0)
+        .args(["--run", "test"])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut ready)
+        .unwrap();
+    let script_pid: u32 = ready.trim().parse().unwrap();
+    assert_eq!(
+        unsafe { libc::kill(script_pid as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    let status = child.wait().unwrap();
+    assert_eq!(script_pid, child.id());
+    assert_eq!(status.signal(), Some(libc::SIGTERM));
+}
+
+#[test]
 fn inspect_error_properties_without_invoking_accessors() {
     let f = Fixture::new();
     f.check(

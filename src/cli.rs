@@ -56,21 +56,26 @@ fn run(name: Option<&std::ffi::OsStr>, args: impl Iterator<Item = OsString>) -> 
         path.extend(env::split_paths(&inherited));
     }
     let path = env::join_paths(path).map_err(|error| error.to_string())?;
-    let status = shell(script, args)?
+    let mut command = shell(script, args)?;
+    command
         .current_dir(package.parent().unwrap())
         .env("PATH", path)
         .env("NODE_RUN_SCRIPT_NAME", name.as_ref())
-        .env("NODE_RUN_PACKAGE_JSON_PATH", &package)
-        .status()
-        .map_err(|error| error.to_string())?;
+        .env("NODE_RUN_PACKAGE_JSON_PATH", &package);
+    execute(command).map_err(|error| error.to_string())
+}
+
+fn execute(mut command: Command) -> io::Result<u8> {
     #[cfg(unix)]
     {
-        use std::os::unix::process::ExitStatusExt;
-        if let Some(signal) = status.signal() {
-            return Ok(128 + signal as u8);
-        }
+        use std::os::unix::process::CommandExt;
+        Err(command.exec())
     }
-    Ok(status.code().unwrap_or(1) as u8)
+    #[cfg(windows)]
+    {
+        let status = command.status()?;
+        Ok(status.code().unwrap_or(1) as u8)
+    }
 }
 
 fn find_package(cwd: &Path) -> Result<(PathBuf, String), String> {
