@@ -16,6 +16,8 @@ struct Runtime {
     rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
     io: async_jobs::Jobs,
     files: builtins::fs::Files,
+    fetch: builtins::fetch::Fetch,
+    web: builtins::web::Web,
     modules: esm::Modules,
     children: std::collections::HashMap<u32, subprocess::Process>,
     next_child_id: u32,
@@ -65,6 +67,8 @@ fn main() -> ExitCode {
         rejections: Vec::new(),
         io,
         files: Default::default(),
+        fetch: Default::default(),
+        web: Default::default(),
         modules: esm::Modules::default(),
         children: Default::default(),
         next_child_id: 0,
@@ -106,6 +110,22 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let source = v8::String::new(scope, include_str!("child_process.js"))?;
     let origin = crate::origin(scope, "oden3:child_process", false)?;
     let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("web.js"))?;
+    let origin = crate::origin(scope, "oden3:web", false)?;
+    let web = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(
+        scope,
+        concat!(
+            "(function () {",
+            include_str!("vendor/web-streams-polyfill/dist/polyfill.js"),
+            "\n})"
+        ),
+    )?;
+    let origin = crate::origin(scope, "oden3:streams", false)?;
+    let streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("fetch.js"))?;
+    let origin = crate::origin(scope, "oden3:fetch", false)?;
+    let fetch = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -119,6 +139,9 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             builtins,
             test_builtin,
             child_process,
+            web,
+            streams,
+            fetch,
         ],
     )?)
     .ok()?;
@@ -135,13 +158,18 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
     let rejection = js_string(scope, "rejection");
+    let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
     loop {
         v8::scope!(let scope, scope);
         loop {
+            let ran_task = v8::Platform::pump_message_loop(&platform, scope, false);
+            if ran_task {
+                scope.get_slot_mut::<Runtime>().unwrap().io.poll();
+            }
             step.call(scope, nil, &[ticks])?;
             scope.perform_microtask_checkpoint();
-            if !step.call(scope, nil, &[])?.is_true() {
+            if !step.call(scope, nil, &[])?.is_true() && !ran_task {
                 break;
             }
         }

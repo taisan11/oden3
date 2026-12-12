@@ -8,6 +8,10 @@ The files in tests/node_compat/node/parallel and tests/node_compat/node/fixtures
 are copied without changes from test/parallel and test/fixtures, respectively.
 The upstream license notices for these files are in tests/node_compat/node/LICENSE.
 
+tests/node_compat/node/wpt contains unmodified Web Platform Tests copied from
+test/fixtures/wpt at the same Node.js revision. See tests/node_compat/node/wpt/LICENSE.md
+for the WPT contributors' 3-Clause BSD license.
+
 Bun v1.2.20 (6ad208bc32e01c20e35e286a3194be60565254fa)
 https://github.com/oven-sh/bun/tree/6ad208bc32e01c20e35e286a3194be60565254fa/test/js/node
 https://github.com/oven-sh/bun/blob/6ad208bc32e01c20e35e286a3194be60565254fa/LICENSE.md
@@ -21,3 +25,10 @@ for ESM; its contents are unchanged. Bun's zero-length-strings test
 credits https://github.com/nodejs/node/pull/2106.
 
 Bun fixtures are MIT-licensed; see tests/node_compat/bun/LICENSE.
+
+Web Streams
+===========
+
+src/vendor/web-streams-polyfill contains the unmodified polyfill.js from
+web-streams-polyfill 4.2.0 (https://github.com/MattiasBuelens/web-streams-polyfill).
+Its MIT license is included in that directory.

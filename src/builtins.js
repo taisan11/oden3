@@ -75,8 +75,10 @@
     escape: escapeQuery, unescape: unescapeQuery,
   };
 
+  let bindSearchParams;
   class URL {
     #parts;
+    #searchParams;
     constructor(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
       const parts = host('url', 0, String(input), base === undefined ? undefined : String(base));
@@ -103,6 +105,20 @@
     get host() { return this.hostname + (this.port ? ':' + this.port : ''); }
     get pathname() { return this.#parts[7]; }
     get search() { return this.#parts[8] ? '?' + this.#parts[8] : ''; }
+    get searchParams() {
+      if (!this.#searchParams) {
+        this.#searchParams = new URLSearchParams(this.search);
+        bindSearchParams(this.#searchParams, (query) => {
+          const end = this.href.indexOf('#');
+          const head = end < 0 ? this.href : this.href.slice(0, end);
+          const start = head.indexOf('?');
+          const base = start < 0 ? head : head.slice(0, start);
+          const hash = end < 0 ? '' : this.href.slice(end);
+          this.#parts = host('url', 0, base + (query ? '?' + query : '') + hash);
+        });
+      }
+      return this.#searchParams;
+    }
     get hash() { return this.#parts[9] ? '#' + this.#parts[9] : ''; }
     toString() { return this.href; }
     toJSON() { return this.href; }
@@ -125,7 +141,7 @@
     if (href === null) throw new URIError('URI malformed');
     return new URL(href);
   }
-  const url = { URL, fileURLToPath, pathToFileURL };
+  const url = { URL, fileURLToPath, pathToFileURL, bindSearchParams: (bind) => { bindSearchParams = bind; } };
 
   function encodingName(encoding = 'utf8', strict = true) {
     const name = String(encoding);

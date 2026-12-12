@@ -23,6 +23,7 @@ fn invoke<'s>(
     let value = args.get(1);
     let result = match op.as_str() {
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
+        "fetch" => return crate::builtins::fetch::dispatch(scope, args),
         "fs" => return crate::builtins::fs::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
@@ -30,6 +31,7 @@ fn invoke<'s>(
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),
+        "web" => return crate::builtins::web::dispatch(scope, args),
         "uptime" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
             v8::Number::new(scope, elapsed.as_secs_f64()).into()

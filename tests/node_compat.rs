@@ -61,6 +61,7 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         .stderr(File::create(&stderr).unwrap());
     match runner {
         "node" => command.arg("run-node.cjs"),
+        "wpt" => command.arg("run-wpt.cjs"),
         "bun" => command.arg("run-bun.cjs"),
         "bun-esm" => command.arg("run-bun.mjs"),
         "direct" => &mut command,

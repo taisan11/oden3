@@ -73,6 +73,368 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        process::Stdio,
+        thread,
+        time::Duration,
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+      const refs = [];
+      for (let i = 0; i < 12; i++) {
+        const response = await fetch('http://' + process.argv[2]);
+        if (response.status !== 200) throw new Error('bad status');
+        refs.push(new WeakRef(response.body));
+      }
+      for (let i = 0; i < 8; i++) {
+        const pressure = Array.from({ length: 16 }, () => new Array(200000).fill(i));
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      console.log(refs.filter(ref => ref.deref()).length);
+      setTimeout(() => {}, 5000);
+    "#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .args(["main.mjs", &address])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let mut sockets = Vec::new();
+            for _ in 0..12 {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut socket = BufReader::new(socket);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(socket.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut socket = socket.into_inner();
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\nx",
+                    )
+                    .unwrap();
+                sockets.push(socket);
+            }
+            sockets
+        });
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let mut sockets = server.join().unwrap();
+        let live: usize = line.trim().parse().unwrap();
+        assert!(live < sockets.len() / 2, "garbage collection did not run");
+        let mut closed = 0;
+        for socket in &mut sockets {
+            socket.set_nonblocking(true).unwrap();
+            if matches!(socket.read(&mut [0]), Ok(0)) {
+                closed += 1;
+            }
+        }
+        (closed, sockets.len() - live)
+    });
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "runtime already exited"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        result.0 >= result.1,
+        "only {} of {} collected bodies released their connections",
+        result.0,
+        result.1
+    );
+}
+
+#[test]
+fn wintertc_fetch_streams_http_and_cancels_requests() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+        time::{Duration, Instant},
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = thread::spawn(move || {
+        let (release, released) = mpsc::channel();
+        let mut released = Some(released);
+        let mut handlers = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while handlers.len() < 8 {
+            let (socket, _) = match listener.accept() {
+                Ok(socket) => socket,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(Instant::now() < deadline, "HTTP requests did not arrive");
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) => panic!("{error}"),
+            };
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut io = BufReader::new(socket);
+            let mut line = String::new();
+            io.read_line(&mut line).unwrap();
+            let mut request = line.split_whitespace();
+            let method = request.next().unwrap().to_owned();
+            let path = request.next().unwrap().to_owned();
+            let mut headers = std::collections::HashMap::new();
+            loop {
+                line.clear();
+                io.read_line(&mut line).unwrap();
+                if line == "\r\n" || line.is_empty() {
+                    break;
+                }
+                let (name, value) = line.split_once(':').unwrap();
+                headers.insert(name.to_lowercase(), value.trim().to_owned());
+            }
+            let mut body = vec![
+                0;
+                headers
+                    .get("content-length")
+                    .map_or(0, |value| value.parse().unwrap())
+            ];
+            io.read_exact(&mut body).unwrap();
+            let mut socket = io.into_inner();
+            let send = release.clone();
+            let recv = (path == "/stream").then(|| released.take().unwrap());
+            handlers.push(thread::spawn(move || {
+                match path.as_str() {
+                    "/redirect" => {
+                        assert_eq!(method, "POST");
+                        assert_eq!(body, b"a=b+c");
+                        socket.write_all(b"HTTP/1.1 303 See Other\r\nLocation: /result\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+                    }
+                    "/result" => {
+                        assert_eq!(method, "GET");
+                        assert!(body.is_empty());
+                        assert!(!headers.contains_key("content-type"));
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2\r\nContent-Length: 7\r\nConnection: close\r\n\r\n{\"x\":1}").unwrap();
+                    }
+                    "/echo" => {
+                        write!(socket, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: {}\r\nConnection: close\r\n\r\n", body.len(), headers["content-type"]).unwrap();
+                        socket.write_all(&body).unwrap();
+                    }
+                    "/stream" => {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\nabc").unwrap();
+                        recv.unwrap().recv_timeout(Duration::from_secs(3)).unwrap();
+                        socket.write_all(b"def").unwrap();
+                    }
+                    "/release" => {
+                        send.send(()).unwrap();
+                        socket.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").unwrap();
+                    }
+                    "/slow" => thread::sleep(Duration::from_millis(300)),
+                    "/hold" => {
+                        socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n").unwrap();
+                        thread::sleep(Duration::from_millis(300));
+                    }
+                    _ => panic!("Unexpected HTTP route: {path}"),
+                }
+            }));
+        }
+        for handler in handlers {
+            handler.join().unwrap();
+        }
+    });
+
+    let fixture = Fixture::new();
+    fixture.write("main.mjs", r#"
+      import assert from 'node:assert/strict';
+      const origin = 'http://' + process.argv[2];
+      const response = await fetch(new Request(origin + '/redirect', {
+        method: 'post', body: new URLSearchParams({ a: 'b c' }),
+      }));
+      assert.strictEqual(response.status, 200);
+      assert.strictEqual(response.statusText, 'OK');
+      assert.strictEqual(response.url, origin + '/result');
+      assert.strictEqual(response.redirected, true);
+      assert.deepStrictEqual(response.headers.getSetCookie(), ['a=1', 'b=2']);
+      assert.throws(() => response.headers.set('x', 'no'), TypeError);
+      assert.deepStrictEqual(await response.clone().json(), { x: 1 });
+      assert.strictEqual(response.bodyUsed, false);
+      assert.strictEqual(await response.text(), '{"x":1}');
+      assert.strictEqual(response.bodyUsed, true);
+      await assert.rejects(response.text(), TypeError);
+
+      const form = new FormData();
+      form.append('field', 'hi');
+      form.append('file', new Blob([new Uint8Array([0, 255])], { type: 'application/test' }), 'fixture');
+      const echoed = await (await fetch(origin + '/echo', { method: 'POST', body: form })).formData();
+      assert.strictEqual(echoed.get('field'), 'hi');
+      assert.strictEqual(echoed.get('file').name, 'fixture');
+      assert.deepStrictEqual([...await echoed.get('file').bytes()], [0, 255]);
+
+      const stream = await fetch(origin + '/stream');
+      assert(stream.body instanceof ReadableStream);
+      const reader = stream.body.getReader();
+      const first = await reader.read();
+      assert.strictEqual(new TextDecoder().decode(first.value), 'abc');
+      const release = await fetch(origin + '/release');
+      assert.strictEqual(release.body, null);
+      const last = await reader.read();
+      assert.strictEqual(new TextDecoder().decode(last.value), 'def');
+      assert.strictEqual((await reader.read()).done, true);
+
+      await assert.rejects(fetch(origin + '/slow', { signal: AbortSignal.timeout(100) }), { name: 'TimeoutError' });
+      const ac = new AbortController();
+      const held = await fetch(origin + '/hold', { signal: ac.signal });
+      const reading = held.text();
+      const reason = new Error('cancelled');
+      ac.abort(reason);
+      await assert.rejects(reading, error => error === reason);
+      const idle = new AbortController();
+      const unread = await fetch(origin + '/hold', { signal: idle.signal });
+      const unreadClone = unread.clone();
+      const idleReader = unread.body.getReader();
+      const clonedReader = unreadClone.body.getReader();
+      idle.abort(reason);
+      await assert.rejects(idleReader.closed, error => error === reason);
+      await assert.rejects(clonedReader.closed, error => error === reason);
+      assert.strictEqual(unread.bodyUsed, false);
+      const rejectedRead = idleReader.read();
+      assert.strictEqual(unread.bodyUsed, true);
+      await assert.rejects(rejectedRead, error => error === reason);
+      idleReader.releaseLock();
+      assert.throws(() => unread.clone(), TypeError);
+      await assert.rejects(unread.text(), TypeError);
+      console.log('fetch http ok');
+    "#);
+    let output = fixture.run(&["main.mjs", &address.to_string()]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "fetch http ok\n");
+    server.join().unwrap();
+}
+
+#[test]
+fn wintertc_fetch_data_and_web_globals() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const headers = new Headers([['B', '  a  '], ['b', 'b'], ['set-cookie', 'a=1'], ['Set-Cookie', 'b=2']]);
+        assert.deepStrictEqual([...headers], [['b', 'a, b'], ['set-cookie', 'a=1'], ['set-cookie', 'b=2']]);
+        assert.throws(() => headers.set('not valid', 'x'), TypeError);
+        assert.throws(() => headers.set('x', 'one\r\ntwo'), TypeError);
+        assert.throws(() => headers.append('x'), TypeError);
+        assert.throws(() => headers.has(), TypeError);
+        assert.strictEqual(headers.has('B'), true);
+        const data = await fetch('data:text/plain;base64,aGkl#fragment');
+        assert.strictEqual(await data.text(), 'hi%');
+        assert.strictEqual(data.headers.get('content-type'), 'text/plain');
+        assert.strictEqual(await (await fetch('data:,a%20b')).text(), 'a b');
+        assert.deepStrictEqual([...await (await fetch('data:,%00%ff')).bytes()], [0, 255]);
+        await assert.rejects(fetch('data:text/plain;base64,A'), TypeError);
+        await assert.rejects(fetch('file:///never'), TypeError);
+        await assert.rejects(fetch('data:,unused', { signal: AbortSignal.abort() }), { name: 'AbortError' });
+        assert.strictEqual(Response.error().status, 0);
+        assert.strictEqual(Response.redirect('https://example.com').headers.get('location'), 'https://example.com/');
+        assert.deepStrictEqual(await Response.json({ a: 1 }).json(), { a: 1 });
+        assert.throws(() => new Response('', { status: 204 }), TypeError);
+        const body = new ReadableStream({ start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+          controller.enqueue(new Uint8Array([2]));
+          controller.close();
+        } });
+        const bodyReader = body.getReader();
+        assert.throws(() => new Response(body), TypeError);
+        await bodyReader.read();
+        bodyReader.releaseLock();
+        assert.throws(() => new Response(body), TypeError);
+        const fresh = new ReadableStream({ start(controller) {
+          controller.enqueue(new Uint8Array([3]));
+          controller.close();
+        } });
+        assert.deepStrictEqual([...await new Response(fresh).bytes()], [3]);
+
+        assert.strictEqual(atob('I A=='), ' ');
+        assert.strictEqual(btoa('\xff'), '/w==');
+        assert.throws(() => btoa('€'), { name: 'InvalidCharacterError' });
+        const encoder = new TextEncoder();
+        const utf8 = encoder.encode('😀');
+        const decoder = new TextDecoder();
+        assert.strictEqual(decoder.decode(utf8.subarray(0, 1), { stream: true }), '');
+        assert.strictEqual(decoder.decode(utf8.subarray(1)), '😀');
+        assert.deepStrictEqual(encoder.encodeInto('x😀', new Uint8Array(3)), { read: 1, written: 1 });
+        assert.throws(() => new TextDecoder('utf8', { fatal: true }).decode(new Uint8Array([255])), TypeError);
+        assert.strictEqual(new TextDecoder('latin1').decode(new Uint8Array([0x80])), '€');
+
+        const object = { map: new Map([['key', new Uint8Array([4])]]) };
+        object.self = object;
+        const copied = structuredClone(object);
+        assert.notStrictEqual(copied, object);
+        assert.strictEqual(copied.self, copied);
+        assert.strictEqual(copied.map.get('key')[0], 4);
+        assert.throws(() => structuredClone(() => {}), { name: 'DataCloneError' });
+        const original = new Error('getter failed');
+        assert.throws(() => structuredClone({ get value() { throw original; } }), error => error === original);
+        assert.match(crypto.randomUUID(), /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+        assert.throws(() => crypto.getRandomValues(new Uint8Array(65537)), { name: 'QuotaExceededError' });
+        const url = new URL('https://example.com/?before=%20#hash');
+        assert.strictEqual(url.searchParams.get('before'), ' ');
+        url.searchParams.append('after', 'a b');
+        assert.strictEqual(url.href, 'https://example.com/?before=+&after=a+b#hash');
+        const controller = new AbortController();
+        const combined = AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]);
+        let count = 0;
+        const order = [];
+        const nested = AbortSignal.any([combined, controller.signal]);
+        controller.signal.addEventListener('abort', () => {
+          assert.strictEqual(combined.reason, 'reason');
+          assert.strictEqual(nested.reason, 'reason');
+          order.push('source');
+        });
+        nested.addEventListener('abort', () => order.push('nested'));
+        combined.onabort = () => assert.fail('replaced abort handler');
+        combined.addEventListener('abort', event => {
+          assert.strictEqual(event.isTrusted, true);
+          order.push('listener');
+          count++;
+        }, { once: true });
+        combined.onabort = () => order.push('handler');
+        const target = new EventTarget();
+        target.addEventListener('change', () => assert.fail('removed listener'), { signal: combined });
+        controller.abort('reason');
+        assert.strictEqual(combined.reason, 'reason');
+        assert.strictEqual(count, 1);
+        assert.deepStrictEqual(order, ['source', 'handler', 'listener', 'nested']);
+        target.dispatchEvent(new Event('change'));
+        const blobReader = new Blob(['hi']).stream().getReader({ mode: 'byob' });
+        assert.deepStrictEqual([...(await blobReader.read(new Uint8Array(2))).value], [104, 105]);
+        const transform = new TransformStream({ transform(value, controller) { controller.enqueue(value * 2); } });
+        const values = [];
+        await new ReadableStream({ start(controller) { controller.enqueue(3); controller.close(); } })
+          .pipeThrough(transform).pipeTo(new WritableStream({ write(value) { values.push(value); } }));
+        assert.deepStrictEqual(values, [6]);
+        console.log('fetch web ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "fetch web ok\n");
+}
+
+#[test]
 fn timer_handles_control_liveness_and_immediate_batches() {
     let f = Fixture::new();
     f.check(

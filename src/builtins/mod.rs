@@ -1,4 +1,5 @@
 pub mod buffer;
+pub mod fetch;
 pub mod fs;
 pub mod path;
 pub mod querystring;
@@ -6,6 +7,7 @@ pub mod resolver;
 pub mod timers;
 pub mod url;
 pub mod util;
+pub mod web;
 
 use v8::{Local, PinScope, Value};
 
