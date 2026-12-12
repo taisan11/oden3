@@ -121,6 +121,12 @@ macro_rules! codecs {
                                     io::Error::new(io::ErrorKind::UnexpectedEof, error)
                                 } else { error }
                             })?;
+                        } else if flush {
+                            loop {
+                                let pending = codec.get_ref().data.len();
+                                codec.write(&[])?;
+                                if codec.get_ref().data.len() == pending { break; }
+                            }
                         }
                         Ok((mem::take(&mut codec.get_mut().data), length < data.len()))
                     }

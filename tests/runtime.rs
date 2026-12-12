@@ -1731,6 +1731,35 @@ fn brotli_compression_sync_async_and_streaming() {
 }
 
 #[test]
+fn brotli_decoder_flush_drains_output_without_finishing() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { once } = require('node:events');
+      const z = require('node:zlib');
+      (async () => {
+        const input = Buffer.from('hello world '.repeat(2000));
+        const encoder = z.createBrotliCompress();
+        const decoder = z.createBrotliDecompress();
+        const chunks = [];
+        encoder.pipe(decoder);
+        decoder.on('data', chunk => chunks.push(chunk));
+        encoder.write(input);
+        await new Promise(resolve => encoder.flush(resolve));
+        await new Promise(resolve => decoder.flush(resolve));
+        assert.deepStrictEqual(Buffer.concat(chunks), input);
+        const ended = once(decoder, 'end');
+        encoder.end();
+        await ended;
+        assert.deepStrictEqual(Buffer.concat(chunks), input);
+        console.log('Brotli flush ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "Brotli flush ok\n");
+}
+
+#[test]
 fn inflate_ends_after_one_zero_watermark_read() {
     let output = Fixture::new().check(
         r#"
