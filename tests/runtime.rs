@@ -130,6 +130,12 @@ napi_value napi_register_module_v1(napi_env env, napi_value exports) {
         .output()
         .unwrap();
     assert!(compiled.status.success(), "{}", stderr(&compiled));
+    fs::create_dir(fixture.0.join("directory")).unwrap();
+    fs::copy(
+        fixture.0.join("addon.node"),
+        fixture.0.join("directory/index.node"),
+    )
+    .unwrap();
     fixture.write("invalid.node", "not a shared library");
     fixture.write(
         "main.cjs",
@@ -138,6 +144,8 @@ const assert = require('node:assert/strict');
 const addon = require('./addon.node');
 assert.equal(addon.answer, 42);
 assert.equal(require('./addon.node'), addon);
+assert.equal(require('./addon'), addon);
+assert.equal(require('./directory').answer, 42);
 assert.throws(() => require('./invalid.node'), { code: 'ERR_DLOPEN_FAILED' });
 const moduleObject = { exports: {} };
 process.dlopen(moduleObject, './addon.node');

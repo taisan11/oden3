@@ -5,7 +5,7 @@ use std::{
 };
 use v8::{Local, PinScope, Value};
 
-const EXTENSIONS: [&str; 2] = [".js", ".json"];
+const EXTENSIONS: [&str; 3] = [".js", ".json", ".node"];
 
 fn absolute(dir: &Path, request: &str) -> PathBuf {
     let joined = dir.join(request);
@@ -22,11 +22,11 @@ fn absolute(dir: &Path, request: &str) -> PathBuf {
     path
 }
 
-fn file(path: &Path) -> Option<PathBuf> {
+fn file(path: &Path, extensions: &[&str]) -> Option<PathBuf> {
     if path.is_file() {
         return Some(path.to_owned());
     }
-    EXTENSIONS.into_iter().find_map(|ext| {
+    extensions.iter().find_map(|&ext| {
         let mut name = path.as_os_str().to_owned();
         name.push(ext);
         let path = PathBuf::from(name);
@@ -34,8 +34,8 @@ fn file(path: &Path) -> Option<PathBuf> {
     })
 }
 
-fn index(dir: &Path) -> Option<PathBuf> {
-    EXTENSIONS.into_iter().find_map(|ext| {
+fn index(dir: &Path, extensions: &[&str]) -> Option<PathBuf> {
+    extensions.iter().find_map(|ext| {
         let path = dir.join(format!("index{ext}"));
         path.is_file().then_some(path)
     })
@@ -117,6 +117,7 @@ fn directory<'s>(
     scope: &mut PinScope<'s, '_>,
     dir: &Path,
     pkg: Local<'s, Value>,
+    extensions: &[&str],
 ) -> Option<Option<PathBuf>> {
     if !dir.is_dir() {
         return Some(None);
@@ -124,19 +125,19 @@ fn directory<'s>(
     let main = property(scope, pkg, "main")?;
     if let Some(main) = string(scope, main).filter(|main| !main.is_empty()) {
         let target = absolute(dir, &main);
-        if let Some(found) = file(&target).or_else(|| index(&target)) {
+        if let Some(found) = file(&target, extensions).or_else(|| index(&target, extensions)) {
             return Some(Some(found));
         }
     }
-    Some(index(dir))
+    Some(index(dir, extensions))
 }
 
 fn candidate(scope: &mut PinScope<'_, '_>, path: &Path, trailing: bool) -> Option<Option<PathBuf>> {
-    if !trailing && let Some(found) = file(path) {
+    if !trailing && let Some(found) = file(path, &EXTENSIONS) {
         return Some(Some(found));
     }
     let pkg = manifest(scope, path)?;
-    directory(scope, path, pkg)
+    directory(scope, path, pkg, &EXTENSIONS)
 }
 
 fn unsafe_segments(path: &str) -> bool {
@@ -438,7 +439,7 @@ fn package(
             let path = folder.join(subpath.trim_start_matches('/'));
             path.is_file().then_some(path)
         } else {
-            directory(scope, &folder, pkg)?
+            directory(scope, &folder, pkg, &EXTENSIONS[..2])?
         };
         if found.is_some() {
             return Some(Ok(found));
