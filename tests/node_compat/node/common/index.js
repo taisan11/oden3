@@ -6,6 +6,7 @@ const path = require('node:path');
 const calls = [];
 
 function mustCall(fn = () => {}, expected = 1) {
+  if (typeof fn === 'number') [fn, expected] = [() => {}, fn];
   const entry = { actual: 0, expected, name: fn.name || '<anonymous>' };
   calls.push(entry);
   return function (...args) {

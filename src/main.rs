@@ -149,7 +149,11 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             emitted_before_exit = false;
             continue;
         }
-        let delay = step.call(scope, nil, &[timers])?.integer_value(scope)?;
+        let has_io = scope.get_slot::<Runtime>().unwrap().io.is_pending();
+        let has_io = v8::Boolean::new(scope, has_io).into();
+        let delay = step
+            .call(scope, nil, &[timers, has_io])?
+            .integer_value(scope)?;
         if delay == 0 {
             emitted_before_exit = false;
             continue;

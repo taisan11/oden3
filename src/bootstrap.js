@@ -4,12 +4,24 @@
   const ticks = [];
   const pending = new Map();
   const immediates = new Map();
+  let immediateBatch = [];
+  let immediateIndex = 0;
+  const legacyTimers = new WeakMap();
+  const refed = Symbol('refed');
+  const timerLimit = 2147483647;
+  const durationWarnings = new Set();
   let timerId = 0;
   let microtaskError;
   let microtaskFailed = false;
   const enqueue = Promise.prototype.then.bind(Promise.resolve());
   function validateCallback(callback) {
-    if (typeof callback !== 'function') throw new TypeError('callback must be a function');
+    if (typeof callback !== 'function') {
+      const received = callback == null ? String(callback) :
+        typeof callback === 'object' ? 'an instance of ' + (callback.constructor?.name || 'Object') :
+        'type ' + typeof callback + ' (' + builtins.util.inspect(callback) + ')';
+      throw Object.assign(new TypeError('The "callback" argument must be of type function. Received ' + received),
+        { code: 'ERR_INVALID_ARG_TYPE' });
+    }
   }
   function queueMicrotask(callback) {
     validateCallback(callback);
@@ -23,27 +35,118 @@
       }
     });
   }
-  function schedule(callback, delay, repeat, args) {
-    validateCallback(callback);
-    delay = Number(delay);
-    delay = delay >= 1 && delay <= 2147483647 ? Math.trunc(delay) : 1;
-    const id = ++timerId;
-    const timer = { callback, delay, repeat, args, at: host('clock') + delay };
-    pending.set(id, timer);
-    return id;
+  function overflowWarning(delay, replacement) {
+    process.emitWarning(delay + ' does not fit into a 32-bit signed integer.\n' + replacement, 'TimeoutOverflowWarning');
+  }
+  function timeoutDelay(delay) {
+    delay = +delay;
+    if (delay >= 1 && delay <= timerLimit) return Math.trunc(delay);
+    const replacement = 'Timeout duration was set to 1.';
+    if (delay > timerLimit) overflowWarning(delay, replacement);
+    else {
+      const [type, description] = delay < 0 ? ['TimeoutNegativeWarning', 'a negative number'] :
+        Number.isNaN(delay) ? ['TimeoutNaNWarning', 'not a number'] : [];
+      if (type && !durationWarnings.has(type)) {
+        durationWarnings.add(type);
+        process.emitWarning(delay + ' is ' + description + '.\n' + replacement, type);
+      }
+    }
+    return 1;
+  }
+  class TimerHandle {
+    constructor() {
+      this.id = ++timerId;
+      this[refed] = true;
+      this._destroyed = false;
+    }
+    ref() { this[refed] = true; return this; }
+    unref() { this[refed] = false; return this; }
+    hasRef() { return this[refed]; }
+  }
+  class Timeout extends TimerHandle {
+    constructor(callback, delay, repeat, args) {
+      super();
+      validateCallback(callback);
+      this._idleTimeout = timeoutDelay(delay);
+      this._repeat = repeat ? this._idleTimeout : null;
+      this._onTimeout = callback;
+      this.args = args;
+      this.refresh();
+    }
+    refresh() {
+      if (this._onTimeout && this._idleTimeout >= 0) {
+        this._destroyed = false;
+        queueTimeout(this, this.id, this._idleTimeout);
+      }
+      return this;
+    }
+    close() { clearTimeout(this); return this; }
+    [Symbol.dispose]() { clearTimeout(this); }
+    [Symbol.toPrimitive]() { return this.id; }
+  }
+  class Immediate extends TimerHandle {
+    constructor(callback, args) {
+      super();
+      this.callback = callback;
+      this.args = args;
+      immediates.set(this.id, this);
+    }
+    ref() { if (!this._destroyed) super.ref(); return this; }
+    [Symbol.dispose]() { clearImmediate(this); }
+  }
+  function queueTimeout(timer, id, delay) {
+    const start = host('clock');
+    timer._idleStart = Math.trunc(start);
+    pending.set(id, { timer, at: start + delay });
+  }
+  function clearTimeout(handle) {
+    const timer = handle instanceof Timeout ? handle :
+      typeof handle === 'number' || typeof handle === 'string' ? pending.get(+handle)?.timer : undefined;
+    if (!(timer instanceof Timeout)) return;
+    pending.delete(timer.id);
+    timer._onTimeout = null;
+    timer._idleTimeout = -1;
+    timer._destroyed = true;
+  }
+  function clearImmediate(handle) {
+    if (!(handle instanceof Immediate)) return;
+    immediates.delete(handle.id);
+    handle._destroyed = true;
+    handle[refed] = false;
+  }
+  function enroll(timer, msecs) {
+    if (typeof msecs !== 'number') throw Object.assign(new TypeError('msecs must be a number'), { code: 'ERR_INVALID_ARG_TYPE' });
+    if (!Number.isFinite(msecs) || msecs < 0) {
+      throw Object.assign(new RangeError('The value of "msecs" is out of range. It must be a non-negative finite number. Received ' +
+        msecs), { code: 'ERR_OUT_OF_RANGE' });
+    }
+    if (msecs > timerLimit) overflowWarning(msecs, 'Timer duration was truncated to ' + timerLimit + '.');
+    unenroll(timer);
+    timer._idleTimeout = Math.min(msecs, timerLimit);
+  }
+  function unenroll(timer) {
+    const id = timer instanceof Timeout ? timer.id : legacyTimers.get(timer);
+    pending.delete(id);
+    timer._idleTimeout = -1;
+    timer._destroyed = true;
+  }
+  function activate(timer, keepAlive) {
+    if (!(timer._idleTimeout >= 0) || !Number.isFinite(timer._idleTimeout)) return;
+    let id = timer instanceof Timeout ? timer.id : legacyTimers.get(timer);
+    if (id === undefined) legacyTimers.set(timer, id = ++timerId);
+    timer._destroyed = false;
+    timer[refed] = keepAlive;
+    queueTimeout(timer, id, timer._idleTimeout);
   }
   const timers = {
-    setTimeout: (callback, delay, ...args) => schedule(callback, delay, false, args),
-    setInterval: (callback, delay, ...args) => schedule(callback, delay, true, args),
-    clearTimeout: (id) => { pending.delete(Number(id)); },
-    clearInterval: (id) => { pending.delete(Number(id)); },
+    setTimeout: (callback, delay = 1, ...args) => new Timeout(callback, delay, false, args),
+    setInterval: (callback, delay = 1, ...args) => new Timeout(callback, delay, true, args),
+    clearTimeout, clearInterval: clearTimeout,
     setImmediate(callback, ...args) {
       validateCallback(callback);
-      const id = ++timerId;
-      immediates.set(id, { callback, args });
-      return id;
+      return new Immediate(callback, args);
     },
-    clearImmediate: (id) => { immediates.delete(Number(id)); },
+    clearImmediate,
   };
   const nextTick = (callback, ...args) => {
     validateCallback(callback);
@@ -51,6 +154,8 @@
   };
 
   const { builtins, path, process, Buffer, finishExit } = makeBuiltins(host, argv, timers, nextTick);
+  Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
+    _unrefActive: (timer) => activate(timer, false) });
   const testBuiltin = makeTestBuiltin(process, timers);
   builtins.test = testBuiltin.test;
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer);
@@ -385,25 +490,41 @@
     }
     if (operation !== 'timers') return ticks.length > 0;
 
+    while (immediateIndex < immediateBatch.length) {
+      const immediate = immediateBatch[immediateIndex++];
+      if (immediate._destroyed) continue;
+      clearImmediate(immediate);
+      Reflect.apply(immediate.callback, immediate, immediate.args);
+      return 0;
+    }
+    immediateBatch = [];
+    immediateIndex = 0;
+    const hasWork = name || Array.from(pending.values()).some(({ timer }) => timer[refed]) ||
+      Array.from(immediates.values()).some((immediate) => immediate[refed]);
+    if (!hasWork) return -1;
     const now = host('clock');
     let first;
     let firstId;
-    for (const [id, timer] of pending) {
-      if (!first || timer.at < first.at) {
-        first = timer;
+    for (const [id, entry] of pending) {
+      if (!first || entry.at < first.at) {
+        first = entry;
         firstId = id;
       }
     }
     if (first && first.at <= now) {
-      if (first.repeat) first.at = now + first.delay;
-      else pending.delete(firstId);
-      Reflect.apply(first.callback, undefined, first.args);
+      const { timer } = first;
+      pending.delete(firstId);
+      if (timer._onTimeout) Reflect.apply(timer._onTimeout, timer, timer.args ?? []);
+      if (!pending.has(firstId)) {
+        if (timer._repeat && timer._idleTimeout >= 0 && timer._onTimeout) {
+          timer._idleTimeout = timer._repeat;
+          queueTimeout(timer, firstId, timer._repeat);
+        } else timer._destroyed = true;
+      }
       return 0;
     }
     if (immediates.size) {
-      const [id, { callback, args }] = immediates.entries().next().value;
-      immediates.delete(id);
-      callback(...args);
+      immediateBatch = Array.from(immediates.values());
       return 0;
     }
     return first ? Math.max(1, Math.ceil(first.at - now)) : -1;

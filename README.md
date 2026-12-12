@@ -25,7 +25,7 @@ General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **115/486 fixtures pass** (98/388 Node.js, 17/98 Bun). The remaining 371 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **140/486 fixtures pass** (118/388 Node.js, 22/98 Bun). The remaining 346 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ## 対応範囲 / Supported subset
 
@@ -41,7 +41,7 @@ Baseline: **115/486 fixtures pass** (98/388 Node.js, 17/98 Bun). The remaining 3
   - `fs`: `readFileSync`, `writeFileSync`, `existsSync`, callback-style `exists`, `readdirSync`, `mkdirSync`, and `statSync`. The existence checks also accept file URLs. `fs.promises` / `fs/promises` provide `readFile` and `writeFile` using a background worker. Other operations use string paths; options are limited.
   - `querystring`: parse and stringify query strings, including repeated keys and custom delimiters.
   - `url`: global and builtin `URL` support parsing, read-only properties, and serialization; `pathToFileURL` and `fileURLToPath` support POSIX paths. URL setters, `URLSearchParams`, and the legacy URL API are not implemented.
-  - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles are numeric, and ordering across timer, immediate, and I/O callbacks does not reproduce all Node.js event-loop phases.
+  - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles support `ref()`, `unref()`, `hasRef()`, and disposal; timeout handles also support `refresh()` and numeric coercion. Ordering across timers, immediates, and I/O does not reproduce all Node.js event-loop phases.
   - `events`: `EventEmitter` subscription and emission, listener lifecycle events, listener limits and warnings, and `errorMonitor`. The browser-style `EventTarget` and promise-based `events.once` are not supported.
   - `node:test`: serial execution of synchronous, promise-based, and callback-based tests, suites, and subtests. Includes skip/todo and test timeouts; does not provide the Node CLI test runner, hooks, mocks, concurrency, or TAP reporting.
   - `util`: basic `format`, `inspect`, and `promisify`. Inspection handles objects, sparse arrays, Maps, Sets, and circular references.

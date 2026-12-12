@@ -188,7 +188,7 @@ node	node/parallel/test-process-initgroups.js	missing-builtin-or-dependency	Erro
 node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
 node	node/parallel/test-process-kill-pid.js	behavior-mismatch	AssertionError: TypeError: process.kill is not a function
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
-node	node/parallel/test-process-next-tick.js	behavior-mismatch	AssertionError: TypeError: callback must be a function
+node	node/parallel/test-process-next-tick.js	behavior-mismatch	exit status: 1
 node	node/parallel/test-process-no-deprecation.js	behavior-mismatch	AssertionError: received unexpected warning
 node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
@@ -226,22 +226,15 @@ node	node/parallel/test-require-resolve-invalid-paths.js	missing-fixture	Asserti
 node	node/parallel/test-require-resolve-opts-paths-relative.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
-node	node/parallel/test-timers-active.js	missing-api	TypeError: active is not a function
+node	node/parallel/test-timers-active.js	behavior-mismatch	AssertionError: undefined == true
 node	node/parallel/test-timers-clearImmediate-als.js	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
-node	node/parallel/test-timers-destroyed.js	missing-api	TypeError: i2.unref is not a function
-node	node/parallel/test-timers-dispose.js	missing-api	TypeError: timer[Symbol.dispose] is not a function
-node	node/parallel/test-timers-enroll-invalid-msecs.js	behavior-mismatch	AssertionError: TypeError: timers.enroll is not a function
-node	node/parallel/test-timers-enroll-second-time.js	missing-api	TypeError: timers.enroll is not a function
 node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-timers-immediate-queue-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
-node	node/parallel/test-timers-immediate-queue.js	behavior-mismatch	AssertionError: 1 strictEqual 10
-node	node/parallel/test-timers-immediate-unref-nested-once.js	missing-api	TypeError: setImmediate(...).unref is not a function
 node	node/parallel/test-timers-immediate-unref-simple.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-timers-immediate-unref.js	missing-api	TypeError: immediate.hasRef is not a function
 node	node/parallel/test-timers-interval-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-timers-interval-throw.js	behavior-mismatch	Error: IntervalError
 node	node/parallel/test-timers-linked-list.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/linkedlist' from
-node	node/parallel/test-timers-max-duration-warning.js	missing-api	TypeError: timers.enroll is not a function
+node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
 node	node/parallel/test-timers-nested.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/util' from
 node	node/parallel/test-timers-next-tick.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/util' from
 node	node/parallel/test-timers-now.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
@@ -249,28 +242,15 @@ node	node/parallel/test-timers-ordering.js	missing-builtin-or-dependency	Error: 
 node	node/parallel/test-timers-process-tampering.js	upstream-harness	TypeError: common.allowGlobals is not a function
 node	node/parallel/test-timers-promises-scheduler.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
 node	node/parallel/test-timers-promises.js	missing-builtin-or-dependency	Error: No such built-in module: node:timers/promises
-node	node/parallel/test-timers-refresh-in-callback.js	missing-api	TypeError: timer.refresh is not a function
 node	node/parallel/test-timers-refresh.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/timers' from
 node	node/parallel/test-timers-reset-process-domain-on-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
-node	node/parallel/test-timers-this.js	behavior-mismatch	AssertionError: undefined strictEqual 1
-node	node/parallel/test-timers-throw-when-cb-not-function.js	behavior-mismatch	AssertionError: TypeError: callback must be a function
 node	node/parallel/test-timers-timeout-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-timers-timeout-to-interval.js	behavior-mismatch	TypeError: Cannot create property '_repeat' on number '1
-node	node/parallel/test-timers-to-primitive.js	missing-api	TypeError: timeout[Symbol.toPrimitive] is not a function
 node	node/parallel/test-timers-uncaught-exception.js	behavior-mismatch	Error: BAM!
-node	node/parallel/test-timers-unenroll-unref-interval.js	missing-api	TypeError: setInterval(...).unref is not a function
-node	node/parallel/test-timers-unref-active.js	missing-api	TypeError: timers.unenroll is not a function
-node	node/parallel/test-timers-unref-remove-other-unref-timers-only-one-fires.js	missing-api	TypeError: timers.enroll is not a function
-node	node/parallel/test-timers-unref-remove-other-unref-timers.js	missing-api	TypeError: timers.enroll is not a function
-node	node/parallel/test-timers-unref-throw-then-ref.js	missing-api	TypeError: setTimeout(...).unref is not a function
-node	node/parallel/test-timers-unref.js	missing-api	TypeError: timer.hasRef is not a function
+node	node/parallel/test-timers-unref-throw-then-ref.js	behavior-mismatch	Error: Timeout Error
 node	node/parallel/test-timers-unrefd-interval-still-fires.js	upstream-harness	TypeError: common.platformTimeout is not a function
-node	node/parallel/test-timers-unrefed-in-beforeexit.js	missing-api	TypeError: setTimeout(...).unref is not a function
 node	node/parallel/test-timers-unrefed-in-callback.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
-node	node/parallel/test-timers-user-call.js	behavior-mismatch	TypeError: Function.prototype.apply was called on 10, which is a number and not a function
-node	node/parallel/test-timers.js	timeout	fixture timed out
 node	node/parallel/test-url-domain-ascii-unicode.js	missing-api	TypeError: domainToASCII is not a function
 node	node/parallel/test-url-format-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.format is not a function
 node	node/parallel/test-url-format-whatwg.js	missing-api	TypeError: url.format is not a function
@@ -312,12 +292,7 @@ bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The 
 direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/os/os.test.js	module-interop	SyntaxError: The requested module 'fs' does not provide an export named 'realpathSync
-node	bun/parallel/test-timers-nan-duration-emit-once-per-process.js	missing-api	TypeError: timeout.refresh is not a function
 node	bun/parallel/test-timers-nan-duration-warning-promises.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
-node	bun/parallel/test-timers-nan-duration-warning.js	behavior-mismatch	AssertionError: '' strictEqual 'TimeoutNaNWarning
-node	bun/parallel/test-timers-negative-duration-warning-emit-once-per-process.js	missing-api	TypeError: timeout.refresh is not a function
-node	bun/parallel/test-timers-negative-duration-warning.js	behavior-mismatch	AssertionError: '' strictEqual 'TimeoutNegativeWarning
-node	bun/parallel/test-timers-not-emit-duration-zero.js	missing-api	TypeError: timeout.refresh is not a function
 bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
 bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tests: dirname: path.win32.dirname: '\\\\unc\\share\\' strictEqual '\\\\unc\\share
 bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined

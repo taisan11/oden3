@@ -73,6 +73,45 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn timer_handles_control_liveness_and_immediate_batches() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const seen = [];
+      const canceled = setTimeout(() => assert.fail('cleared timer'), 1);
+      clearTimeout(+canceled);
+      const disposed = setImmediate(() => assert.fail('disposed immediate'));
+      disposed[Symbol.dispose]();
+      assert.strictEqual(disposed.hasRef(), false);
+      setTimeout(() => assert.fail('unreferenced timer'), 60000).unref();
+      let repeats = 0;
+      const renewed = setTimeout(function() {
+        assert.strictEqual(this, renewed);
+        if (++repeats === 1) this.refresh();
+      }, 1);
+      assert.strictEqual(renewed.unref().hasRef(), false);
+      assert.strictEqual(renewed.ref(), renewed);
+      setImmediate(function() {
+        seen.push('first');
+        setImmediate(() => seen.push('nested'));
+        setTimeout(() => seen.push('timer'), 1);
+        const until = Date.now() + 3;
+        while (Date.now() < until) {}
+      });
+      setImmediate(() => seen.push('second'));
+      process.on('beforeExit', () => {
+        setImmediate(() => assert.fail('unreferenced immediate')).unref();
+      });
+      process.on('exit', () => {
+        assert.strictEqual(repeats, 2);
+        assert.deepStrictEqual(seen, ['first', 'second', 'timer', 'nested']);
+      });
+    "#,
+    );
+}
+
+#[test]
 fn child_process_commands_and_oden3_children() {
     let f = Fixture::new();
     f.write(
