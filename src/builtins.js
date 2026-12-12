@@ -949,9 +949,15 @@
       }, interval);
       watcher.ref = () => { timer.ref(); return watcher; };
       watcher.unref = () => { timer.unref(); return watcher; };
+      watcher.stop = () => {
+        if (statWatchers.get(filename)?.watcher !== watcher) return;
+        timers.clearInterval(timer);
+        statWatchers.delete(filename);
+        nextTick(() => watcher.emit('stop'));
+      };
       if (!persistent) watcher.unref();
       if (previous.mode === 0) nextTick(() => watcher.emit('change', previous, previous));
-      entry = { watcher, timer };
+      entry = { watcher };
       statWatchers.set(filename, entry);
     }
     entry.watcher.on('change', listener);
@@ -961,13 +967,10 @@
     const filename = statWatchPath(name);
     const entry = statWatchers.get(filename);
     if (entry === undefined) return;
-    const { watcher, timer } = entry;
+    const { watcher } = entry;
     if (typeof listener === 'function') watcher.removeListener('change', listener);
     else watcher.removeAllListeners('change');
-    if (!watcher.listenerCount('change')) {
-      timers.clearInterval(timer);
-      statWatchers.delete(filename);
-    }
+    if (!watcher.listenerCount('change')) watcher.stop();
   };
   fs.realpath.native = fs.realpath;
   fs.realpathSync.native = fs.realpathSync;

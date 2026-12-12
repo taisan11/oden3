@@ -43,8 +43,6 @@ node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	upstream-harnes
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-fs-syncwritestream.js	missing-api	TypeError: Only pipe, inherit and ignore stdio are supported
 node	node/parallel/test-fs-watch-recursive-sync-write.js	upstream-harness	TypeError: common.platformTimeout is not a function
-node	node/parallel/test-fs-watch-stop-async.js	missing-api	TypeError: fs.watchFile is not a function
-node	node/parallel/test-fs-watch-stop-sync.js	missing-api	TypeError: fs.watchFile is not a function
 node	node/parallel/test-fs-write-sync-optional-params.js	upstream-harness	TypeError: common.mustNotMutateObjectDeep is not a function
 node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-children.js	missing-fixture	exit status: 1

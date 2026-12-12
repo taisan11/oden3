@@ -42,6 +42,8 @@ node	node/parallel/test-fs-fsync.js
 node	node/parallel/test-fs-promises-file-handle-sync.js
 node	node/parallel/test-fs-readv-sync.js
 node	node/parallel/test-fs-truncate-sync.js
+node	node/parallel/test-fs-watch-stop-async.js
+node	node/parallel/test-fs-watch-stop-sync.js
 node	node/parallel/test-fs-write-sync.js
 node	node/parallel/test-fs-writev-sync.js
 node	node/parallel/test-module-circular-symlinks.js
