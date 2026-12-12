@@ -25,7 +25,7 @@ General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **199/488 fixtures pass** (175/390 Node.js and Node-vendored Web Platform Tests, 24/98 Bun). The remaining 289 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **205/488 fixtures pass** (180/390 Node.js and Node-vendored Web Platform Tests, 25/98 Bun). The remaining 283 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ## 対応範囲 / Supported subset
 
@@ -42,8 +42,8 @@ Baseline: **199/488 fixtures pass** (175/390 Node.js and Node-vendored Web Platf
   - `fs`: synchronous, callback and promise-based file and directory I/O, including descriptor and FileHandle operations, access and metadata, recursive mkdir/rm/cp, symlinks, temporary directories, and basic file streams. Async filesystem work runs on Tokio's blocking pool; the V8 event loop settles promises and stays alive while work is pending. File URLs are supported for POSIX paths. Watchers, full stream compatibility, BigInt stats, and some options are not implemented.
   - `querystring`: parse and stringify query strings, including repeated keys and custom delimiters.
   - `url`: global and builtin `URL` support parsing and serialization, with live `URLSearchParams`. `pathToFileURL` and `fileURLToPath` support POSIX paths. Direct URL property setters and the legacy URL API are not implemented.
-  - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles support `ref()`, `unref()`, `hasRef()`, and disposal; timeout handles also support `refresh()` and numeric coercion. Ordering across timers, immediates, and I/O does not reproduce all Node.js event-loop phases.
-  - `events`: `EventEmitter` subscription and emission, listener lifecycle events, listener limits and warnings, and `errorMonitor`. Promise-based `events.once` and Node's EventTarget-specific listener limit helpers are not supported.
+  - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles support `ref()`, `unref()`, `hasRef()`, and disposal; timeout handles also support `refresh()` and numeric coercion. `timers/promises` adds abortable promise timers, interval iteration, and `scheduler.wait`/`scheduler.yield`. Ordering across timers, immediates, and I/O does not reproduce all Node.js event-loop phases.
+  - `events`: `EventEmitter` lifecycle events, listener limits and warnings, `errorMonitor`, promise-based `events.once` and async iteration via `events.on`. Static listener inspection and limit helpers also accept Web `EventTarget`. `events.on` does not support watermarks/backpressure yet.
   - `node:test`: serial execution of synchronous, promise-based, and callback-based tests, suites, and subtests. Includes skip/todo and test timeouts; does not provide the Node CLI test runner, hooks, mocks, concurrency, or TAP reporting.
   - `util`: basic `format`, `inspect`, and `promisify`. Inspection handles objects, sparse arrays, Maps, Sets, and circular references, and truncates very large object graphs.
   - `os`: `platform`, `arch`, `hostname`, `homedir`, `tmpdir`, `type`, `availableParallelism`, and `EOL`.

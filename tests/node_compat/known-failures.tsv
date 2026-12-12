@@ -37,14 +37,11 @@ node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error
 node	node/parallel/test-buffer-zero-fill-cli.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-zero-fill.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
-node	node/parallel/test-event-emitter-error-monitor.js	missing-api	TypeError: EventEmitter.once is not a function
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-event-emitter-prepend.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
 node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-events-getmaxlisteners.js	missing-api	TypeError: The "emitter" argument must be an instance of EventEmitter. Received an instance of EventTarget
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-events-once.js	behavior-mismatch	Error: kaboom
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-fs-append-file-sync.js	missing-fixture	TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined
 node	node/parallel/test-fs-existssync-memleak-longpath.js	missing-fixture	Error: Cannot find module '../common/gc' from
@@ -188,8 +185,6 @@ node	node/parallel/test-timers-next-tick.js	missing-builtin-or-dependency	Error:
 node	node/parallel/test-timers-now.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-timers-ordering.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-timers-process-tampering.js	upstream-harness	TypeError: common.allowGlobals is not a function
-node	node/parallel/test-timers-promises-scheduler.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
-node	node/parallel/test-timers-promises.js	missing-builtin-or-dependency	Error: No such built-in module: node:timers/promises
 node	node/parallel/test-timers-refresh.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/timers' from
 node	node/parallel/test-timers-reset-process-domain-on-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js	upstream-harness	TypeError: common.platformTimeout is not a function
@@ -237,7 +232,6 @@ bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The 
 direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/os/os.test.js	missing-api	Error: endianness: os.endianness is not a function
-node	bun/parallel/test-timers-nan-duration-warning-promises.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
 bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
 bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tests: dirname: path.win32.dirname: '\\\\unc\\share\\' strictEqual '\\\\unc\\share
 bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined

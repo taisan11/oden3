@@ -15,7 +15,7 @@
     return result;
   }
 
-  let dispatchEvent, trustEvent, abortSignal, onAbort, bindSearchParams, blobBytes;
+  let dispatchEvent, trustEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
   const names = ['IndexSizeError', 'DOMStringSizeError', 'HierarchyRequestError', 'WrongDocumentError',
     'InvalidCharacterError', 'NoDataAllowedError', 'NoModificationAllowedError', 'NotFoundError',
     'NotSupportedError', 'InUseAttributeError', 'InvalidStateError', 'SyntaxError',
@@ -83,6 +83,9 @@
   function performanceNow() { return host('uptime') * 1000; }
   class EventTarget {
     #listeners = new Map();
+    static {
+      eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
+    }
     addEventListener(type, callback, options = {}) {
       if (callback == null) return;
       type = String(type);
@@ -427,6 +430,6 @@
   return {
     globals: { DOMException, Event, EventTarget, AbortSignal, AbortController, atob, btoa,
       TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
-    onAbort, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
+    onAbort, eventListeners, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })

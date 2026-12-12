@@ -435,6 +435,37 @@ fn wintertc_fetch_data_and_web_globals() {
 }
 
 #[test]
+fn event_iterator_and_promise_timers_clean_up_listeners_and_handles() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      const { on, once, EventEmitter, getEventListeners } = require('node:events');
+      const timers = require('node:timers/promises');
+      (async () => {
+        const emitter = new EventEmitter();
+        const iterator = on(emitter, 'data', { close: ['end'] });
+        emitter.emit('data', 1, 2);
+        emitter.emit('end');
+        assert.deepStrictEqual(await iterator.next(), { value: [1, 2], done: false });
+        assert.strictEqual((await iterator.next()).done, true);
+        assert.strictEqual(emitter.listenerCount('data'), 0);
+        const ac = new AbortController();
+        const reason = new Error('cancelled');
+        const waiting = once(emitter, 'other', { signal: ac.signal });
+        ac.abort(reason);
+        await assert.rejects(waiting, error => error.code === 'ABORT_ERR' && error.cause === reason);
+        assert.strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
+        assert.strictEqual(await timers.setImmediate(42), 42);
+        const interval = timers.setInterval(1, 'tick');
+        assert.deepStrictEqual(await interval.next(), { value: 'tick', done: false });
+        assert.strictEqual((await interval.return()).done, true);
+        assert(!process.getActiveResourcesInfo().includes('Timeout'));
+        console.log('events and promise timers ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "events and promise timers ok\n");
+}
+
+#[test]
 fn timer_handles_control_liveness_and_immediate_batches() {
     let f = Fixture::new();
     f.check(

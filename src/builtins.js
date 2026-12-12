@@ -920,6 +920,8 @@
   fs.createWriteStream = (name, options) => new WriteStream(name, options);
 
   let defaultMaxListeners = 10;
+  let webEvents;
+  const targetMaxListeners = new WeakMap();
   const errorMonitor = Symbol('events.errorMonitor');
   function EventEmitter() {
     if (!this._events || !Object.hasOwn(this, '_events')) this._events = Object.create(null);
@@ -1055,6 +1057,9 @@
         EventEmitter.prototype.listenerCount.call(emitter, name);
     },
     getMaxListeners(emitter) {
+      if (emitter instanceof EventTarget) {
+        return targetMaxListeners.get(emitter) ?? (emitter instanceof AbortSignal ? 0 : defaultMaxListeners);
+      }
       if (typeof emitter?.getMaxListeners !== 'function') {
         throw invalidArgumentValue('emitter', 'an instance of EventEmitter', emitter);
       }
@@ -1064,11 +1069,20 @@
       validateMaxListeners(count);
       if (!emitters.length) defaultMaxListeners = count;
       for (const emitter of emitters) {
+        if (emitter instanceof EventTarget) {
+          targetMaxListeners.set(emitter, count);
+          continue;
+        }
         if (typeof emitter?.setMaxListeners !== 'function') {
           throw invalidArgumentValue('eventTargets', 'an instance of EventEmitter', emitter);
         }
         emitter.setMaxListeners(count);
       }
+    },
+    getEventListeners(emitter, name) {
+      if (typeof emitter?.listeners === 'function') return emitter.listeners(name);
+      if (emitter instanceof EventTarget) return webEvents.eventListeners(emitter, name);
+      throw invalidArgumentValue('emitter', 'an instance of EventEmitter or EventTarget', emitter);
     },
   });
   Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
@@ -1079,6 +1093,97 @@
       defaultMaxListeners = count;
     },
   });
+  function validateAbortOptions(options) {
+    if (options === null || typeof options !== 'object') {
+      throw invalidArgumentValue('options', 'of type object', options);
+    }
+    const { signal } = options;
+    if (signal !== undefined && !(signal instanceof AbortSignal)) {
+      throw invalidArgumentValue('options.signal', 'an instance of AbortSignal', signal);
+    }
+    return signal;
+  }
+  function abortError(signal) {
+    return Object.assign(new Error('The operation was aborted', { cause: signal.reason }),
+      { name: 'AbortError', code: 'ABORT_ERR' });
+  }
+  function watchAbort(signal, listener) {
+    signal.addEventListener('abort', listener);
+    const remove = webEvents.onAbort(signal, listener);
+    return () => {
+      remove();
+      signal.removeEventListener('abort', listener);
+    };
+  }
+  function subscribe(emitter, name, listener) {
+    if (typeof emitter?.on === 'function' && typeof emitter.removeListener === 'function') {
+      emitter.on(name, listener);
+      return () => emitter.removeListener(name, listener);
+    }
+    if (typeof emitter?.addEventListener === 'function' && typeof emitter.removeEventListener === 'function') {
+      emitter.addEventListener(name, listener);
+      return () => emitter.removeEventListener(name, listener);
+    }
+    throw invalidArgumentValue('emitter', 'an instance of EventEmitter or EventTarget', emitter);
+  }
+  EventEmitter.once = async (emitter, name, options = {}) => {
+    const signal = validateAbortOptions(options);
+    if (signal?.aborted) throw abortError(signal);
+    return new Promise((resolve, reject) => {
+      let unsubscribe, removeError, removeAbort;
+      function cleanup() {
+        unsubscribe?.();
+        removeError?.();
+        removeAbort?.();
+      }
+      const fail = (error) => { cleanup(); reject(error); };
+      unsubscribe = subscribe(emitter, name, (...args) => { cleanup(); resolve(args); });
+      if (typeof emitter.on === 'function' && typeof emitter.removeListener === 'function' && name !== 'error') {
+        removeError = subscribe(emitter, 'error', fail);
+      }
+      if (signal?.aborted) fail(abortError(signal));
+      else if (signal) removeAbort = watchAbort(signal, () => fail(abortError(signal)));
+    });
+  };
+  EventEmitter.on = (emitter, name, options = {}) => {
+    const signal = validateAbortOptions(options);
+    if (signal?.aborted) throw abortError(signal);
+    const queued = [];
+    const waiting = [];
+    let finished = false, failure, failed = false;
+    const remove = [];
+    function finish() {
+      if (finished) return;
+      finished = true;
+      for (const off of remove.splice(0)) off();
+      for (const waiter of waiting.splice(0)) waiter.resolve({ value: undefined, done: true });
+    }
+    function fail(error) {
+      if (waiting.length) waiting.shift().reject(error);
+      else { failure = error; failed = true; }
+      finish();
+    }
+    remove.push(subscribe(emitter, name, (...args) => {
+      if (waiting.length) waiting.shift().resolve({ value: args, done: false });
+      else queued.push(args);
+    }));
+    if (typeof emitter.on === 'function' && typeof emitter.removeListener === 'function' && name !== 'error') {
+      remove.push(subscribe(emitter, 'error', fail));
+    }
+    for (const event of options.close ?? []) remove.push(subscribe(emitter, event, finish));
+    if (signal?.aborted) fail(abortError(signal));
+    else if (signal) remove.push(watchAbort(signal, () => fail(abortError(signal))));
+    return {
+      [Symbol.asyncIterator]() { return this; },
+      async next() {
+        if (queued.length) return { value: queued.shift(), done: false };
+        if (failed) { failed = false; throw failure; }
+        if (finished) return { value: undefined, done: true };
+        return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      },
+      async return() { queued.length = 0; failed = false; finish(); return { value: undefined, done: true }; },
+    };
+  };
 
   function inspectAdapter(op, item, limit) {
     if (op === 0) {
@@ -1543,5 +1648,6 @@
     querystring, url,
     events: EventEmitter, util, os, buffer: { Buffer, SlowBuffer, kMaxLength }, assert, 'assert/strict': assertStrict,
   };
-  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue };
+  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
+    validateAbortOptions, abortError, setWebEvents: (web) => { webEvents = web; } };
 })

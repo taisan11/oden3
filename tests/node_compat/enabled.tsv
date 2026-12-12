@@ -1,4 +1,10 @@
 # runner	path
+node	node/parallel/test-event-emitter-error-monitor.js
+node	node/parallel/test-events-getmaxlisteners.js
+node	node/parallel/test-events-once.js
+node	node/parallel/test-timers-promises-scheduler.js
+node	node/parallel/test-timers-promises.js
+node	bun/parallel/test-timers-nan-duration-warning-promises.js
 wpt	node/wpt/encoding/api-basics.any.js
 wpt	node/wpt/url/urlsearchparams-append.any.js
 node	node/parallel/test-event-target.js
