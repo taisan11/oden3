@@ -335,7 +335,7 @@
     throw Object.assign(new TypeError('The "request" argument must be of type string. Received ' + received),
       { code: 'ERR_INVALID_ARG_TYPE' });
   }
-  function resolve(request, dirname) {
+  function resolve(request, dirname, conditions) {
     validateRequest(request);
     if (!request) {
       throw Object.assign(new TypeError("The argument 'id' must be a non-empty string. Received ''"),
@@ -349,27 +349,180 @@
       throw error;
     }
 
-    return resolveFile('require', request, dirname, globalPaths);
+    return resolveFile('require', request, dirname, globalPaths, undefined, conditions);
   }
 
-  function resolveFile(mode, request, from, roots, ErrorType) {
-    const result = host('resolveModule', mode, request, from, roots);
+  function resolveFile(mode, request, from, roots, ErrorType, conditions) {
+    const result = host('resolveModule', mode, request, from, roots, conditions);
     if (Array.isArray(result)) throw moduleError(result[0], result[1], ErrorType);
     return result;
   }
 
   let preloadRequire;
-  function makeRequire(dirname, parent) {
+  const moduleHooks = [];
+  const hookConditions = {
+    require: Object.freeze(['node', 'require']),
+    import: Object.freeze(['node', 'import']),
+  };
+  function registerHooks(options) {
+    if (!options || typeof options !== 'object') throw invalidArgumentValue('hooks', 'of type object', options);
+    const { resolve, load } = options;
+    for (const [name, hook] of [['resolve', resolve], ['load', load]]) {
+      if (hook !== undefined && typeof hook !== 'function') throw invalidArgumentValue(name, 'of type function', hook);
+    }
+    const registration = { resolve, load };
+    moduleHooks.push(registration);
+    function deregister() {
+      const index = moduleHooks.indexOf(registration);
+      if (index !== -1) moduleHooks.splice(index, 1);
+    }
+    return { deregister, [Symbol.dispose]: deregister };
+  }
+
+  function runModuleHooks(method, value, context, fallback) {
+    const hooks = moduleHooks.map(hooks => hooks[method]).filter(Boolean);
+    function run(index, value) {
+      if (index < 0) return fallback(value, context);
+      let advanced = false;
+      const hook = hooks[index];
+      const result = hook(value, context, (next, extra) => {
+        advanced = true;
+        if (extra != null) Object.assign(context, extra);
+        return run(index - 1, next);
+      });
+      const name = hook.name || '<anonymous>';
+      if (!result || typeof result !== 'object') {
+        throw moduleError('ERR_INVALID_RETURN_VALUE', `Expected an object from the "${method}" hook ${name}`, TypeError);
+      }
+      if (!advanced && result.shortCircuit !== true) {
+        throw moduleError('ERR_INVALID_RETURN_PROPERTY_VALUE', `"${name}" must call the next hook or set shortCircuit to true`, TypeError);
+      }
+      if (method === 'resolve' && typeof result.url !== 'string') {
+        throw moduleError('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Invalid "url" from the "resolve" hook', TypeError);
+      }
+      if (method === 'load' && !(result.format === 'builtin' && result.source == null) &&
+          typeof result.source !== 'string' &&
+          !(result.source instanceof ArrayBuffer) && !ArrayBuffer.isView(result.source)) {
+        throw moduleError('ERR_INVALID_RETURN_PROPERTY_VALUE', 'Invalid "source" from the "load" hook', TypeError);
+      }
+      return result;
+    }
+    return run(hooks.length - 1, value);
+  }
+
+  function moduleURL(name) {
+    return path.isAbsolute(name) ? host('url', 1, name, false) : name;
+  }
+  function moduleFilename(name) {
+    if (!name.startsWith('file:')) return name;
+    return builtins.url.fileURLToPath(new builtins.url.URL(name));
+  }
+  function moduleIdentity(url) {
+    if (url.startsWith('file:') && !/[?#]/.test(url)) return moduleFilename(url);
+    return url;
+  }
+  function resolveModule(request, referrer, mode, attributes = {}, dir = path.dirname(moduleFilename(referrer)), paths) {
+    const result = runModuleHooks('resolve', request, {
+      parentURL: moduleURL(referrer), conditions: hookConditions[mode], importAttributes: attributes,
+    }, (specifier, context) => {
+      const { conditions } = context;
+      if (conditions !== undefined && !Array.isArray(conditions)) {
+        throw moduleError('ERR_INVALID_ARG_VALUE', 'The "conditions" option must be an array', TypeError);
+      }
+      if (mode === 'require') {
+        const parentDir = context.parentURL === moduleURL(referrer) ? dir : path.dirname(moduleFilename(context.parentURL));
+        const id = resolveWithPaths(specifier, parentDir, paths, conditions);
+        return { url: path.isAbsolute(id) ? moduleURL(id) : 'node:' + id.replace(/^node:/, '') };
+      }
+      return { url: moduleURL(resolveImport(specifier, moduleFilename(context.parentURL), undefined, conditions)),
+        importAttributes: context.importAttributes };
+    });
+    return { id: moduleIdentity(result.url), format: result.format, attributes: result.importAttributes ?? attributes };
+  }
+  function resolveWithPaths(request, dir, paths, conditions) {
+    if (!Array.isArray(paths) || isBuiltin(request) || request.startsWith('node:')) return resolve(request, dir, conditions);
+    if (path.isAbsolute(request)) return resolve(request, dir, conditions);
+    const roots = paths.flatMap(directory => nodeModulePaths(directory));
+    if (host('resolveModule', 'relative', request)) {
+      for (const directory of paths) {
+        try { return resolveFile('require', request, path.resolve(directory), []); }
+        catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
+      }
+    } else if (roots.length) {
+      // No extra ancestor lookup from the caller's own directory for explicit paths.
+      return resolveFile('require', request, path.resolve(path.sep), roots, undefined, conditions);
+    }
+    throw moduleError('MODULE_NOT_FOUND', `Cannot find module '${request}' from '${dir}'`);
+  }
+  function moduleSource(name, mode, format, attributes) {
+    const result = runModuleHooks('load', moduleURL(name), {
+      format, conditions: hookConditions[mode], importAttributes: attributes,
+    }, (url, context) => {
+      if (url.startsWith('node:')) return { format: 'builtin', source: null };
+      if (url.startsWith('data:')) {
+        const data = new builtins.url.URL(url).href.slice(5).split('#', 1)[0];
+        const comma = data.indexOf(',');
+        const header = data.slice(0, comma);
+        const mime = header.split(';')[0].toLowerCase();
+        const kind = context.format ?? (mime === 'text/javascript' ? 'module' : mime === 'application/json' ? 'json' : undefined);
+        if (comma < 0 || !kind) throw moduleError('ERR_UNKNOWN_MODULE_FORMAT', 'Unknown data URL module format: ' + url);
+        const content = decodeURIComponent(data.slice(comma + 1));
+        return { format: kind, source: /;base64$/i.test(header) ? Buffer.from(content, 'base64').toString() : content };
+      }
+      const filename = moduleFilename(url);
+      if (!path.isAbsolute(filename)) {
+        throw moduleError('ERR_UNSUPPORTED_ESM_URL_SCHEME', 'Unsupported module URL: ' + url);
+      }
+      const kind = context.format ?? (filename.endsWith('.json') ? 'json' :
+        filename.endsWith('.node') ? 'addon' : host('resolveModule', 'format', filename));
+      const source = kind === 'addon' ? null : readText(filename);
+      return { format: kind ?? (host('detectModule', filename, source) ? 'module' : 'commonjs'), source };
+    });
+    const { source } = result;
+    const text = source == null || typeof source === 'string' ? source : new TextDecoder().decode(source);
+    return { format: result.format ?? format ??
+      (typeof text === 'string' && host('detectModule', name, text) ? 'module' : 'commonjs'), source: text };
+  }
+  function validateImport(format, attributes) {
+    if (format === 'json' && !Object.hasOwn(attributes, 'type')) {
+      throw moduleError('ERR_IMPORT_ATTRIBUTE_MISSING', 'JSON modules require an import attribute of "type: json"', TypeError);
+    }
+    for (const key of Object.keys(attributes)) {
+      if (key !== 'type' || attributes[key] !== 'json') {
+        throw moduleError('ERR_IMPORT_ATTRIBUTE_UNSUPPORTED',
+          `Import attribute "${key}" with value "${attributes[key]}" is not supported`, TypeError);
+      }
+      if (format !== 'json') {
+        throw moduleError('ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE', 'Module is not of type "json"', TypeError);
+      }
+    }
+    if (!['builtin', 'commonjs', 'module', 'json'].includes(format)) {
+      throw moduleError('ERR_UNKNOWN_MODULE_FORMAT', 'Unknown module format: ' + format);
+    }
+  }
+
+  function makeRequire(dirname, parent, referrer = parent?.filename ?? path.join(dirname, '__require__.cjs')) {
     const require = (request) => {
       if (preloadRequire && typeof request === 'string') {
         const overrides = preloadRequire(parent?.filename);
         if (overrides && Object.hasOwn(overrides, request)) return overrides[request];
       }
+      if (moduleHooks.length) {
+        validateRequest(request);
+        const { id, format, attributes } = resolveModule(request, referrer, 'require', {}, dirname);
+        if (Object.hasOwn(cache, id)) return cache[id].exports;
+        return loadSelected(id, parent, moduleSource(id, 'require', format, attributes));
+      }
       const id = resolve(request, dirname);
       if (!path.isAbsolute(id)) return builtins[id.startsWith('node:') ? id.slice(5) : id];
       return load(id, parent, false);
     };
-    require.resolve = (request) => resolve(request, dirname);
+    require.resolve = (request, options) => {
+      validateRequest(request);
+      if (!moduleHooks.length) return resolve(request, dirname);
+      const { id } = resolveModule(request, referrer, 'require', {}, dirname, options?.paths);
+      return request.startsWith('node:') ? id : id.replace(/^node:/, '');
+    };
     require.resolve.paths = (request) => {
       validateRequest(request);
       return lookupPaths(request, dirname);
@@ -383,12 +536,15 @@
     const { URL, fileURLToPath } = builtins.url;
     let local = filename;
     try {
+      let referrer;
       if (filename instanceof URL || (typeof filename === 'string' && filename.startsWith('file:'))) {
-        local = fileURLToPath(filename);
+        referrer = new URL(filename).href;
+        local = fileURLToPath(referrer);
       }
       if (typeof local === 'string' && path.isAbsolute(local)) {
         const directory = local.endsWith('/') || (path.sep === '\\' && local.endsWith('\\'));
-        return makeRequire(directory ? local : path.dirname(local));
+        const dirname = directory ? local : path.dirname(local);
+        return makeRequire(dirname, undefined, referrer ?? (directory ? path.join(dirname, '__require__.cjs') : local));
       }
     } catch {}
     throw Object.assign(new TypeError("The argument 'filename' must be a file URL object, file URL " +
@@ -396,7 +552,7 @@
       { code: 'ERR_INVALID_ARG_VALUE' });
   }
   const moduleBuiltin = {
-    createRequire, isBuiltin,
+    createRequire, isBuiltin, registerHooks,
     _nodeModulePaths: nodeModulePaths,
     _resolveLookupPaths: (request, parent) => lookupPaths(request, parent?.path),
     _stat(filename) {
@@ -412,45 +568,105 @@
   moduleBuiltin.builtinModules = Object.keys(builtins).filter((name) => isBuiltin(name)).sort();
   moduleBuiltin._initPaths();
 
-  function load(filename, parent, isMain = !parent) {
-    if (Object.hasOwn(cache, filename)) return cache[filename].exports;
+  function loadSelected(id, parent, descriptor) {
+    switch (descriptor.format) {
+      case 'builtin': return builtins[resolve(id, process.cwd()).slice(5)];
+      case 'module': return host('requireModule', id, descriptor);
+      case 'json':
+      case 'commonjs': return load(id, parent, false, descriptor);
+      default: throw moduleError('ERR_UNKNOWN_MODULE_FORMAT', 'Unknown module format: ' + descriptor.format);
+    }
+  }
+
+  function load(id, parent, isMain = !parent, descriptor) {
+    if (Object.hasOwn(cache, id)) return cache[id].exports;
+    const filename = moduleFilename(id);
     const dirname = path.dirname(filename);
     const module = {
       id: isMain ? '.' : filename, path: dirname, filename, exports: {}, loaded: false, parent, children: [],
     };
     if (isMain) main = module;
     if (parent) parent.children.push(module);
-    cache[filename] = module;
-    const require = makeRequire(dirname, module);
+    cache[id] = module;
+    const require = makeRequire(dirname, module, id);
     module.require = require;
     try {
-      if (filename.endsWith('.json')) {
-        module.exports = parseJSON(filename);
+      if (descriptor?.format === 'json' || (!descriptor && filename.endsWith('.json'))) {
+        module.exports = descriptor ? JSON.parse(descriptor.source.replace(/^\uFEFF/, '')) : parseJSON(filename);
       } else {
-        if (isModule(filename)) throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename);
-        if (filename.endsWith('.node')) throw new Error('Unsupported module type: ' + filename);
-        const source = readText(filename).replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
-        const compiled = host('compile', filename, source);
+        if (!descriptor && isModule(filename)) throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename);
+        if (!descriptor && filename.endsWith('.node')) throw new Error('Unsupported module type: ' + filename);
+        const source = (descriptor ? descriptor.source : readText(filename)).replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
+        const compiled = host('compile', id, source);
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;
       return module.exports;
     } catch (error) {
-      delete cache[filename];
+      delete cache[id];
       if (parent) parent.children.splice(parent.children.indexOf(module), 1);
       throw error;
     }
   }
 
-  function resolveImport(request, referrer, ErrorType) {
+  let parseCommonJS;
+  function commonJSExports(id, source) {
+    if (!parseCommonJS) {
+      const lexer = { exports: {} };
+      host('compile', 'oden3:cjs-module-lexer', host('cjsLexerSource'))(lexer.exports, undefined, lexer);
+      parseCommonJS = lexer.exports.parse;
+    }
+    const names = new Set(['module.exports']);
+    const seen = new Set([id]);
+    function collect(id, source) {
+      let parsed;
+      try { parsed = parseCommonJS(source); } catch { return; }
+      for (const name of parsed.exports) if (name !== 'default') names.add(name);
+      for (const request of parsed.reexports) {
+        let target;
+        try { target = resolveModule(request, id, 'require'); } catch { continue; }
+        if (seen.has(target.id) || target.id.startsWith('node:')) continue;
+        seen.add(target.id);
+        const descriptor = moduleSource(target.id, 'require', target.format, target.attributes);
+        if (descriptor.format === 'commonjs') collect(target.id, descriptor.source);
+      }
+    }
+    collect(id, source);
+    return Array.from(names);
+  }
+
+  function resolveImport(request, referrer, ErrorType, conditions) {
     if (isBuiltin(request)) return request.startsWith('node:') ? request : 'node:' + request;
     if (request.startsWith('node:')) return resolve(request, path.dirname(referrer));
+    if (request.startsWith('data:')) return new builtins.url.URL(request).href;
     if (/^file:/i.test(request)) {
       const url = new builtins.url.URL(request);
-      if (/[?#]/.test(url.href)) throw new TypeError('File imports with a query or fragment are not supported');
-      request = builtins.url.fileURLToPath(url);
+      const filename = moduleFilename(url.href);
+      const resolved = resolveFile('import', filename, referrer, undefined, ErrorType);
+      const suffix = url.href.match(/[?#].*$/)?.[0];
+      return suffix ? moduleURL(resolved) + suffix : resolved;
     }
-    return resolveFile('import', request, referrer, undefined, ErrorType);
+    if (request.startsWith('./') || request.startsWith('../') ||
+        (request.startsWith('/') && path.isAbsolute(referrer))) {
+      // Preserve legacy literal filenames before interpreting URL delimiters.
+      if (/[?#]/.test(request)) {
+        try { return resolveFile('import', request, referrer, undefined, ErrorType); }
+        catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; }
+      }
+      const url = new builtins.url.URL(request, moduleURL(referrer));
+      const filename = moduleFilename(url.href);
+      let resolved;
+      try { resolved = resolveFile('import', filename, referrer, undefined, ErrorType); }
+      catch (error) {
+        if (error.code === 'ERR_MODULE_NOT_FOUND') {
+          throw moduleError(error.code, `Cannot import module '${request}' from '${referrer}'`, ErrorType);
+        }
+        throw error;
+      }
+      const suffix = url.href.match(/[?#].*$/)?.[0];
+      return suffix ? moduleURL(resolved) + suffix : resolved;
+    }
+    return resolveFile('import', request, referrer, undefined, ErrorType, conditions);
   }
 
   function dispatchUncaught(error) {
@@ -481,11 +697,29 @@
       }
       case 'entry': return invoke(load, undefined, [argv[1], null]);
       case 'isModule': return isModule(name);
-      case 'resolveImport': return resolveImport(name, referrer);
+      case 'resolveImport': return resolveModule(name, referrer.referrer, 'import', referrer.attributes);
+      case 'loadImport': {
+        const descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        validateImport(descriptor.format, referrer.attributes);
+        return descriptor;
+      }
+      case 'validateImport': return validateImport(referrer.format, referrer.attributes);
+      case 'requireModuleError': throw moduleError(name, 'Cannot synchronously require ES module ' + referrer);
       case 'resolveImportMeta': return resolveImport(name, referrer, TypeError);
       case 'builtinExports': return Object.keys(builtins[name]);
+      case 'commonJSExports': return commonJSExports(name, referrer.source);
+      case 'commonJSExport': {
+        const value = referrer;
+        if (name === 'module.exports') return value;
+        try { return value != null && Object.hasOwn(value, name) ? value[name] : undefined; }
+        catch { return undefined; }
+      }
       case 'importBuiltin': return builtins[name];
-      case 'importCommonJS': return load(name, undefined, false);
+      case 'importSynthetic':
+        if (referrer.format === 'json' && !path.isAbsolute(name)) {
+          return JSON.parse(referrer.source.replace(/^\uFEFF/, ''));
+        }
+        return load(name, undefined, false, referrer);
     }
     if (microtaskFailed) throw microtaskError;
     if (operation === 'destroyAsyncResources') return asyncHooks.flushDestroy();

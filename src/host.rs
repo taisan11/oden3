@@ -30,6 +30,24 @@ fn invoke<'s>(
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
         "serve" => return crate::builtins::serve::dispatch(scope, args),
+        "cjsLexerSource" => js_string(scope, include_str!("vendor/cjs-module-lexer/lexer.js")),
+        "detectModule" => {
+            let name = string(scope, value)?;
+            let source = Local::<v8::String>::try_from(args.get(2)).ok()?;
+            v8::tc_scope!(let scope, scope);
+            let is_module = if compile_commonjs(scope, &name, source).is_some() {
+                false
+            } else {
+                scope.reset();
+                crate::esm::detect_module(scope, &name, source)?
+            };
+            return Some(v8::Boolean::new(scope, is_module).into());
+        }
+        "requireModule" => {
+            let name = string(scope, value)?;
+            let descriptor = Local::<v8::Object>::try_from(args.get(2)).ok()?;
+            return crate::esm::require_module(scope, &name, descriptor);
+        }
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),

@@ -1,14 +1,21 @@
 use crate::{Runtime, js_string, origin, throw_error};
-use std::{collections::HashMap, fs, path::Path};
+use std::collections::HashMap;
 use url::Url;
 use v8::{Global, Local, PinScope, Value};
+
+type ModuleKey = (String, Option<String>);
+
+struct CachedModule {
+    module: Global<v8::Module>,
+    descriptor: Global<v8::Object>,
+    synthetic_exports: Vec<String>,
+}
 
 #[derive(Default)]
 pub struct Modules {
     bridge: Option<Global<v8::Function>>,
     entry: Option<String>,
-    cache: HashMap<String, Global<v8::Module>>,
-    builtin_exports: HashMap<String, Vec<String>>,
+    cache: HashMap<ModuleKey, CachedModule>,
 }
 
 pub fn install(scope: &mut PinScope<'_, '_>, bridge: Local<v8::Function>) {
@@ -21,12 +28,24 @@ pub fn run_entry<'s>(
     filename: &str,
 ) -> Option<Local<'s, v8::Promise>> {
     scope.get_slot_mut::<Runtime>()?.modules.entry = Some(filename.into());
-    let module = load(scope, filename)?;
+    let undefined = v8::undefined(scope).into();
+    let attributes = v8::Object::new(scope);
+    let module = load(scope, filename, undefined, attributes, None)?;
     evaluate(scope, module)
 }
 
 pub fn is_module(scope: &mut PinScope<'_, '_>, name: &str) -> Option<bool> {
     Some(bridge(scope, "isModule", name, None)?.is_true())
+}
+pub fn detect_module(
+    scope: &mut PinScope<'_, '_>,
+    name: &str,
+    source: Local<v8::String>,
+) -> Option<bool> {
+    v8::tc_scope!(let scope, scope);
+    let origin = origin(scope, name, true)?;
+    let mut source = v8::script_compiler::Source::new(source, Some(&origin));
+    Some(v8::script_compiler::compile_module(scope, &mut source).is_some())
 }
 
 fn bridge<'s>(
@@ -35,96 +54,182 @@ fn bridge<'s>(
     arg: &str,
     referrer: Option<&str>,
 ) -> Option<Local<'s, Value>> {
+    let nil = v8::undefined(scope).into();
+    let from = referrer.map_or(nil, |from| js_string(scope, from));
+    bridge_value(scope, op, arg, from)
+}
+
+fn bridge_value<'s>(
+    scope: &mut PinScope<'s, '_>,
+    op: &str,
+    arg: &str,
+    from: Local<'s, Value>,
+) -> Option<Local<'s, Value>> {
     let hook = Local::new(scope, scope.get_slot::<Runtime>()?.modules.bridge.as_ref()?);
     let nil = v8::undefined(scope).into();
     let op = js_string(scope, op);
     let arg = js_string(scope, arg);
-    let from = referrer.map_or(nil, |from| js_string(scope, from));
     hook.call(scope, nil, &[op, arg, from])
+}
+
+fn set<'s>(
+    scope: &PinScope<'s, '_>,
+    object: Local<'s, v8::Object>,
+    key: &str,
+    value: Local<'s, Value>,
+) -> Option<bool> {
+    let key = v8::String::new(scope, key)?;
+    object.create_data_property(scope, key.into(), value)
+}
+
+fn get<'s>(
+    scope: &PinScope<'s, '_>,
+    object: Local<'s, v8::Object>,
+    key: &str,
+) -> Option<Local<'s, Value>> {
+    let key = v8::String::new(scope, key)?;
+    object.get(scope, key.into())
+}
+
+fn attributes_object<'s>(
+    scope: &PinScope<'s, '_>,
+    attributes: Local<'s, v8::FixedArray>,
+    stride: usize,
+) -> Option<Local<'s, v8::Object>> {
+    let object = v8::Object::new(scope);
+    for index in (0..attributes.length()).step_by(stride) {
+        let key = Local::<v8::Value>::try_from(attributes.get(scope, index)?).ok()?;
+        let value = Local::<v8::Value>::try_from(attributes.get(scope, index + 1)?).ok()?;
+        object.create_data_property(scope, key.try_into().ok()?, value)?;
+    }
+    Some(object)
 }
 
 fn resolve<'s>(
     scope: &mut PinScope<'s, '_>,
     specifier: Local<'s, Value>,
     referrer: &str,
-    attributes: bool,
+    attributes: Local<'s, v8::Object>,
 ) -> Option<Local<'s, v8::Module>> {
-    if attributes {
-        throw_error(scope, "Import attributes are not supported");
-        return None;
-    }
     let specifier = specifier.to_rust_string_lossy(scope);
-    let name =
-        bridge(scope, "resolveImport", &specifier, Some(referrer))?.to_rust_string_lossy(scope);
-    if name.ends_with(".json") {
-        throw_error(
-            scope,
-            "JSON modules are not supported by import; use CommonJS require",
-        );
-        return None;
-    }
-    load(scope, &name)
+    let context = v8::Object::new(scope);
+    let referrer = js_string(scope, referrer);
+    set(scope, context, "referrer", referrer)?;
+    set(scope, context, "attributes", attributes.into())?;
+    let resolved = Local::<v8::Object>::try_from(bridge_value(
+        scope,
+        "resolveImport",
+        &specifier,
+        context.into(),
+    )?)
+    .ok()?;
+    let name = get(scope, resolved, "id")?.to_rust_string_lossy(scope);
+    let format = get(scope, resolved, "format")?;
+    let attributes = Local::<v8::Object>::try_from(get(scope, resolved, "attributes")?).ok()?;
+    load(scope, &name, format, attributes, None)
 }
 
-fn load<'s>(scope: &mut PinScope<'s, '_>, name: &str) -> Option<Local<'s, v8::Module>> {
-    if let Some(module) = scope.get_slot::<Runtime>()?.modules.cache.get(name) {
-        return Some(Local::new(scope, module));
+fn load<'s>(
+    scope: &mut PinScope<'s, '_>,
+    name: &str,
+    format: Local<'s, Value>,
+    attributes: Local<'s, v8::Object>,
+    from_require: Option<Local<'s, v8::Object>>,
+) -> Option<Local<'s, v8::Module>> {
+    let import_type = get(scope, attributes, "type")?;
+    let import_type = import_type
+        .is_string()
+        .then(|| import_type.to_rust_string_lossy(scope));
+    let key = (name.into(), import_type);
+    if let Some(cached) = scope.get_slot::<Runtime>()?.modules.cache.get(&key) {
+        let module = Local::new(scope, &cached.module);
+        if from_require.is_none() {
+            let descriptor = Local::new(scope, &cached.descriptor);
+            let context = v8::Object::new(scope);
+            set(scope, context, "format", get(scope, descriptor, "format")?)?;
+            set(scope, context, "attributes", attributes.into())?;
+            bridge_value(scope, "validateImport", name, context.into())?;
+        }
+        return Some(module);
     }
 
-    let module = if !name.starts_with("node:") && is_module(scope, name)? {
-        let code = match fs::read(name) {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                throw_error(scope, &format!("Could not read {name}: {error}"));
-                return None;
-            }
-        };
-        let text = String::from_utf8_lossy(&code);
+    let descriptor = if let Some(descriptor) = from_require {
+        descriptor
+    } else {
+        let context = v8::Object::new(scope);
+        set(scope, context, "format", format)?;
+        set(scope, context, "attributes", attributes.into())?;
+        Local::<v8::Object>::try_from(bridge_value(scope, "loadImport", name, context.into())?)
+            .ok()?
+    };
+    let kind = get(scope, descriptor, "format")?.to_rust_string_lossy(scope);
+    let mut synthetic_exports = Vec::new();
+    let module = if kind == "module" {
+        let text = get(scope, descriptor, "source")?.to_rust_string_lossy(scope);
         let text = text.trim_start_matches('\u{feff}');
+        let text = if text.starts_with("#!") {
+            text.find(['\r', '\n']).map_or("", |end| &text[end..])
+        } else {
+            text
+        };
         let code = v8::String::new(scope, text)?;
         let origin = origin(scope, name, true)?;
         let mut source = v8::script_compiler::Source::new(code, Some(&origin));
         v8::script_compiler::compile_module(scope, &mut source)?
     } else {
         let mut export_names = vec![v8::String::new(scope, "default")?];
-        if let Some(builtin) = name.strip_prefix("node:") {
-            let keys =
-                Local::<v8::Array>::try_from(bridge(scope, "builtinExports", builtin, None)?)
-                    .ok()?;
-            let mut names = Vec::new();
+        let keys = match kind.as_str() {
+            "builtin" => Some(bridge(
+                scope,
+                "builtinExports",
+                name.strip_prefix("node:")?,
+                None,
+            )?),
+            "commonjs" => Some(bridge_value(
+                scope,
+                "commonJSExports",
+                name,
+                descriptor.into(),
+            )?),
+            _ => None,
+        };
+        if let Some(keys) = keys {
+            let keys = Local::<v8::Array>::try_from(keys).ok()?;
             for i in 0..keys.length() {
                 let key = Local::<v8::String>::try_from(keys.get_index(scope, i)?).ok()?;
                 if key.to_rust_string_lossy(scope) != "default" {
-                    names.push(key.to_rust_string_lossy(scope));
+                    synthetic_exports.push(key.to_rust_string_lossy(scope));
                     export_names.push(key);
                 }
             }
-            scope
-                .get_slot_mut::<Runtime>()?
-                .modules
-                .builtin_exports
-                .insert(name.into(), names);
         }
         let module_name = v8::String::new(scope, name)?;
         v8::Module::create_synthetic_module(scope, module_name, &export_names, evaluate_synthetic)
     };
-    let global = Global::new(scope, module);
+    let cached = CachedModule {
+        module: Global::new(scope, module),
+        descriptor: Global::new(scope, descriptor),
+        synthetic_exports,
+    };
     scope
         .get_slot_mut::<Runtime>()?
         .modules
         .cache
-        .insert(name.into(), global);
+        .insert(key, cached);
     Some(module)
 }
 
-fn module_name(scope: &PinScope<'_, '_>, module: Local<v8::Module>) -> Option<String> {
+fn cached_module<'a>(
+    scope: &'a PinScope<'_, '_>,
+    module: Local<v8::Module>,
+) -> Option<(&'a str, &'a CachedModule)> {
     scope
         .get_slot::<Runtime>()?
         .modules
         .cache
         .iter()
-        .find(|(_, handle)| module == **handle)
-        .map(|(name, _)| name.clone())
+        .find(|(_, cached)| module == cached.module)
+        .map(|((name, _), cached)| (name.as_str(), cached))
 }
 
 pub extern "C" fn initialize_import_meta<'s>(
@@ -133,7 +238,7 @@ pub extern "C" fn initialize_import_meta<'s>(
     meta: Local<'s, v8::Object>,
 ) {
     v8::callback_scope!(unsafe scope, context);
-    if let Some(filename) = module_name(scope, module) {
+    if let Some(filename) = cached_module(scope, module).map(|(name, _)| name.to_owned()) {
         populate_import_meta(scope, meta, &filename);
     }
 }
@@ -143,12 +248,13 @@ fn populate_import_meta<'s>(
     meta: Local<'s, v8::Object>,
     filename: &str,
 ) -> Option<()> {
-    let url = Url::from_file_path(filename).ok()?;
-    let dirname = Path::new(filename).parent()?.to_string_lossy();
+    let url = Url::from_file_path(filename)
+        .or_else(|()| Url::parse(filename).map_err(|_| ()))
+        .ok()?;
+    let path = url.to_file_path().ok();
     let is_main = scope.get_slot::<Runtime>()?.modules.entry.as_deref() == Some(filename);
     let filename = js_string(scope, filename);
     let url = js_string(scope, url.as_str());
-    let dirname = js_string(scope, &dirname);
     let main = v8::Boolean::new(scope, is_main).into();
     let resolve = v8::Function::builder(resolve_import_meta)
         .data(filename)
@@ -156,15 +262,17 @@ fn populate_import_meta<'s>(
         .constructor_behavior(v8::ConstructorBehavior::Throw)
         .build(scope)?;
     resolve.set_name(v8::String::new(scope, "resolve")?);
-    for (key, value) in [
-        ("url", url),
-        ("resolve", resolve.into()),
-        ("filename", filename),
-        ("dirname", dirname),
-        ("main", main),
-    ] {
+    for (key, value) in [("url", url), ("resolve", resolve.into()), ("main", main)] {
         let key = v8::String::new(scope, key)?;
         meta.create_data_property(scope, key.into(), value)?;
+    }
+    if let Some(path) = path {
+        let filename = js_string(scope, &path.to_string_lossy());
+        set(scope, meta, "filename", filename)?;
+        if let Some(parent) = path.parent() {
+            let dirname = js_string(scope, &parent.to_string_lossy());
+            set(scope, meta, "dirname", dirname)?;
+        }
     }
     Some(())
 }
@@ -185,6 +293,7 @@ fn resolve_import_meta<'s>(
     let filename = args.data().to_rust_string_lossy(scope);
     if specifier.starts_with('/') || specifier.starts_with("./") || specifier.starts_with("../") {
         if let Some(url) = Url::from_file_path(&filename)
+            .or_else(|()| Url::parse(&filename).map_err(|_| ()))
             .ok()
             .and_then(|base| base.join(&specifier).ok())
         {
@@ -213,8 +322,9 @@ fn resolve_static<'s>(
     referrer: Local<'s, v8::Module>,
 ) -> Option<Local<'s, v8::Module>> {
     v8::callback_scope!(unsafe scope, context);
-    let filename = module_name(scope, referrer)?;
-    resolve(scope, specifier.into(), &filename, attributes.length() != 0)
+    let filename = cached_module(scope, referrer)?.0.to_owned();
+    let attributes = attributes_object(scope, attributes, 3)?;
+    resolve(scope, specifier.into(), &filename, attributes)
 }
 
 fn evaluate_synthetic<'s>(
@@ -222,25 +332,25 @@ fn evaluate_synthetic<'s>(
     module: Local<'s, v8::Module>,
 ) -> Option<Local<'s, Value>> {
     v8::callback_scope!(unsafe scope, context);
-    let name = module_name(scope, module)?;
-    let value = if let Some(builtin) = name.strip_prefix("node:") {
-        let value = bridge(scope, "importBuiltin", builtin, None)?;
-        let object = Local::<v8::Object>::try_from(value).ok()?;
-        let keys = scope
-            .get_slot::<Runtime>()?
-            .modules
-            .builtin_exports
-            .get(&name)?
-            .clone();
-        for key in keys {
-            let key = v8::String::new(scope, &key)?;
-            let export = object.get(scope, key.into())?;
-            module.set_synthetic_module_export(scope, key, export)?;
-        }
-        value
+    let (name, cached) = cached_module(scope, module)?;
+    let name = name.to_owned();
+    let descriptor = Local::new(scope, &cached.descriptor);
+    let keys = cached.synthetic_exports.clone();
+    let kind = get(scope, descriptor, "format")?.to_rust_string_lossy(scope);
+    let value = if kind == "builtin" {
+        bridge(scope, "importBuiltin", name.strip_prefix("node:")?, None)?
     } else {
-        bridge(scope, "importCommonJS", &name, None)?
+        bridge_value(scope, "importSynthetic", &name, descriptor.into())?
     };
+    for key in keys {
+        let export = if kind == "builtin" {
+            get(scope, Local::<v8::Object>::try_from(value).ok()?, &key)?
+        } else {
+            bridge_value(scope, "commonJSExport", &key, value)?
+        };
+        let key = v8::String::new(scope, &key)?;
+        module.set_synthetic_module_export(scope, key, export)?;
+    }
     let default = v8::String::new(scope, "default")?;
     module.set_synthetic_module_export(scope, default, value)?;
     let done = v8::PromiseResolver::new(scope)?;
@@ -252,13 +362,63 @@ fn evaluate<'s>(
     scope: &mut PinScope<'s, '_>,
     module: Local<'s, v8::Module>,
 ) -> Option<Local<'s, v8::Promise>> {
+    instantiate(scope, module)?;
+    Local::<v8::Promise>::try_from(module.evaluate(scope)?).ok()
+}
+
+fn instantiate(scope: &mut PinScope<'_, '_>, module: Local<v8::Module>) -> Option<()> {
     if module.get_status() == v8::ModuleStatus::Uninstantiated
         && !module.instantiate_module(scope, resolve_static)?
     {
         throw_error(scope, "Could not instantiate module");
         return None;
     }
-    Local::<v8::Promise>::try_from(module.evaluate(scope)?).ok()
+    Some(())
+}
+
+pub fn require_module<'s>(
+    scope: &mut PinScope<'s, '_>,
+    name: &str,
+    descriptor: Local<'s, v8::Object>,
+) -> Option<Local<'s, Value>> {
+    let format = v8::undefined(scope).into();
+    let attributes = v8::Object::new(scope);
+    let module = load(scope, name, format, attributes, Some(descriptor))?;
+    instantiate(scope, module)?;
+    match module.get_status() {
+        v8::ModuleStatus::Errored => {
+            scope.throw_exception(module.get_exception());
+            return None;
+        }
+        v8::ModuleStatus::Instantiating | v8::ModuleStatus::Evaluating => {
+            bridge(
+                scope,
+                "requireModuleError",
+                "ERR_REQUIRE_CYCLE_MODULE",
+                Some(name),
+            )?;
+            return None;
+        }
+        _ => {}
+    }
+    if module.is_graph_async() {
+        bridge(
+            scope,
+            "requireModuleError",
+            "ERR_REQUIRE_ASYNC_MODULE",
+            Some(name),
+        )?;
+        return None;
+    }
+    if module.get_status() == v8::ModuleStatus::Instantiated {
+        let promise = evaluate(scope, module)?;
+        if promise.state() == v8::PromiseState::Rejected {
+            promise.mark_as_handled();
+            scope.throw_exception(promise.result(scope));
+            return None;
+        }
+    }
+    Some(module.get_module_namespace())
 }
 
 pub fn dynamic_import<'s>(
@@ -268,8 +428,9 @@ pub fn dynamic_import<'s>(
     specifier: Local<'s, v8::String>,
     attributes: Local<'s, v8::FixedArray>,
 ) -> Option<Local<'s, v8::Promise>> {
-    let has_attributes = v8::Boolean::new(scope, attributes.length() != 0).into();
-    let args = v8::Array::new_with_elements(scope, &[referrer, specifier.into(), has_attributes]);
+    let attributes = attributes_object(scope, attributes, 2)?;
+    let args =
+        v8::Array::new_with_elements(scope, &[referrer, specifier.into(), attributes.into()]);
     let load = v8::Function::builder(load_dynamic)
         .data(args.into())
         .build(scope)?;
@@ -290,7 +451,7 @@ fn load_dynamic<'s>(
         .unwrap()
         .to_rust_string_lossy(scope);
     let specifier = values.get_index(scope, 1).unwrap();
-    let attributes = values.get_index(scope, 2).unwrap().is_true();
+    let attributes = Local::<v8::Object>::try_from(values.get_index(scope, 2).unwrap()).unwrap();
     if let Some(promise) = import_namespace(scope, specifier, &referrer, attributes) {
         result.set(promise.into());
     }
@@ -300,7 +461,7 @@ fn import_namespace<'s>(
     scope: &mut PinScope<'s, '_>,
     specifier: Local<'s, Value>,
     referrer: &str,
-    attributes: bool,
+    attributes: Local<'s, v8::Object>,
 ) -> Option<Local<'s, v8::Promise>> {
     let module = resolve(scope, specifier, referrer, attributes)?;
     let evaluated = evaluate(scope, module)?;

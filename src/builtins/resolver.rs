@@ -167,7 +167,7 @@ fn target<'s>(
     scope: &mut PinScope<'s, '_>,
     value: Local<'s, Value>,
     dir: &Path,
-    mode: &str,
+    conditions: &[String],
     star: Option<&str>,
     depth: usize,
 ) -> Option<Target> {
@@ -197,7 +197,7 @@ fn target<'s>(
         let mut last = Target::Null;
         for i in 0..array.length() {
             let value = array.get_index(scope, i)?;
-            match target(scope, value, dir, mode, star, depth + 1)? {
+            match target(scope, value, dir, conditions, star, depth + 1)? {
                 next @ Target::Path(_) => return Some(next),
                 Target::Unmatched => {}
                 next => last = next,
@@ -207,9 +207,9 @@ fn target<'s>(
     }
     if let Ok(object) = Local::<v8::Object>::try_from(value) {
         for key in keys(scope, object)? {
-            if key == "default" || key == "node" || key == mode {
+            if key == "default" || conditions.contains(&key) {
                 let value = property(scope, value, &key)?;
-                let found = target(scope, value, dir, mode, star, depth + 1)?;
+                let found = target(scope, value, dir, conditions, star, depth + 1)?;
                 if !matches!(found, Target::Unmatched) {
                     return Some(found);
                 }
@@ -232,6 +232,7 @@ fn exports<'s>(
     dir: &Path,
     subpath: &str,
     mode: &str,
+    conditions: &[String],
 ) -> Option<Resolution> {
     let mut selected = None;
     let mut star = None;
@@ -280,7 +281,7 @@ fn exports<'s>(
     }
     Some(
         match selected
-            .map(|value| target(scope, value, dir, mode, star, 0))
+            .map(|value| target(scope, value, dir, conditions, star, 0))
             .unwrap_or(Some(Target::Unmatched))?
         {
             Target::Path(path) if path.is_file() => Ok(Some(path)),
@@ -326,6 +327,7 @@ fn package(
     request: &str,
     dir: &Path,
     mode: &str,
+    conditions: &[String],
     globals: Vec<PathBuf>,
 ) -> Option<Resolution> {
     let mut split = request.splitn(if request.starts_with('@') { 3 } else { 2 }, '/');
@@ -352,7 +354,7 @@ fn package(
         let pkg_name = property(scope, pkg, "name")?;
         let value = property(scope, pkg, "exports")?;
         if !value.is_null_or_undefined() && string(scope, pkg_name).as_deref() == Some(&name) {
-            return exports(scope, value, dir, &subpath_key, mode);
+            return exports(scope, value, dir, &subpath_key, mode, conditions);
         }
     }
     for root in module_paths(dir).chain(globals) {
@@ -360,7 +362,7 @@ fn package(
         let pkg = manifest(scope, &folder)?;
         let value = property(scope, pkg, "exports")?;
         if !value.is_null_or_undefined() {
-            return exports(scope, value, &folder, &subpath_key, mode);
+            return exports(scope, value, &folder, &subpath_key, mode, conditions);
         }
         let found = if mode == "require" {
             candidate(scope, &root.join(request), request.ends_with('/'))?
@@ -385,19 +387,32 @@ pub fn dispatch<'s>(
     let input = string(scope, args.get(2))?;
     let path = Path::new(&input);
     match mode.as_str() {
-        "type" => {
-            let esm = input.ends_with(".mjs")
-                || (input.ends_with(".js") && {
-                    if let Some((_, pkg)) =
-                        package_scope(scope, path.parent().unwrap_or(Path::new(".")))?
-                    {
-                        let kind = property(scope, pkg, "type")?;
-                        string(scope, kind).as_deref() == Some("module")
-                    } else {
-                        false
-                    }
-                });
-            return Some(v8::Boolean::new(scope, esm).into());
+        "type" | "format" => {
+            let format = if input.ends_with(".mjs") {
+                Some("module")
+            } else if input.ends_with(".cjs") {
+                Some("commonjs")
+            } else if input.ends_with(".js")
+                && let Some((_, pkg)) =
+                    package_scope(scope, path.parent().unwrap_or(Path::new(".")))?
+            {
+                let kind = property(scope, pkg, "type")?;
+                match string(scope, kind).as_deref() {
+                    Some("module") => Some("module"),
+                    Some("commonjs") => Some("commonjs"),
+                    _ => None,
+                }
+            } else {
+                None
+            };
+            return Some(if mode == "type" {
+                v8::Boolean::new(scope, format == Some("module")).into()
+            } else {
+                match format {
+                    Some(kind) => js_string(scope, kind),
+                    None => v8::undefined(scope).into(),
+                }
+            });
         }
         "paths" => {
             let dir = absolute(&std::env::current_dir().ok()?, &input);
@@ -436,7 +451,14 @@ pub fn dispatch<'s>(
                 (path.is_file() && !input.ends_with('/')).then_some(path)
             })
         } else {
-            package(scope, &input, dir, &mode, globals)?
+            let conditions = if let Ok(array) = Local::<v8::Array>::try_from(args.get(5)) {
+                (0..array.length())
+                    .filter_map(|i| string(scope, array.get_index(scope, i)?))
+                    .collect()
+            } else {
+                vec!["node".into(), mode.clone()]
+            };
+            package(scope, &input, dir, &mode, &conditions, globals)?
         };
     let (code, message) = match resolved {
         Ok(Some(path)) => {
