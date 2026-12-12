@@ -577,7 +577,13 @@
   }
   builtins.http = {
     ...moduleFor('http:', Agent, httpAgent), Server, ServerResponse, IncomingMessage, ClientRequest,
-    STATUS_CODES: statuses, METHODS: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT'],
+    STATUS_CODES: statuses,
+    METHODS: [
+      'ACL', 'BIND', 'CHECKOUT', 'CONNECT', 'COPY', 'DELETE', 'GET', 'HEAD', 'LINK', 'LOCK',
+      'M-SEARCH', 'MERGE', 'MKACTIVITY', 'MKCALENDAR', 'MKCOL', 'MOVE', 'NOTIFY', 'OPTIONS',
+      'PATCH', 'POST', 'PROPFIND', 'PROPPATCH', 'PURGE', 'PUT', 'QUERY', 'REBIND', 'REPORT',
+      'SEARCH', 'SOURCE', 'SUBSCRIBE', 'TRACE', 'UNBIND', 'UNLINK', 'UNLOCK', 'UNSUBSCRIBE',
+    ],
     createServer: (options, listener) => new Server(typeof options === 'function' ? options : listener),
     setGlobalProxyFromEnv,
   };
