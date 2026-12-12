@@ -297,6 +297,28 @@ fs.writeFileSync('watched', 'longer');
 }
 
 #[test]
+fn watch_file_recreation_reports_last_present_stats() {
+    Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+fs.writeFileSync('watched', 'old');
+const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
+fs.watchFile('watched', { interval: 20 }, (current, previous) => {
+  assert.equal(previous.size, 3);
+  if (current.size === 0) fs.writeFileSync('watched', 'new!');
+  else {
+    assert.equal(current.size, 4);
+    fs.unwatchFile('watched');
+    clearTimeout(watchdog);
+  }
+});
+fs.unlinkSync('watched');
+"#,
+    );
+}
+
+#[test]
 fn async_hooks_tracks_resources_and_propagates_local_storage() {
     let fixture = Fixture::new();
     fixture.write(

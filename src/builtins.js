@@ -950,12 +950,14 @@
     if (entry === undefined) {
       const watcher = new EventEmitter();
       let previous = watchedStat(filename, bigint);
+      let lastPresent = previous;
       const timer = timers.setInterval(() => {
         const current = watchedStat(filename, bigint);
         if (current === null ? previous !== null : previous === null ||
           current.some((value, index) => index !== 2 && value !== previous[index])) {
-          const old = previous;
+          const old = previous ?? lastPresent;
           previous = current;
+          if (current !== null) lastPresent = current;
           watcher.emit('change', watchStats(current, bigint), watchStats(old, bigint));
         }
       }, interval);
