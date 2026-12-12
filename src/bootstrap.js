@@ -542,7 +542,7 @@
                 err.code = 'EAI_AGAIN';
                 err.syscall = 'getaddrinfo';
                 err.hostname = this._host;
-              } else if (/name or service not known|nodename nor servname|no address associated/i.test(err.message)) {
+              } else if (/name or service not known|nodename nor servname|no address associated|name does not resolve/i.test(err.message)) {
                 err.code = 'ENOTFOUND';
                 err.syscall = 'getaddrinfo';
                 err.hostname = this._host;

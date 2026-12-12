@@ -1644,6 +1644,7 @@
 
     setHeader(name, value) {
       this._headers[String(name).toLowerCase()] = [String(name), value];
+      return this;
     }
 
     getHeader(name) {
