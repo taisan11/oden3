@@ -661,6 +661,20 @@
       fileKinds.set(this, kind);
     }
   }
+  class BigIntStats {
+    constructor(fields) {
+      const [size, kind, atimeNs, mtimeNs, birthtimeNs, mode, dev, ino, nlink, uid, gid, rdev, blksize, blocks, ctimeNs] = fields;
+      const toMs = (ns) => ns / 1000000n;
+      Object.assign(this, { dev, mode, nlink, uid, gid, rdev, blksize, ino, size, blocks,
+        atimeMs: toMs(atimeNs), mtimeMs: toMs(mtimeNs), ctimeMs: toMs(ctimeNs), birthtimeMs: toMs(birthtimeNs),
+        atimeNs, mtimeNs, ctimeNs, birthtimeNs });
+      fileKinds.set(this, kind);
+    }
+    get atime() { return new Date(Number(this.atimeMs)); }
+    get mtime() { return new Date(Number(this.mtimeMs)); }
+    get ctime() { return new Date(Number(this.ctimeMs)); }
+    get birthtime() { return new Date(Number(this.birthtimeMs)); }
+  }
   class Dirent {
     constructor(name, type, path) {
       Object.assign(this, { name, parentPath: path, path });
@@ -668,7 +682,7 @@
     }
   }
   ['isFile', 'isDirectory', 'isSymbolicLink', 'isBlockDevice', 'isCharacterDevice', 'isFIFO', 'isSocket'].forEach((name, index) => {
-    for (const proto of [Stats.prototype, Dirent.prototype]) {
+    for (const proto of [Stats.prototype, BigIntStats.prototype, Dirent.prototype]) {
       Object.defineProperty(proto, name, { value() { return fileKinds.get(this) === index + 1; }, writable: true, configurable: true });
     }
   });
@@ -929,16 +943,7 @@
     }
   }
   function watchStats(fields, bigint) {
-    if (!bigint) return new Stats(fields ?? Array(15).fill(0));
-    const values = fields?.slice() ?? Array(15).fill(0n);
-    const times = [[2, 'atimeNs'], [3, 'mtimeNs'], [14, 'ctimeNs'], [4, 'birthtimeNs']];
-    for (const [index] of times) values[index] /= 1000000n;
-    const stats = new Stats(values.map(Number));
-    for (const [index, key] of ['size', null, 'atimeMs', 'mtimeMs', 'birthtimeMs', 'mode', 'dev', 'ino', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'blocks', 'ctimeMs'].entries()) {
-      if (key) stats[key] = values[index];
-    }
-    for (const [index, key] of times) stats[key] = fields?.[index] ?? 0n;
-    return stats;
+    return bigint ? new BigIntStats(fields ?? Array(15).fill(0n)) : new Stats(fields ?? Array(15).fill(0));
   }
   fs.watchFile = (name, options, listener) => {
     if (typeof options === 'function') [listener, options] = [options, undefined];

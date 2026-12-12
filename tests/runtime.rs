@@ -283,6 +283,10 @@ const fs = require('node:fs');
 fs.writeFileSync('watched', 'a');
 const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
 fs.watchFile('watched', { bigint: true, interval: 20 }, (current, previous) => {
+  assert.ok(!(current instanceof fs.Stats));
+  assert.equal(current.constructor.name, 'BigIntStats');
+  assert.ok(current.isFile());
+  assert.equal(current.mtime.getTime(), Number(current.mtimeMs));
   assert.equal(current.size, 6n);
   assert.equal(previous.size, 1n);
   assert.equal(typeof current.ino, 'bigint');
