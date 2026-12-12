@@ -29,7 +29,7 @@ On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **226/488 original fixtures pass** (200/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **237/500** pass. The remaining 263 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **232/488 original fixtures pass** (206/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **243/500** pass. The remaining 257 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ### Node.js main test port
 
