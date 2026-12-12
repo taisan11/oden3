@@ -707,6 +707,21 @@ fn http_server_listens_on_numeric_string_port() {
 }
 
 #[test]
+fn http_server_rejects_out_of_range_numeric_string_port() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const server = http.createServer();
+        assert.throws(() => {
+          server.listen('68536', '127.0.0.1', () => server.close());
+        }, { name: 'RangeError', code: 'ERR_SOCKET_BAD_PORT' });
+        assert(!server.listening);
+        "#,
+    );
+}
+
+#[test]
 fn http_incoming_message_starts_with_empty_headers_and_trailers() {
     Fixture::new().check(
         r#"

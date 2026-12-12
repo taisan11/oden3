@@ -1064,6 +1064,11 @@
           code: 'ERR_SERVER_ALREADY_LISTEN',
         });
       }
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw Object.assign(new RangeError('options.port must be an integer between 0 and 65535'), {
+          code: 'ERR_SOCKET_BAD_PORT',
+        });
+      }
       if (typeof cb === 'function') this.once('listening', cb);
       const info = host('net', 'listen', hostAddr, port);
       this._id = info.id;
