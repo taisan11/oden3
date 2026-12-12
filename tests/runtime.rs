@@ -1580,6 +1580,15 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
         assert.deepStrictEqual(Buffer.concat(pending), input);
         inflate.end(deflated.subarray(-4));
         await ended;
+        const reason = new Error('already aborted');
+        const options = { signal: AbortSignal.abort(reason) };
+        for (const stream of [zlib.createGzip(options), crypto.createHash('sha256', options),
+          crypto.createHmac('sha256', 'key', options)]) {
+          const error = await new Promise(resolve => stream.on('error', resolve));
+          assert.strictEqual(error.name, 'AbortError');
+          assert.strictEqual(error.code, 'ABORT_ERR');
+          assert.strictEqual(error.cause, reason);
+        }
         console.log('crypto and compression ok');
       })();
     "#,

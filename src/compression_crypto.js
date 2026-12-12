@@ -39,6 +39,7 @@
     #hmac;
     constructor(name, options, key) {
       super(options);
+      if (this.destroyed) return;
       this.#hmac = key !== undefined;
       this.#id = cryptoCall('new', algorithm(name), key);
       if (this.#id === null) throw codeError(Error, 'ERR_CRYPTO_INVALID_DIGEST', 'Digest method not supported');
@@ -73,7 +74,10 @@
       try { value = this.digest(); } catch (error) { return callback(error); }
       callback(null, value);
     }
-    _destroy(error, callback) { this.#dispose(); callback(error); }
+    _destroy(error, callback) {
+      if (#id in this) this.#dispose();
+      callback(error);
+    }
   }
   function randomBytes(size, callback) {
     integer(size, 'size', 0, sizeLimit);
@@ -160,6 +164,7 @@
     #id;
     constructor(kind, options) {
       super(options);
+      if (this.destroyed) return;
       this.#id = zlibCall('new', kind, level(options), outputLimit(options));
       zlibCleanup.register(this, this.#id, this);
     }
@@ -176,8 +181,10 @@
     _transform(chunk, encoding, callback) { this.#process(chunk, false, callback); }
     _flush(callback) { this.#process(empty, true, callback); }
     _destroy(error, callback) {
-      zlibCall('drop', this.#id);
-      zlibCleanup.unregister(this);
+      if (#id in this && this.#id !== undefined) {
+        zlibCall('drop', this.#id);
+        zlibCleanup.unregister(this);
+      }
       callback(error);
     }
     flush(kind, callback) {
