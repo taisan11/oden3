@@ -266,11 +266,11 @@
       return result;
     }
   }
+  const transferBuffer = ArrayBuffer.prototype.transfer;
   function structuredClone(value, options = {}) {
-    if (options.transfer !== undefined && Array.from(options.transfer).length) {
-      throw new DOMException('Transfer lists are not supported', 'DataCloneError');
-    }
-    return host('web', 'clone', value, DOMException);
+    const transfer = options?.transfer === undefined ? [] : [...options.transfer];
+    if (new Set(transfer).size !== transfer.length) throw new DOMException('Duplicate transferable', 'DataCloneError');
+    return host('web', 'clone', value, DOMException, transfer, transferBuffer);
   }
   const crypto = {
     getRandomValues(array) {
@@ -361,7 +361,12 @@
     [Symbol.iterator]() { return this.entries(); }
     forEach(callback, thisArg) { for (const [key, value] of this) callback.call(thisArg, value, key, this); }
     toString() { return this.#entries.map(([key, value]) => formEncode(key) + '=' + formEncode(value)).join('&'); }
-    static { bindSearchParams = (params, update) => { params.#update = update; }; }
+    static {
+      bindSearchParams = (params, update) => {
+        params.#update = update;
+        return (value) => { params.#entries = new URLSearchParams(value).#entries; };
+      };
+    }
   }
   class Blob {
     #bytes;

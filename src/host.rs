@@ -60,6 +60,14 @@ fn invoke<'s>(
             v8::Integer::new_from_unsigned(scope, count as u32).into()
         }
         "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
+        "endianness" => js_string(
+            scope,
+            if cfg!(target_endian = "little") {
+                "LE"
+            } else {
+                "BE"
+            },
+        ),
         "pid" => v8::Integer::new_from_unsigned(scope, std::process::id()).into(),
         "ppid" => {
             let status = fs::read_to_string("/proc/self/status").ok();

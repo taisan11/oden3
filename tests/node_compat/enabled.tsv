@@ -1,4 +1,20 @@
 # runner	path
+node	node/parallel/test-buffer-arraybuffer.js
+node	node/parallel/test-buffer-constants.js
+node	node/parallel/test-buffer-isascii.js
+node	node/parallel/test-buffer-isutf8.js
+node	node/parallel/test-buffer-new.js
+node	node/parallel/test-buffer-no-negative-allocation.js
+node	node/parallel/test-buffer-over-max-length.js
+node	node/parallel/test-buffer-slice.js
+node	node/parallel/test-buffer-zero-fill-cli.js
+node	node/parallel/test-buffer-zero-fill.js
+node	node/parallel/test-os-eol.js
+node	node/parallel/test-url-domain-ascii-unicode.js
+node	node/parallel/test-url-format-invalid-input.js
+node	node/parallel/test-url-format-whatwg.js
+node	node/parallel/test-url-urltooptions.js
+bun-esm	bun/url/url-format-whatwg.test.js
 node	node/parallel/test-event-emitter-error-monitor.js
 node	node/parallel/test-events-getmaxlisteners.js
 node	node/parallel/test-events-once.js

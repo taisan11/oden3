@@ -14,6 +14,17 @@ pub struct Web {
 }
 
 struct Serializer(Global<v8::Function>);
+fn clone_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    exception: Local<'s, v8::Function>,
+    message: Local<'s, Value>,
+) {
+    let name = js_string(scope, "DataCloneError");
+    if let Some(error) = exception.new_instance(scope, &[message, name]) {
+        scope.throw_exception(error.into());
+    }
+}
+
 impl v8::ValueSerializerImpl for Serializer {
     fn throw_data_clone_error<'s>(
         &self,
@@ -21,10 +32,7 @@ impl v8::ValueSerializerImpl for Serializer {
         message: Local<'s, v8::String>,
     ) {
         let exception = Local::new(scope, &self.0);
-        let name = js_string(scope, "DataCloneError");
-        if let Some(error) = exception.new_instance(scope, &[message.into(), name]) {
-            scope.throw_exception(error.into());
-        }
+        clone_error(scope, exception, message.into());
     }
 }
 
@@ -35,16 +43,48 @@ fn clone_value<'s>(
     scope: &mut PinScope<'s, '_>,
     value: Local<'s, Value>,
     exception: Local<'s, v8::Function>,
+    transfer: Local<'s, v8::Array>,
+    transfer_buffer: Local<'s, v8::Function>,
 ) -> Option<Local<'s, Value>> {
     let context = scope.get_current_context();
+    let mut buffers = Vec::new();
+    for i in 0..transfer.length() {
+        let entry = transfer.get_index(scope, i)?;
+        if let Ok(buffer) = Local::<v8::ArrayBuffer>::try_from(entry)
+            && buffer.is_detachable()
+            && !buffer.was_detached()
+        {
+            buffers.push(buffer);
+        } else {
+            let message = js_string(scope, "Value is not a transferable ArrayBuffer");
+            clone_error(scope, exception, message);
+            return None;
+        }
+    }
     let serialized = {
         let delegate = Serializer(Global::new(scope, exception));
         let serializer = v8::ValueSerializer::new(scope, Box::new(delegate));
+        for (index, buffer) in buffers.iter().enumerate() {
+            serializer.transfer_array_buffer(index as u32, *buffer);
+        }
         serializer.write_header();
         serializer.write_value(context, value).filter(|ok| *ok)?;
         serializer.release()
     };
+    if buffers.iter().any(|buffer| buffer.was_detached()) {
+        let message = js_string(scope, "ArrayBuffer is detached");
+        clone_error(scope, exception, message);
+        return None;
+    }
+    let mut received = Vec::new();
+    for buffer in buffers {
+        let replacement = transfer_buffer.call(scope, buffer.into(), &[])?;
+        received.push(Local::<v8::ArrayBuffer>::try_from(replacement).ok()?);
+    }
     let deserializer = v8::ValueDeserializer::new(scope, Box::new(Deserializer), &serialized);
+    for (index, buffer) in received.into_iter().enumerate() {
+        deserializer.transfer_array_buffer(index as u32, buffer);
+    }
     deserializer.read_header(context).filter(|ok| *ok)?;
     deserializer.read_value(context)
 }
@@ -56,7 +96,13 @@ pub fn dispatch<'s>(
     let op = string(scope, args.get(1))?;
     let value = args.get(2);
     match op.as_str() {
-        "clone" => clone_value(scope, value, args.get(3).try_into().ok()?),
+        "clone" => clone_value(
+            scope,
+            value,
+            args.get(3).try_into().ok()?,
+            args.get(4).try_into().ok()?,
+            args.get(5).try_into().ok()?,
+        ),
         "random" => {
             let mut data = vec![0; value.uint32_value(scope)?.min(65536) as usize];
             if let Err(error) = getrandom::fill(&mut data) {

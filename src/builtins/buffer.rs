@@ -129,6 +129,16 @@ pub fn dispatch<'s>(
     let input = args.get(2);
     let extra = args.get(3);
     match op.as_str() {
+        "maxStringLength" => Some(v8::Number::new(scope, v8::String::MAX_LENGTH as f64).into()),
+        "isAscii" | "isUtf8" => {
+            let input = bytes(input)?;
+            let result = if op == "isAscii" {
+                input.is_ascii()
+            } else {
+                std::str::from_utf8(&input).is_ok()
+            };
+            Some(v8::Boolean::new(scope, result).into())
+        }
         "encode" => {
             let kind = extra.to_string(scope)?.to_rust_string_lossy(scope);
             let input = input.to_string(scope)?;
