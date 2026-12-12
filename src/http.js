@@ -331,6 +331,7 @@
       this.socket.end(Buffer.concat([Buffer.from(start + this.headers.lines() + '\r\n', 'latin1'),
         hasBody ? body : Buffer.alloc(0)]), (reason) => {
         callback(reason);
+        if (!reason && this.req.readableFlowing === null && !this.req.readableDidRead) this.req.resume();
         if (reason || this.req[bodyComplete]) this.socket.destroy();
         else this.req.once(bodyComplete, () => this.socket.destroy());
       });

@@ -902,6 +902,37 @@ fn http_server_drains_upload_after_early_final_response() {
 }
 
 #[test]
+fn http_server_discards_unread_upload_after_early_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('unread request did not end'); }, 2000);
+        const body = Buffer.alloc(65536);
+        let client;
+        const server = http.createServer((req, res) => {
+          req.on('end', () => {
+            assert.equal(req.readableLength, 0);
+            clearTimeout(deadline);
+            client.destroy();
+            server.close();
+          });
+          res.end('ok');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect({
+            port: server.address().port, host: '127.0.0.1', allowHalfOpen: true,
+          }, () => client.write(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' + body.length + '\r\n\r\n',
+          ));
+          client.once('data', () => client.write(body));
+        });
+        "#,
+    );
+}
+
+#[test]
 fn net_server_closes_after_unread_socket_reaches_eof() {
     Fixture::new().check(
         r#"
