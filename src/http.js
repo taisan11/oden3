@@ -172,12 +172,18 @@
       socket.removeListener('data', read);
       socket.removeListener('end', ended);
       socket.removeListener('error', failed);
+      socket.removeListener('close', closed);
     };
     function finish() { cleanup(); message?.end(); }
+    function closed() { failed(hangUp()); }
     function failed(reason) {
       if (finished) return;
       cleanup();
-      if (message) message.destroy(reason);
+      if (request && message) {
+        message.aborted = true;
+        message.emit('aborted');
+        message.destroy(message.listenerCount('error') ? reason : undefined);
+      } else if (message) message.destroy(reason);
       else onError(reason);
     }
     function ended() {
@@ -252,10 +258,12 @@
     socket.on('data', read);
     socket.once('end', ended);
     socket.once('error', failed);
+    if (request) socket.once('close', closed);
     return cleanup;
   }
 
   class IncomingMessage extends PassThrough {
+    aborted = false;
     constructor(socket, headers, rawHeaders) {
       super();
       this.socket = this.connection = socket;

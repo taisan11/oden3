@@ -640,6 +640,30 @@ fn client_proxy_routing_restores_configuration_and_honors_bypass() {
 }
 
 #[test]
+fn interrupted_http_upload_does_not_exit_the_server() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('request did not close'); }, 2000);
+        const server = http.createServer((req) => {
+          let aborted = false;
+          req.on('aborted', () => { aborted = req.aborted; });
+          req.on('close', () => {
+            check(aborted, 'aborted before close');
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1');
+          client.end('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nx');
+          client.resume();
+        });
+        "#,
+    );
+}
+
+#[test]
 fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     let fixture = Fixture::new();
     fixture.write("message.cjs", "module.exports = 'hello';");
