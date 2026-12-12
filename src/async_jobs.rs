@@ -30,6 +30,7 @@ impl Jobs {
         Ok(Self {
             runtime: runtime::Builder::new_current_thread()
                 .enable_time()
+                .enable_io()
                 .build()?,
             sender,
             receiver,

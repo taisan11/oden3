@@ -1,4 +1,7 @@
 # runner	path
+wpt	node/wpt/encoding/api-basics.any.js
+wpt	node/wpt/url/urlsearchparams-append.any.js
+node	node/parallel/test-event-target.js
 node	node/parallel/test-fs-buffertype-writesync.js
 node	node/parallel/test-fs-existssync-false.js
 node	node/parallel/test-fs-fsync.js

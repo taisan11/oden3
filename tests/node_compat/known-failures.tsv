@@ -41,9 +41,8 @@ node	node/parallel/test-event-emitter-error-monitor.js	missing-api	TypeError: Ev
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-event-emitter-prepend.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
-node	node/parallel/test-event-target.js	missing-api	ReferenceError: Event is not defined
 node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-events-getmaxlisteners.js	missing-api	ReferenceError: EventTarget is not defined
+node	node/parallel/test-events-getmaxlisteners.js	missing-api	TypeError: The "emitter" argument must be an instance of EventEmitter. Received an instance of EventTarget
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-once.js	behavior-mismatch	Error: kaboom
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from

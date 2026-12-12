@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch) {
   'use strict';
 
   const ticks = [];
@@ -178,6 +178,13 @@
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer);
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
+  const web = makeWeb(host, timers, Buffer);
+  Object.assign(globalThis, web.globals);
+  installStreams();
+  Object.assign(globalThis, makeFetch(host, web));
+  builtins.url.URLSearchParams = URLSearchParams;
+  builtins.url.bindSearchParams(web.bindSearchParams);
+  delete builtins.url.bindSearchParams;
 
   const cache = Object.create(null);
   let main;
