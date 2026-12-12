@@ -376,6 +376,11 @@ fn small_node_builtins() {
       assert.strictEqual(path.win32.normalize('C:/one/../two'), 'C:\\two');
       assert.strictEqual(path.win32.relative('C:/one', 'c:/two'), '..\\two');
       assert.strictEqual(path.win32.join('\\\\server\\share', 'one', '..', 'two'), '\\\\server\\share\\two');
+      assert.strictEqual(path.posix.normalize('a//\ud800/./name'), 'a/\ud800/name');
+      assert.strictEqual(path.posix.basename('/x/\ud800.ext', '.ext'), '\ud800');
+      assert.strictEqual(path.win32.win32, path.win32);
+      assert.deepStrictEqual(path.win32.parse('C:/a/\ud800.txt'),
+        { root: 'C:/', dir: 'C:/a', base: '\ud800.txt', name: '\ud800', ext: '.txt' });
       const parsed = qs.parse('__proto__=safe&a=one+two&a=%ff');
       assert.strictEqual(Object.getPrototypeOf(parsed), null);
       assert.deepStrictEqual(parsed.a, ['one two', '�']);

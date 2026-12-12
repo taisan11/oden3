@@ -5,166 +5,32 @@
     if (typeof value !== 'string') throw new TypeError('Expected a string');
     return value;
   }
-  function normalizeParts(value, allowAboveRoot) {
-    const parts = [];
-    for (const part of value.split('/')) {
-      if (part === '' || part === '.') continue;
-      if (part === '..') {
-        if (parts.length && parts.at(-1) !== '..') parts.pop();
-        else if (allowAboveRoot) parts.push('..');
-      } else parts.push(part);
-    }
-    return parts.join('/');
+  function makePath(windows) {
+    const call = (op, value, extra) => host('path', windows, op, value, extra);
+    const sep = windows ? '\\' : '/';
+    return {
+      sep, delimiter: windows ? ';' : ':',
+      normalize: (value) => call('normalize', value),
+      resolve: (...values) => call('resolve', values),
+      dirname: (value) => call('dirname', value),
+      basename: (value, suffix) => call('basename', value, suffix),
+      extname: (value) => call('extname', value),
+      isAbsolute: (value) => call('isAbsolute', value),
+      join: (...values) => call('join', values),
+      relative: (from, to) => call('relative', from, to),
+      parse: (value) => call('parse', value),
+      format({ root = '', dir = '', base, name = '', ext = '' }) {
+        const folder = dir || root;
+        const file = base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext;
+        return windows ? folder + (folder && folder !== root ? sep : '') + file :
+          folder ? folder + (folder === root ? '' : sep) + file : file;
+      },
+      toNamespacedPath: (value) => windows && typeof value === 'string' && value ? call('namespace', value) : value,
+    };
   }
-  function normalize(value) {
-    str(value);
-    const absolute = value.startsWith('/');
-    let normalized = normalizeParts(value, !absolute);
-    if (!normalized && !absolute) normalized = '.';
-    if (normalized && value.endsWith('/')) normalized += '/';
-    return (absolute ? '/' : '') + normalized;
-  }
-  function resolve(...values) {
-    let joined = '';
-    for (let i = values.length - 1; i >= -1; i--) {
-      const value = i < 0 ? host('cwd') : str(values[i]);
-      if (!value) continue;
-      joined = value + '/' + joined;
-      if (value.startsWith('/')) break;
-    }
-    return '/' + normalizeParts(joined, false);
-  }
-  function dirname(value) {
-    str(value);
-    let end = value.length;
-    while (end > 0 && value[end - 1] === '/') end--;
-    const sep = end ? value.lastIndexOf('/', end - 1) : -1;
-    if (sep === 1 && value.startsWith('//')) return '//';
-    if (sep <= 0) return value.startsWith('/') ? '/' : '.';
-    return value.slice(0, sep);
-  }
-  function basename(value, suffix) {
-    str(value);
-    const base = /[^/]+(?=\/*$)/.exec(value)?.[0] ?? '';
-    if (suffix === undefined) return base;
-    str(suffix);
-    if (value === suffix) return '';
-    return suffix && suffix !== base && base.endsWith(suffix) ? base.slice(0, -suffix.length) : base;
-  }
-  function extname(value) {
-    const base = basename(value);
-    const dot = base.lastIndexOf('.');
-    return dot <= 0 || base === '..' ? '' : base.slice(dot);
-  }
-  const path = {
-    sep: '/', delimiter: ':', normalize, resolve, dirname, basename, extname,
-    isAbsolute: (value) => str(value).startsWith('/'),
-    join: (...values) => normalize(values.map(str).filter(Boolean).join('/')),
-    relative(from, to) {
-      const a = resolve(from).slice(1).split('/').filter(Boolean);
-      const b = resolve(to).slice(1).split('/').filter(Boolean);
-      let i = 0;
-      while (i < a.length && i < b.length && a[i] === b[i]) i++;
-      return a.slice(i).map(() => '..').concat(b.slice(i)).join('/');
-    },
-    parse(value) {
-      str(value);
-      const base = basename(value);
-      const root = value.startsWith('/') ? '/' : '';
-      const end = value.lastIndexOf(base) - 1;
-      const dir = end > 0 ? value.slice(0, end) : root;
-      const ext = value === '/..' ? '.' : extname(base);
-      return { root, dir, base, ext, name: base.slice(0, base.length - ext.length) };
-    },
-    format({ root = '', dir = '', base, name = '', ext = '' }) {
-      const folder = dir || root;
-      const file = base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext;
-      return folder ? folder + (folder === root ? '' : '/') + file : file;
-    },
-  };
-  path.posix = path;
-  path.toNamespacedPath = (value) => value;
-
-  function windowsParts(value) {
-    value = str(value).replaceAll('/', '\\');
-    const unc = /^\\\\[^\\]+\\+[^\\]+/.exec(value);
-    const drive = /^[A-Za-z]:/.exec(value);
-    const device = (unc?.[0] || drive?.[0] || '').replace(/\\{2,}/g, (slashes, offset) => offset === 0 ? '\\\\' : '\\');
-    const rest = value.slice((unc || drive)?.[0].length ?? 0);
-    const absolute = unc !== null || rest.startsWith('\\');
-    return { device, absolute, root: device + (absolute ? '\\' : ''), rest };
-  }
-  const win32 = {
-    sep: '\\', delimiter: ';', posix: path,
-    isAbsolute: (value) => windowsParts(value).absolute,
-    normalize(value) {
-      const { device, absolute, root, rest } = windowsParts(value);
-      let body = normalizeParts(rest.replaceAll('\\', '/'), !absolute).replaceAll('/', '\\');
-      if (!body && !absolute) body = '.';
-      if (body && /[\\/]$/.test(value)) body += '\\';
-      if (!device && !absolute && /^[A-Za-z]:/.test(body)) body = '.\\' + body;
-      return root + body;
-    },
-    join(...values) {
-      const parts = values.map(str).filter(Boolean);
-      const joined = parts.join('\\');
-      return win32.normalize(/^[\\/]{2}[^\\/]/.test(parts[0]) ? joined : joined.replace(/^[\\/]{2,}/, '\\'));
-    },
-    resolve(...values) {
-      let device = '';
-      let absolute = false;
-      let rest = '';
-      for (let i = values.length - 1; i >= -1; i--) {
-        const { device: candidate, absolute: rooted, rest: tail } = windowsParts(i < 0 ? host('cwd') : values[i]);
-        if (candidate && device && candidate.toLowerCase() !== device.toLowerCase()) continue;
-        if (candidate && !device) device = candidate;
-        if (!absolute) {
-          rest = tail + '\\' + rest;
-          absolute = rooted;
-        }
-        if (absolute && device) break;
-      }
-      return device + (absolute || device ? '\\' : '') +
-        normalizeParts(rest.replaceAll('\\', '/'), !(absolute || device)).replaceAll('/', '\\');
-    },
-    basename(value, suffix) {
-      return basename(windowsParts(value).rest.replaceAll('\\', '/'), suffix);
-    },
-    extname(value) { return extname(win32.basename(value)); },
-    dirname(value) {
-      const parsed = win32.parse(value);
-      return parsed.dir || '.';
-    },
-    parse(value) {
-      const { root, rest } = windowsParts(value);
-      const body = rest.replace(/^\\/, '').replace(/\\+$/, '');
-      const index = body.lastIndexOf('\\');
-      const base = body.slice(index + 1);
-      const ext = extname(base);
-      const pathStart = value.slice(0, value.length - rest.length + (rest.startsWith('\\') ? 1 : 0));
-      const dir = index < 0 ? root : pathStart + value.slice(pathStart.length, pathStart.length + index);
-      return { root: root && (pathStart || root), dir, base, ext, name: base.slice(0, base.length - ext.length) };
-    },
-    format({ root = '', dir = '', base, name = '', ext = '' }) {
-      const folder = dir || root;
-      return folder + (folder && folder !== root ? '\\' : '') +
-        (base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext);
-    },
-    relative(from, to) {
-      const a = win32.resolve(from).split('\\');
-      const b = win32.resolve(to).split('\\');
-      let i = 0;
-      while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++;
-      return i === 0 ? b.join('\\') : a.slice(i).filter(Boolean).map(() => '..').concat(b.slice(i).filter(Boolean)).join('\\');
-    },
-    toNamespacedPath(value) {
-      if (typeof value !== 'string' || !value) return value;
-      const resolved = win32.resolve(value);
-      if (/^\\\\[^?.]/.test(resolved)) return '\\\\?\\UNC\\' + resolved.slice(2);
-      if (/^[A-Za-z]:\\/.test(resolved)) return '\\\\?\\' + resolved;
-      return value;
-    },
-  };
+  const path = makePath(false);
+  const win32 = makePath(true);
+  path.posix = win32.posix = path;
   path.win32 = win32.win32 = win32;
 
   function unescapeQuery(value) {

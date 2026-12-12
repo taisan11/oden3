@@ -1,3 +1,4 @@
+mod builtins;
 mod esm;
 mod host;
 mod subprocess;
