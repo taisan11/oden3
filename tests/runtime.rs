@@ -993,6 +993,37 @@ fn filesystem_read_stream_carries_utf8_across_chunks() {
 }
 
 #[test]
+#[cfg(unix)]
+fn filesystem_buffer_paths_keep_non_utf8_bytes() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let f = Fixture::new();
+    fs::write(f.0.join(OsStr::from_bytes(b"raw-\xff")), "content").unwrap();
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const source = Buffer.from([114, 97, 119, 45, 255]);
+      const dest = Buffer.from([110, 101, 119, 45, 254]);
+      assert.strictEqual(fs.readFileSync(source, 'utf8'), 'content');
+      assert.strictEqual(fs.existsSync(source), true);
+      assert.throws(() => fs.statSync(Buffer.from([0])), { code: 'ERR_INVALID_ARG_VALUE' });
+      (async () => {
+        await fs.promises.rename(source, dest);
+        assert.strictEqual(fs.existsSync(source), false);
+        assert.strictEqual(await fs.promises.readFile(dest, 'utf8'), 'content');
+        console.log('buffer paths ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "buffer paths ok\n");
+    assert_eq!(
+        fs::read_to_string(f.0.join(OsStr::from_bytes(b"new-\xfe"))).unwrap(),
+        "content"
+    );
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(

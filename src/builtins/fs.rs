@@ -1,6 +1,6 @@
 use crate::{
     Runtime,
-    host::{byte_array, bytes, first_missing_dir, string},
+    host::{byte_array, bytes, string},
     js_string,
 };
 use std::{
@@ -14,7 +14,10 @@ use std::{
 use v8::{Global, Local, PinScope, Value};
 
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::{
+    ffi::{OsStrExt, OsStringExt},
+    fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
+};
 
 #[cfg(unix)]
 const OPEN: [i32; 9] = [
@@ -57,12 +60,12 @@ impl Files {
 }
 
 enum Target {
-    Path(String),
+    Path(PathBuf),
     Fd(Option<Descriptor>),
 }
 
 impl Target {
-    fn path(&self) -> Option<&str> {
+    fn path(&self) -> Option<&Path> {
         match self {
             Self::Path(path) => Some(path),
             Self::Fd(_) => None,
@@ -188,7 +191,7 @@ fn timestamp(seconds: f64) -> io::Result<SystemTime> {
     .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
 }
 
-fn list(path: &str) -> io::Result<Output> {
+fn list(path: &Path) -> io::Result<Output> {
     let mut entries = fs::read_dir(path)?
         .map(|entry| {
             let entry = entry?;
@@ -329,10 +332,10 @@ fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
     fs::copy(from, to).map(|_| ())
 }
 
-fn access(path: &str, mode: u32) -> io::Result<()> {
+fn access(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     {
-        let path = std::ffi::CString::new(path)?;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
         // The CString owns the null-terminated pathname for the duration of access().
         if unsafe { libc::access(path.as_ptr(), mode as i32) } != 0 {
             return Err(io::Error::last_os_error());
@@ -345,7 +348,7 @@ fn access(path: &str, mode: u32) -> io::Result<()> {
     Ok(())
 }
 
-fn chmod(path: &str, mode: u32) -> io::Result<()> {
+fn chmod(path: &Path, mode: u32) -> io::Result<()> {
     #[cfg(unix)]
     let permissions = fs::Permissions::from_mode(mode);
     #[cfg(not(unix))]
@@ -357,17 +360,15 @@ fn chmod(path: &str, mode: u32) -> io::Result<()> {
     fs::set_permissions(path, permissions)
 }
 
-fn mkdtemp(path: &str) -> io::Result<Output> {
-    let full = Path::new(path);
-    let trailing = path.ends_with(std::path::is_separator);
+fn mkdtemp(path: &Path) -> io::Result<Output> {
+    let text = path.to_string_lossy();
+    let trailing = text.ends_with(std::path::is_separator);
     let (dir, prefix) = if trailing {
-        (full, "")
+        (path, std::ffi::OsStr::new(""))
     } else {
         (
-            full.parent().unwrap_or(Path::new("")),
-            full.file_name()
-                .and_then(|part| part.to_str())
-                .unwrap_or(""),
+            path.parent().unwrap_or(Path::new("")),
+            path.file_name().unwrap_or_default(),
         )
     };
     let tmp = tempfile::Builder::new()
@@ -379,7 +380,7 @@ fn mkdtemp(path: &str) -> io::Result<Output> {
             dir
         })?;
     let tail = tmp.path().file_name().unwrap().to_string_lossy();
-    let name = format!("{path}{}", &tail[prefix.len()..]);
+    let name = format!("{text}{}", &tail[prefix.to_string_lossy().len()..]);
     let _ = tmp.keep();
     Ok(Output::Text(name))
 }
@@ -489,6 +490,17 @@ fn finish<'s>(
     Some(Ok(value))
 }
 
+fn path_argument(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<PathBuf> {
+    if value.is_uint8_array() {
+        let bytes = bytes(scope, value)?;
+        #[cfg(unix)]
+        return Some(std::ffi::OsString::from_vec(bytes).into());
+        #[cfg(not(unix))]
+        return Some(String::from_utf8_lossy(&bytes).as_ref().into());
+    }
+    string(scope, value).map(PathBuf::from)
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -508,6 +520,10 @@ pub fn dispatch<'s>(
     }
     let asynchronous = args.get(2).is_true();
     let from = args.get(3);
+    if op == "exists" {
+        let exists = path_argument(scope, from)?.exists();
+        return Some(v8::Boolean::new(scope, exists).into());
+    }
     let target = if from.is_number() {
         let fd = from.uint32_value(scope)?;
         let files = &mut scope.get_slot_mut::<Runtime>()?.files.handles;
@@ -517,10 +533,10 @@ pub fn dispatch<'s>(
             files.get(&fd).cloned()
         })
     } else {
-        Target::Path(string(scope, from)?)
+        Target::Path(path_argument(scope, from)?)
     };
     let dest = matches!(op.as_str(), "rename" | "symlink" | "copyfile" | "cp")
-        .then(|| string(scope, args.get(4)))
+        .then(|| path_argument(scope, args.get(4)))
         .flatten();
     let flags = if matches!(
         op.as_str(),
@@ -571,11 +587,11 @@ pub fn dispatch<'s>(
         op => op,
     }
     .to_owned();
-    let path = target.path().map(str::to_owned);
+    let path = target.path().map(Path::to_owned);
     let job = move || {
         let execute = || -> io::Result<Output> {
-            let p = path.as_deref().unwrap_or("");
-            let d = dest.as_deref().unwrap_or("");
+            let p = path.as_deref().unwrap_or(Path::new(""));
+            let d = dest.as_deref().unwrap_or(Path::new(""));
             match op.as_str() {
                 "open" => target.open(flags, mode).map(Output::Opened),
                 "close" => target.with_file(|_| Ok(Output::Unit)),
@@ -615,14 +631,24 @@ pub fn dispatch<'s>(
                 "fstat" => target.with_file(|f| f.metadata().map(Output::Stats)),
                 "readdir" | "opendir" => list(p),
                 "mkdir" => {
-                    let first = recursive.then(|| first_missing_dir(p)).flatten();
+                    let first = recursive
+                        .then(|| {
+                            p.ancestors()
+                                .take_while(|parent| {
+                                    !parent.as_os_str().is_empty() && !parent.exists()
+                                })
+                                .last()
+                        })
+                        .flatten();
                     let mut builder = fs::DirBuilder::new();
                     builder.recursive(recursive);
                     #[cfg(unix)]
                     std::os::unix::fs::DirBuilderExt::mode(&mut builder, mode);
-                    builder
-                        .create(p)
-                        .map(|_| first.map_or(Output::Unit, Output::Text))
+                    builder.create(p).map(|_| {
+                        first.map_or(Output::Unit, |p| {
+                            Output::Text(p.to_string_lossy().into_owned())
+                        })
+                    })
                 }
                 "rmdir" if !recursive => fs::remove_dir(p).map(|_| Output::Unit),
                 "rmdir" | "rm" => {
@@ -657,12 +683,11 @@ pub fn dispatch<'s>(
                         }
                         result.map(|_| Output::Unit)
                     } else {
-                        copy_file(Path::new(p), Path::new(d)).map(|_| Output::Unit)
+                        copy_file(p, d).map(|_| Output::Unit)
                     }
                 }
-                "cp" => copy(Path::new(p), Path::new(d), recursive, flag, exclusive)
-                    .map(|_| Output::Unit),
-                "symlink" => link(Path::new(p), Path::new(d), flag).map(|_| Output::Unit),
+                "cp" => copy(p, d, recursive, flag, exclusive).map(|_| Output::Unit),
+                "symlink" => link(p, d, flag).map(|_| Output::Unit),
                 "readlink" => fs::read_link(p).map(path_text),
                 "realpath" => fs::canonicalize(p).map(path_text),
                 "access" => access(p, mode).map(|_| Output::Unit),
@@ -689,8 +714,8 @@ pub fn dispatch<'s>(
         let result = execute();
         result.map_err(|cause| Error {
             op: syscall,
-            path,
-            dest,
+            path: path.map(|path| path.to_string_lossy().into_owned()),
+            dest: dest.map(|path| path.to_string_lossy().into_owned()),
             cause,
         })
     };

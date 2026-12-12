@@ -473,9 +473,9 @@
   }
   function filePath(value) {
     if (value instanceof URL) value = fileURLToPath(value);
-    if (Buffer.isBuffer(value)) value = value.toString();
-    if (typeof value !== 'string') throw invalidArgumentValue('path', 'of type string or an instance of Buffer or URL', value);
-    if (value.includes('\0')) throw Object.assign(new TypeError('Path must be a string without null bytes'), { code: 'ERR_INVALID_ARG_VALUE' });
+    const buffer = Buffer.isBuffer(value);
+    if (!buffer && typeof value !== 'string') throw invalidArgumentValue('path', 'of type string or an instance of Buffer or URL', value);
+    if (value.includes(buffer ? 0 : '\0')) throw Object.assign(new TypeError('Path must be a string without null bytes'), { code: 'ERR_INVALID_ARG_VALUE' });
     return value;
   }
   function fileNumber(name, value, min = 0, max = Number.MAX_SAFE_INTEGER) {
@@ -693,7 +693,7 @@
   const promises = { constants, async open(...args) { return new FileHandle(await fileMethods.open(true, ...args)); } };
   function existsSync(filename) {
     try {
-      return host('exists', filePath(filename));
+      return fsCall('exists', false, filePath(filename));
     } catch {
       return false;
     }

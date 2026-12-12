@@ -2,7 +2,6 @@ use crate::{Runtime, js_string, origin, subprocess, throw_error};
 use std::{
     fs,
     io::{self, Write},
-    path::Path,
 };
 use v8::{Local, PinScope, Value};
 
@@ -241,10 +240,6 @@ fn invoke<'s>(
             });
             v8::Integer::new(scope, kind).into()
         }
-        "exists" => {
-            let path = string(scope, value)?;
-            v8::Boolean::new(scope, Path::new(&path).exists()).into()
-        }
         "read" => {
             let path = string(scope, value)?;
             match fs::read(&path) {
@@ -431,12 +426,4 @@ pub(crate) fn file_error<'s>(
         object.create_data_property(scope, path_key.try_into().unwrap(), path);
     }
     error
-}
-
-pub(crate) fn first_missing_dir(path: &str) -> Option<String> {
-    Path::new(path)
-        .ancestors()
-        .take_while(|parent| !parent.as_os_str().is_empty() && !parent.exists())
-        .last()
-        .map(|parent| parent.to_string_lossy().into_owned())
 }
