@@ -13,7 +13,7 @@ use hyper::{
 };
 use hyper_util::rt::{TokioIo, TokioTimer};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     convert::Infallible,
     io,
     net::{SocketAddr, TcpListener},
@@ -68,14 +68,20 @@ struct Exchange {
 }
 
 struct Upload {
-    body: Mutex<Option<Incoming>>,
+    body: Mutex<UploadBody>,
     discard: CancellationToken,
 }
 
+#[derive(Default)]
+struct UploadBody {
+    incoming: Option<Incoming>,
+    buffered: VecDeque<Bytes>,
+    failed: bool,
+}
+
 impl Upload {
-    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
-        let mut body = self.body.lock().await;
-        while let Some(incoming) = body.as_mut() {
+    async fn frame(&self, body: &mut UploadBody) -> io::Result<Option<Bytes>> {
+        while let Some(incoming) = body.incoming.as_mut() {
             let frame = tokio::select! {
                 biased;
                 _ = self.discard.cancelled() => None,
@@ -86,23 +92,45 @@ impl Upload {
                     if let Ok(data) = frame.into_data()
                         && !data.is_empty()
                     {
-                        return Ok(Some(data.to_vec()));
+                        return Ok(Some(data));
                     }
                 }
                 Some(Err(error)) => {
-                    *body = None;
+                    body.incoming = None;
+                    body.failed = true;
                     return Err(io::Error::other(error));
                 }
-                None => *body = None,
+                None => body.incoming = None,
             }
         }
         Ok(None)
     }
 
+    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        let mut body = self.body.lock().await;
+        if self.discard.is_cancelled() {
+            return Ok(None);
+        }
+        let chunk = match body.buffered.pop_front() {
+            Some(chunk) => Some(chunk),
+            None => self.frame(&mut body).await?,
+        };
+        Ok(chunk.map(|chunk| chunk.to_vec()))
+    }
+
+    async fn complete_at_eof(&self) -> bool {
+        let mut body = self.body.lock().await;
+        // Only bytes already in the socket or Hyper can remain after TCP EOF.
+        while let Ok(Some(chunk)) = self.frame(&mut body).await {
+            body.buffered.push_back(chunk);
+        }
+        !body.failed
+    }
+
     fn discard(&self) {
         self.discard.cancel();
         if let Ok(mut body) = self.body.try_lock() {
-            *body = None;
+            *body = UploadBody::default();
         }
     }
 }
@@ -172,6 +200,7 @@ async fn exchange(
     address: SocketAddr,
     incoming: mpsc::Sender<Exchange>,
     disconnected: CancellationToken,
+    read_eof: CancellationToken,
 ) -> Result<Response<Download>, Infallible> {
     let (parts, body) = request.into_parts();
     if parts.method == Method::CONNECT {
@@ -183,13 +212,30 @@ async fn exchange(
     let upload = (!matches!(parts.method, Method::GET | Method::HEAD) && !body.is_end_stream())
         .then(|| {
             Arc::new(Upload {
-                body: Mutex::new(Some(body)),
+                body: Mutex::new(UploadBody {
+                    incoming: Some(body),
+                    ..UploadBody::default()
+                }),
                 discard: CancellationToken::new(),
             })
         });
     let (send, recv) = oneshot::channel();
     let closed = CancellationToken::new();
     let guard = closed.clone().drop_guard();
+    if let Some(upload) = upload.clone() {
+        let disconnected = disconnected.clone();
+        let closed = closed.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = closed.cancelled() => {}
+                _ = read_eof.cancelled() => {
+                    if !upload.complete_at_eof().await {
+                        disconnected.cancel();
+                    }
+                }
+            }
+        });
+    }
     let exchange = Exchange {
         url,
         method: parts.method,
@@ -211,22 +257,38 @@ async fn exchange(
 }
 
 #[cfg(unix)]
-async fn peer_error(socket: std::net::TcpStream) -> io::Result<()> {
+async fn peer_error(socket: std::net::TcpStream, read_eof: CancellationToken) -> io::Result<()> {
     use tokio::io::unix::AsyncFd;
 
     // SAFETY: this registration owns the cloned socket and its descriptor cannot change.
-    let socket = unsafe { AsyncFd::register_with_interest(socket, Interest::ERROR)? };
-    let _event = socket.ready(Interest::ERROR).await?;
-    Ok(())
+    let interest = Interest::READABLE | Interest::ERROR;
+    let socket = unsafe { AsyncFd::register_with_interest(socket, interest)? };
+    loop {
+        let mut event = socket.ready(interest).await?;
+        if event.ready().is_error() {
+            return Ok(());
+        }
+        if event.ready().is_read_closed() {
+            read_eof.cancel();
+            let _event = socket.ready(Interest::ERROR).await?;
+            return Ok(());
+        }
+        event.clear_ready();
+    }
 }
 
 #[cfg(not(unix))]
-async fn peer_error(socket: std::net::TcpStream) -> io::Result<()> {
+async fn peer_error(socket: std::net::TcpStream, read_eof: CancellationToken) -> io::Result<()> {
     let socket = tokio::net::TcpStream::from_std(socket)?;
     loop {
-        let ready = socket.ready(Interest::WRITABLE | Interest::ERROR).await?;
+        let ready = socket
+            .ready(Interest::READABLE | Interest::WRITABLE | Interest::ERROR)
+            .await?;
         if ready.is_write_closed() || ready.is_error() {
             return Ok(());
+        }
+        if ready.is_read_closed() {
+            read_eof.cancel();
         }
         // Writable readiness stays cached, but a write-side failure can arrive separately.
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
@@ -244,8 +306,17 @@ async fn serve_connection(
     let stream = tokio::net::TcpStream::from_std(socket)?;
     let disconnected = CancellationToken::new();
     let peer_state = disconnected.clone();
-    let service =
-        service_fn(move |request| exchange(request, address, incoming.clone(), peer_state.clone()));
+    let read_eof = CancellationToken::new();
+    let request_eof = read_eof.clone();
+    let service = service_fn(move |request| {
+        exchange(
+            request,
+            address,
+            incoming.clone(),
+            peer_state.clone(),
+            request_eof.clone(),
+        )
+    });
     let mut builder = http1::Builder::new();
     builder.half_close(true).timer(TokioTimer::new());
     let connection = builder.serve_connection(TokioIo::new(stream), service);
@@ -260,7 +331,7 @@ async fn serve_connection(
         }
     };
     let watch = async {
-        if peer_error(peer).await.is_err() {
+        if peer_error(peer, read_eof).await.is_err() {
             std::future::pending::<()>().await;
         }
     };
@@ -271,6 +342,7 @@ async fn serve_connection(
             disconnected.cancel();
             Ok(())
         }
+        _ = disconnected.cancelled() => Ok(()),
     };
     if result.is_err() {
         disconnected.cancel();

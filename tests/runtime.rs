@@ -442,6 +442,16 @@ server.finished.then(() => clearTimeout(watchdog));
 
 #[test]
 fn oden_serve_aborts_when_client_resets_an_unread_upload() {
+    check_oden_serve_aborts_unread_upload(b"Content-Length: 65536", &[b'a'; 16384], true);
+}
+
+#[test]
+fn oden_serve_aborts_when_fin_truncates_an_unread_upload() {
+    check_oden_serve_aborts_unread_upload(b"Content-Length: 65536", &[b'a'; 16384], false);
+    check_oden_serve_aborts_unread_upload(b"Transfer-Encoding: chunked", b"3\r\nabc\r\n", false);
+}
+
+fn check_oden_serve_aborts_unread_upload(framing: &[u8], data: &[u8], reset: bool) {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpStream,
@@ -481,15 +491,19 @@ server.finished.then(() => clearTimeout(watchdog));
     let port = line.trim().parse::<u16>().unwrap();
     let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
     client
-        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 65536\r\n\r\n")
+        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\n")
         .unwrap();
+    client.write_all(framing).unwrap();
+    client.write_all(b"\r\n\r\n").unwrap();
     line.clear();
     output.read_line(&mut line).unwrap();
     assert_eq!(line, "waiting for abort\n");
-    client.write_all(&[b'a'; 16384]).unwrap();
-    socket2::SockRef::from(&client)
-        .set_linger(Some(Duration::ZERO))
-        .unwrap();
+    client.write_all(data).unwrap();
+    if reset {
+        socket2::SockRef::from(&client)
+            .set_linger(Some(Duration::ZERO))
+            .unwrap();
+    }
     drop(client);
     line.clear();
     output.read_line(&mut line).unwrap();
@@ -498,7 +512,7 @@ server.finished.then(() => clearTimeout(watchdog));
 }
 
 #[test]
-fn oden_serve_replies_after_client_half_closes_without_reading_upload() {
+fn oden_serve_replies_after_client_half_closes_with_complete_upload() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::{Shutdown, TcpStream},
@@ -517,8 +531,12 @@ const server = Oden.serve({
   async fetch(request) {
     await new Promise((resolve) => setTimeout(resolve, 25));
     if (request.signal.aborted) throw new Error('write half-close aborted the request');
-    server.stop();
-    return new Response('done', { headers: { 'Content-Length': '4' } });
+    if (new URL(request.url).pathname === '/read') {
+      const body = await request.text();
+      server.stop();
+      return new Response(body, { headers: { 'Content-Length': '4' } });
+    }
+    return new Response('done', { headers: { 'Content-Length': '4', Connection: 'close' } });
   },
 });
 server.finished.then(() => clearTimeout(watchdog));
@@ -535,18 +553,22 @@ server.finished.then(() => clearTimeout(watchdog));
         .read_line(&mut line)
         .unwrap();
     let port = line.trim().parse::<u16>().unwrap();
-    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
-    client
-        .set_read_timeout(Some(Duration::from_secs(3)))
+    for (path, expected) in [("/ignore", "done"), ("/read", "data")] {
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(3)))
+            .unwrap();
+        write!(
+            client,
+            "POST {path} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ndata"
+        )
         .unwrap();
-    client
-        .write_all(b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\ndata")
-        .unwrap();
-    client.shutdown(Shutdown::Write).unwrap();
-    let mut response = String::new();
-    client.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 200 "), "{response:?}");
-    assert!(response.ends_with("\r\n\r\ndone"), "{response:?}");
+        client.shutdown(Shutdown::Write).unwrap();
+        let mut response = String::new();
+        client.read_to_string(&mut response).unwrap();
+        assert!(response.starts_with("HTTP/1.1 200 "), "{response:?}");
+        assert_eq!(response.split_once("\r\n\r\n").unwrap().1, expected);
+    }
     assert!(child.wait().unwrap().success());
 }
 
