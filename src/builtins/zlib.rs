@@ -1,4 +1,4 @@
-use super::{ByteResult, byte_job, byte_result};
+use super::{blocking_job, byte_result};
 use crate::{
     Runtime,
     host::{bytes, string},
@@ -40,7 +40,8 @@ struct Gunzip {
     padded: bool,
 }
 
-type Decoded = (Vec<u8>, bool);
+type Decoded = (Vec<u8>, bool, usize);
+type RunResult = Result<(Vec<u8>, usize), (&'static str, String)>;
 
 fn brotli_params<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -65,6 +66,7 @@ fn brotli_params<'s>(
 
 impl Gunzip {
     fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Decoded> {
+        let input_length = data.len();
         let has_data = !data.is_empty();
         let mut member = self
             .member
@@ -88,7 +90,7 @@ impl Gunzip {
         }
         let output = mem::take(&mut member.get_mut().data);
         self.member = Some(member);
-        Ok((output, self.padded))
+        Ok((output, self.padded, input_length - data.len()))
     }
 }
 
@@ -102,16 +104,17 @@ macro_rules! codecs {
         }
         impl Codec {
             fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Decoded> {
+                let input_length = data.len();
                 match self {
                     Self::Gunzip(codec) => codec.process(data, finish, flush),
                     Self::BrotliCompress(codec) => {
                         let writer = codec.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
                         writer.write_all(data)?;
                         if finish {
-                            return Ok((codec.take().unwrap().finish()?.data, false));
+                            return Ok((codec.take().unwrap().finish()?.data, false, input_length));
                         }
                         if flush { writer.flush()?; }
-                        Ok((mem::take(&mut writer.get_mut().data), false))
+                        Ok((mem::take(&mut writer.get_mut().data), false, input_length))
                     }
                     Self::BrotliDecompress(codec) => {
                         let length = if data.is_empty() { 0 } else { codec.write(data)? };
@@ -124,11 +127,11 @@ macro_rules! codecs {
                         } else if flush {
                             loop {
                                 let pending = codec.get_ref().data.len();
-                                codec.write(&[])?;
+                                let _ = codec.write(&[])?;
                                 if codec.get_ref().data.len() == pending { break; }
                             }
                         }
-                        Ok((mem::take(&mut codec.get_mut().data), length < data.len()))
+                        Ok((mem::take(&mut codec.get_mut().data), length < data.len(), length))
                     }
                     $(Self::$name(codec) => {
                         let has_data = !data.is_empty();
@@ -144,7 +147,8 @@ macro_rules! codecs {
                         }
                         if finish { codec.try_finish()?; }
                         else if flush || ($decoder && has_data) { codec.flush()?; }
-                        Ok((mem::take(&mut codec.get_mut().data), $decoder && !data.is_empty()))
+                        let consumed = if $decoder { input_length - data.len() } else { input_length };
+                        Ok((mem::take(&mut codec.get_mut().data), $decoder && !data.is_empty(), consumed))
                     }),+
                 }
             }
@@ -190,7 +194,7 @@ impl Codec {
     }
 }
 
-fn result(output: io::Result<Vec<u8>>) -> ByteResult {
+fn result<T>(output: io::Result<T>) -> Result<T, (&'static str, String)> {
     output.map_err(|cause| {
         let code = match cause.kind() {
             io::ErrorKind::UnexpectedEof | io::ErrorKind::WriteZero => "Z_BUF_ERROR",
@@ -199,6 +203,22 @@ fn result(output: io::Result<Vec<u8>>) -> ByteResult {
         };
         (code, cause.to_string())
     })
+}
+
+fn run_result<'s>(
+    scope: &mut PinScope<'s, '_>,
+    result: RunResult,
+) -> Option<Result<Local<'s, Value>, Local<'s, Value>>> {
+    match result {
+        Ok((data, consumed)) => {
+            let data = crate::host::byte_array(scope, data)?;
+            let consumed = v8::Number::new(scope, consumed as f64).into();
+            Some(Ok(
+                v8::Array::new_with_elements(scope, &[data, consumed]).into()
+            ))
+        }
+        Err(error) => byte_result(scope, Err(error)),
+    }
 }
 
 #[derive(Default)]
@@ -223,30 +243,35 @@ pub fn dispatch<'s>(
             } else {
                 None
             };
-            byte_job(scope, args.get(6).is_true(), move || {
-                if id == 3 {
-                    let mut output = Output {
-                        data: Vec::new(),
-                        remaining: limit,
-                    };
-                    let mut input = data.as_slice();
-                    return result((|| {
-                        loop {
-                            let mut reader = flate2::bufread::GzDecoder::new(input);
-                            io::copy(&mut reader, &mut output)?;
-                            input = reader.into_inner();
-                            if matches!(input.first(), None | Some(0)) {
-                                return Ok(output.data);
+            blocking_job(
+                scope,
+                args.get(6).is_true(),
+                move || {
+                    if id == 3 {
+                        let mut output = Output {
+                            data: Vec::new(),
+                            remaining: limit,
+                        };
+                        let mut input = data.as_slice();
+                        return result((|| {
+                            loop {
+                                let mut reader = flate2::bufread::GzDecoder::new(input);
+                                io::copy(&mut reader, &mut output)?;
+                                input = reader.into_inner();
+                                if matches!(input.first(), None | Some(0)) {
+                                    return Ok((output.data, data.len() - input.len()));
+                                }
                             }
-                        }
-                    })());
-                }
-                result(
-                    Codec::new(id, level, limit, params)
-                        .process(&data, true, false)
-                        .map(|(data, _)| data),
-                )
-            })
+                        })());
+                    }
+                    result(
+                        Codec::new(id, level, limit, params)
+                            .process(&data, true, false)
+                            .map(|(data, _, consumed)| (data, consumed)),
+                    )
+                },
+                run_result,
+            )
         }
         "new" => {
             let level = args.get(3).int32_value(scope)?;
@@ -273,13 +298,15 @@ pub fn dispatch<'s>(
             } else {
                 codecs.get_mut(&id)?.process(&data, false, flush)
             };
-            let ended = output.as_ref().is_ok_and(|(_, ended)| *ended);
-            match byte_result(scope, result(output.map(|(data, _)| data)))? {
-                Ok(bytes) => {
+            match result(output) {
+                Ok((data, ended, consumed)) => {
+                    let bytes = crate::host::byte_array(scope, data)?;
                     let ended = v8::Boolean::new(scope, ended).into();
-                    Some(v8::Array::new_with_elements(scope, &[bytes, ended]).into())
+                    let consumed = v8::Number::new(scope, consumed as f64).into();
+                    Some(v8::Array::new_with_elements(scope, &[bytes, ended, consumed]).into())
                 }
                 Err(error) => {
+                    let error = byte_result(scope, Err(error))?.err()?;
                     scope.throw_exception(error);
                     None
                 }

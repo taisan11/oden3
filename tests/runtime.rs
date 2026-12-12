@@ -1790,6 +1790,47 @@ fn zlib_stream_constructors_ignore_encoding() {
 }
 
 #[test]
+fn zlib_one_shot_info_returns_buffer_and_finished_engine() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { promisify } = require('node:util');
+      const z = require('node:zlib');
+      (async () => {
+        const options = { info: true };
+        const input = Buffer.from('zlib info');
+        const name = type => type[0].toLowerCase() + type.slice(1);
+        const check = (result, type, consumed) => {
+          assert(Buffer.isBuffer(result.buffer));
+          assert(result.engine instanceof z[type]);
+          assert.strictEqual(result.engine.bytesWritten, consumed);
+          assert.strictEqual(result.engine._closed, true);
+          return result.buffer;
+        };
+        for (const [enc, dec, suffix] of [
+          ['BrotliCompress', 'BrotliDecompress', 1],
+          ['Deflate', 'Inflate', 1],
+          ['DeflateRaw', 'InflateRaw', 1],
+          ['Gzip', 'Gunzip', 0],
+        ]) {
+          const compressed = check(z[name(enc) + 'Sync'](input, options), enc, input.length);
+          const padded = Buffer.concat([compressed, Buffer.alloc(3, suffix)]);
+          assert.deepStrictEqual(check(z[name(dec) + 'Sync'](padded, options), dec, compressed.length), input);
+          const asyncResult = await promisify(z[name(enc)])(input, options);
+          assert.strictEqual(asyncResult.engine.readableEnded, true);
+          assert.deepStrictEqual(check(asyncResult, enc, input.length), compressed);
+          assert.deepStrictEqual(check(await promisify(z[name(dec)])(padded, options), dec, compressed.length), input);
+        }
+        assert.deepStrictEqual(check(await z.brotliCompress(input, options), 'BrotliCompress', input.length),
+          z.brotliCompressSync(input));
+        console.log('zlib info ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "zlib info ok\n");
+}
+
+#[test]
 fn inflate_ends_after_one_zero_watermark_read() {
     let output = Fixture::new().check(
         r#"

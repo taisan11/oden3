@@ -192,10 +192,16 @@
     #ended = false;
     #brotli;
     #flushWrites;
-    constructor(kind, options) {
-      super(options?.encoding === undefined ? options : { ...options, encoding: undefined });
-      if (this.destroyed) return;
+    constructor(kind, options, consumed) {
+      super(consumed !== undefined ? { ...options, signal: undefined, encoding: undefined }
+        : options?.encoding === undefined ? options : { ...options, encoding: undefined });
+      this.bytesWritten = consumed ?? 0;
       this.#brotli = kind >= 6;
+      if (consumed !== undefined) {
+        this.#ended = true;
+        return;
+      }
+      if (this.destroyed) return;
       this.#flushWrites = this.#brotli && options?.flush === 1;
       this.#id = zlibCall('new', kind, this.#brotli ? -1 : level(options), outputLimit(options), brotliOptions(kind, options));
       zlibCleanup.register(this, this.#id, this);
@@ -204,7 +210,9 @@
       let output;
       try {
         const flush = chunk[flushChunk] ?? this.#flushWrites;
-        const [bytes, ended] = zlibCall('process', this.#id, chunk, finish, flush);
+        const [bytes, ended, consumed] = zlibCall('process', this.#id, chunk, finish, flush);
+        this.bytesWritten += consumed;
+        if (finish) this.#release();
         output = Buffer.from(bytes);
         this.#ended = ended;
       } catch (error) {
@@ -225,11 +233,16 @@
       if (this.#ended) return callback();
       this.#process(empty, true, callback);
     }
-    _destroy(error, callback) {
+    #release() {
       if (#id in this && this.#id !== undefined) {
         zlibCall('drop', this.#id);
         zlibCleanup.unregister(this);
+        this.#id = undefined;
       }
+    }
+    get _closed() { return this.#id === undefined; }
+    _destroy(error, callback) {
+      if (#id in this) this.#release();
       callback(error);
     }
     flush(kind, callback) {
@@ -289,12 +302,26 @@
     zlib['create' + type] = options => new Constructor(options);
     const run = (data, options, async) => zlibCall('run', kind, brotli ? -1 : level(options),
       outputLimit(options), bytes(data, 'buffer'), async, brotliOptions(kind, options));
-    zlib[name + 'Sync'] = (data, options) => Buffer.from(run(data, options, false));
+    const convert = ([output, consumed], options, async) => {
+      const buffer = Buffer.from(output);
+      if (!options?.info) return buffer;
+      const engine = Reflect.construct(Zlib, [kind, options, consumed], Constructor);
+      const result = { buffer, engine };
+      if (!async || engine.destroyed) return result;
+      return new Promise((resolve, reject) => {
+        engine.once('error', reject);
+        engine.once('end', () => resolve(result));
+        engine.resume();
+        engine.end();
+      });
+    };
+    zlib[name + 'Sync'] = (data, options) => convert(run(data, options, false), options, false);
     zlib[name] = (data, options, callback) => {
       if (typeof options === 'function') [options, callback] = [undefined, options];
-      if (brotli && callback === undefined) return run(data, options, true).then(value => Buffer.from(value));
-      validateCallback(callback);
-      deliver(run(data, options, true), callback);
+      if (!brotli || callback !== undefined) validateCallback(callback);
+      const result = run(data, options, true).then(value => convert(value, options, true));
+      if (callback === undefined) return result;
+      deliver(result, callback, value => value);
     };
   }
   Object.assign(zlib, zlib.constants);
