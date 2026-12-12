@@ -385,6 +385,10 @@ fn small_node_builtins() {
       assert.strictEqual(Object.getPrototypeOf(parsed), null);
       assert.deepStrictEqual(parsed.a, ['one two', '�']);
       assert.strictEqual(qs.stringify(parsed), '__proto__=safe&a=one%20two&a=%EF%BF%BD');
+      assert.strictEqual(qs.parse('name==+\ud800||last==ignored', '||', '==', { maxKeys: 1 }).name, ' \ud800');
+      assert.strictEqual(qs.parse('name=a+b', '&', '=', {
+        decodeURIComponent: (part) => part.toUpperCase(),
+      }).NAME, 'A%20B');
       assert.strictEqual(new URL('../x?q=1#top', 'https://example.org/a/b').href, 'https://example.org/x?q=1#top');
       assert.strictEqual(URL.canParse('not a URL'), false);
       const file = url.pathToFileURL(__filename);

@@ -34,37 +34,19 @@
   path.win32 = win32.win32 = win32;
 
   function unescapeQuery(value) {
-    try { return decodeURIComponent(value); } catch {
-      const bytes = [];
-      for (const part of value.match(/%[0-9a-f]{2}|[^%]+|%/gi) || []) {
-        if (/^%[0-9a-f]{2}$/i.test(part)) bytes.push(parseInt(part.slice(1), 16));
-        else for (const byte of host('encode', part)) bytes.push(byte);
-      }
-      return host('decode', Uint8Array.from(bytes));
-    }
+    return host('querystring', true, value);
   }
   function parseQuery(value, separator = '&', equals = '=', options) {
-    const result = Object.create(null);
-    if (typeof value !== 'string' || !value) return result;
-    separator = separator || '&';
-    equals = equals || '=';
+    if (typeof value !== 'string' || !value) return Object.create(null);
+    separator = String(separator || '&') || '&';
+    equals = String(equals || '=') || '=';
     const max = typeof options?.maxKeys === 'number' ? options.maxKeys : 1000;
     const decode = options?.decodeURIComponent || querystring.unescape;
-    const decodePart = (encoded) => {
-      encoded = encoded.replaceAll('+', '%20');
+    const decodePart = decode === unescapeQuery ? undefined : (encoded) => {
       try { return decode(encoded); } catch { return unescapeQuery(encoded); }
     };
-    const limit = Number.isFinite(max) && max > 0 && max < 0xffffffff ? Math.ceil(max) : undefined;
-    for (const part of value.split(separator, limit)) {
-      if (!part) continue;
-      const index = part.indexOf(equals);
-      const key = decodePart(index < 0 ? part : part.slice(0, index));
-      const decoded = decodePart(index < 0 ? '' : part.slice(index + equals.length));
-      if (!Object.hasOwn(result, key)) result[key] = decoded;
-      else if (Array.isArray(result[key])) result[key].push(decoded);
-      else result[key] = [result[key], decoded];
-    }
-    return result;
+    const limit = Number.isFinite(max) && max > 0 && max < 0xffffffff ? Math.ceil(max) : Infinity;
+    return host('querystring', false, value, separator, equals, limit, decodePart);
   }
   function stringifyQuery(object, separator = '&', equals = '=', options) {
     if (object === null || typeof object !== 'object') return '';

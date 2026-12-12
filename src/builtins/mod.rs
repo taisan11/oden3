@@ -1,4 +1,5 @@
 pub mod path;
+pub mod querystring;
 
 use v8::{Local, PinScope, Value};
 

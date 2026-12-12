@@ -124,6 +124,7 @@ fn invoke<'s>(
     let value = args.get(1);
     let result = match op.as_str() {
         "path" => return crate::builtins::path::dispatch(scope, args),
+        "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "clock" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();
             v8::Number::new(scope, elapsed * 1000.0).into()
