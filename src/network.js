@@ -707,12 +707,25 @@
       // Flush queued writes
       const queued = this._queuedWrites;
       this._queuedWrites = [];
+      const writes = [];
       for (const [buf, cb] of queued) {
         if (this.destroyed || this._id === null) {
           cb(new Error('Socket is closed'));
         } else {
-          host('net', 'write', this._id, buf).then(() => cb(), (err) => cb(err));
+          writes.push(host('net', 'write', this._id, buf).then(() => cb(), (err) => cb(err)));
         }
+      }
+      if (this._pendingFinal) {
+        const finalCb = this._pendingFinal;
+        this._pendingFinal = null;
+        const sockId = this._id;
+        Promise.all(writes).then(() => {
+          if (!this.destroyed && this._id === sockId) {
+            host('net', 'shutdown', sockId).then(() => finalCb(), () => finalCb());
+          } else {
+            finalCb();
+          }
+        });
       }
       if (!this.destroyed && this._id !== null) {
         this._startReading();
@@ -743,8 +756,11 @@
               return;
             }
             this._resetTimeout();
-            this.push(Buffer.from(chunk));
-            pump();
+            if (this.push(Buffer.from(chunk))) {
+              pump();
+            } else {
+              this._reading = false;
+            }
           },
           (err) => {
             this._reading = false;
@@ -757,7 +773,11 @@
       pump();
     }
 
-    _read() {}
+    _read() {
+      if (!this._reading && !this.destroyed && this._id !== null) {
+        this._startReading();
+      }
+    }
 
     _write(chunk, encoding, callback) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
@@ -775,6 +795,8 @@
     _final(callback) {
       if (this._id !== null) {
         host('net', 'shutdown', this._id).then(() => callback(), () => callback());
+      } else if (this.connecting && !this.destroyed) {
+        this._pendingFinal = callback;
       } else {
         callback();
       }
@@ -793,6 +815,11 @@
       this._queuedWrites = [];
       for (const [, cb] of queued) {
         cb(err || new Error('Socket is closed'));
+      }
+      if (this._pendingFinal) {
+        const finalCb = this._pendingFinal;
+        this._pendingFinal = null;
+        finalCb(err);
       }
       callback(err);
     }
@@ -1025,6 +1052,11 @@
         } else if (typeof args[1] === 'function') {
           cb = args[1];
         }
+      }
+      if (this.listening || this._id !== null) {
+        throw Object.assign(new Error('Listen method has been called more than once without closing.'), {
+          code: 'ERR_SERVER_ALREADY_LISTEN',
+        });
       }
       if (typeof cb === 'function') this.once('listening', cb);
       const info = host('net', 'listen', hostAddr, port);
@@ -1520,22 +1552,17 @@
       }
       this.on('connection', (rawSocket) => {
         const tlsSocket = new TLSSocket(rawSocket, { isServer: true });
-        if (!options.cert && !options.pfx && !options.SNICallback) {
-          const err = Object.assign(
-            new Error('no shared cipher'),
-            { code: 'ERR_SSL_NO_SHARED_CIPHER' },
-          );
-          rawSocket.once('data', () => {
-            this.emit('tlsClientError', err, tlsSocket);
-            tlsSocket.destroy();
-          });
-          rawSocket.once('error', (e) => {
-            this.emit('tlsClientError', e, tlsSocket);
-            tlsSocket.destroy();
-          });
-        } else {
-          this.emit('secureConnection', tlsSocket);
-        }
+        const err = !options.cert && !options.pfx && !options.SNICallback
+          ? Object.assign(new Error('no shared cipher'), { code: 'ERR_SSL_NO_SHARED_CIPHER' })
+          : Object.assign(new Error('TLS server handshake is not supported'), { code: 'ERR_TLS_HANDSHAKE_UNSUPPORTED' });
+        rawSocket.once('data', () => {
+          this.emit('tlsClientError', err, tlsSocket);
+          tlsSocket.destroy();
+        });
+        rawSocket.once('error', (e) => {
+          this.emit('tlsClientError', e, tlsSocket);
+          tlsSocket.destroy();
+        });
       });
     }
   }
@@ -1651,6 +1678,55 @@
         let headBuf = Buffer.alloc(0);
         let parsedHead = false;
         let res = null;
+        let isChunked = false;
+        let contentLength = null;
+        let bodyBytesRead = 0;
+        let bodyComplete = false;
+        let chunkBuf = Buffer.alloc(0);
+
+        const pushBody = (data) => {
+          if (!res || bodyComplete) return;
+          if (isChunked) {
+            chunkBuf = Buffer.concat([chunkBuf, data]);
+            while (true) {
+              const crlf = chunkBuf.indexOf('\r\n');
+              if (crlf === -1) break;
+              const sizeHex = chunkBuf.subarray(0, crlf).toString('ascii').split(';')[0].trim();
+              const size = parseInt(sizeHex, 16);
+              if (Number.isNaN(size) || size < 0) {
+                const err = Object.assign(new Error('Invalid chunk size'), { code: 'HPE_INVALID_CHUNK_SIZE' });
+                res.destroy(err);
+                this.destroy(err);
+                return;
+              }
+              if (size === 0) {
+                if (chunkBuf.length < crlf + 4) break;
+                bodyComplete = true;
+                res.complete = true;
+                res.push(null);
+                return;
+              }
+              if (chunkBuf.length < crlf + 2 + size + 2) break;
+              res.push(chunkBuf.subarray(crlf + 2, crlf + 2 + size));
+              chunkBuf = chunkBuf.subarray(crlf + 2 + size + 2);
+            }
+          } else if (contentLength !== null) {
+            const remaining = contentLength - bodyBytesRead;
+            const slice = data.length > remaining ? data.subarray(0, remaining) : data;
+            if (slice.length > 0) {
+              bodyBytesRead += slice.length;
+              res.push(slice);
+            }
+            if (bodyBytesRead >= contentLength) {
+              bodyComplete = true;
+              res.complete = true;
+              res.push(null);
+            }
+          } else if (data.length > 0) {
+            res.push(data);
+          }
+        };
+
         sock.on('error', (err) => {
           if (!this.destroyed) this.destroy(err);
         });
@@ -1682,14 +1758,38 @@
               res.rawHeaders.push(name, val);
               res.headers[name.toLowerCase()] = val;
             }
+            if ((res.headers['transfer-encoding'] || '').toLowerCase().includes('chunked')) {
+              isChunked = true;
+            } else if (res.headers['content-length'] !== undefined) {
+              const parsed = Number(res.headers['content-length']);
+              if (Number.isFinite(parsed) && parsed >= 0) contentLength = parsed;
+            }
             this.emit('response', res);
-            if (rest.length > 0) res.push(rest);
+            if (contentLength === 0) {
+              bodyComplete = true;
+              res.complete = true;
+              res.push(null);
+            } else if (rest.length > 0) {
+              pushBody(rest);
+            }
           } else if (res) {
-            res.push(chunk);
+            pushBody(chunk);
           }
         });
         sock.on('end', () => {
-          if (res) {
+          if (!res) {
+            if (!this.destroyed) {
+              this.destroy(Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }));
+            }
+            return;
+          }
+          if (!bodyComplete) {
+            if (isChunked || (contentLength !== null && bodyBytesRead < contentLength)) {
+              const err = Object.assign(new Error('aborted'), { code: 'ECONNRESET' });
+              res.destroy(err);
+              if (!this.destroyed) this.destroy(err);
+              return;
+            }
             res.complete = true;
             res.push(null);
           }
@@ -1781,6 +1881,71 @@
     return new ClientRequest(opts, cb, isHttps);
   }
 
+  class ServerResponse extends Writable {
+    constructor(socket) {
+      super();
+      this.socket = socket;
+      this.statusCode = 200;
+      this.statusMessage = 'OK';
+      this.headersSent = false;
+      this._headers = {};
+      this._chunks = [];
+    }
+
+    setHeader(name, value) {
+      this._headers[String(name).toLowerCase()] = [String(name), value];
+    }
+
+    getHeader(name) {
+      const e = this._headers[String(name).toLowerCase()];
+      return e ? e[1] : undefined;
+    }
+
+    removeHeader(name) {
+      delete this._headers[String(name).toLowerCase()];
+    }
+
+    writeHead(statusCode, statusMessage, headers) {
+      this.statusCode = statusCode;
+      if (typeof statusMessage === 'string') {
+        this.statusMessage = statusMessage;
+      } else {
+        headers = statusMessage;
+      }
+      if (headers && typeof headers === 'object') {
+        for (const [k, v] of Object.entries(headers)) {
+          this.setHeader(k, v);
+        }
+      }
+      return this;
+    }
+
+    _write(chunk, encoding, callback) {
+      this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      callback();
+    }
+
+    _final(callback) {
+      const body = this._chunks.length ? Buffer.concat(this._chunks) : Buffer.alloc(0);
+      if (!this._headers['content-length']) {
+        this._headers['content-length'] = ['Content-Length', String(body.length)];
+      }
+      if (!this._headers.connection) {
+        this._headers.connection = ['Connection', 'close'];
+      }
+      let head = `HTTP/1.1 ${this.statusCode} ${this.statusMessage}\r\n`;
+      for (const [k, v] of Object.values(this._headers)) {
+        head += `${k}: ${v}\r\n`;
+      }
+      head += '\r\n';
+      this.headersSent = true;
+      this.socket.write(head);
+      if (body.length > 0) this.socket.write(body);
+      this.socket.end();
+      callback();
+    }
+  }
+
   class HTTPServer extends Server {
     constructor(options, requestListener) {
       if (typeof options === 'function') {
@@ -1791,6 +1956,56 @@
       if (typeof requestListener === 'function') {
         this.on('request', requestListener);
       }
+      this.on('connection', (sock) => {
+        let headBuf = Buffer.alloc(0);
+        let parsed = false;
+        let req = null;
+        let contentLength = 0;
+        let bodyRead = 0;
+        sock.on('data', (chunk) => {
+          if (!parsed) {
+            headBuf = Buffer.concat([headBuf, chunk]);
+            const sep = headBuf.indexOf('\r\n\r\n');
+            if (sep === -1) return;
+            parsed = true;
+            const headText = headBuf.subarray(0, sep).toString('latin1');
+            const rest = headBuf.subarray(sep + 4);
+            const lines = headText.split('\r\n');
+            const reqLine = (lines[0] || 'GET / HTTP/1.1').split(' ');
+            req = new IncomingMessage(sock);
+            req.method = reqLine[0] || 'GET';
+            req.url = reqLine[1] || '/';
+            req.httpVersion = (reqLine[2] || 'HTTP/1.1').replace(/^HTTP\//, '');
+            for (let i = 1; i < lines.length; i++) {
+              const colon = lines[i].indexOf(':');
+              if (colon === -1) continue;
+              const name = lines[i].slice(0, colon).trim();
+              const val = lines[i].slice(colon + 1).trim();
+              req.rawHeaders.push(name, val);
+              req.headers[name.toLowerCase()] = val;
+            }
+            contentLength = Number(req.headers['content-length']) || 0;
+            const res = new ServerResponse(sock);
+            this.emit('request', req, res);
+            if (rest.length > 0) {
+              bodyRead += rest.length;
+              req.push(rest);
+            }
+            if (bodyRead >= contentLength) {
+              req.complete = true;
+              req.push(null);
+            }
+          } else if (req && !req.complete) {
+            bodyRead += chunk.length;
+            req.push(chunk);
+            if (bodyRead >= contentLength) {
+              req.complete = true;
+              req.push(null);
+            }
+          }
+        });
+        sock.on('error', () => {});
+      });
     }
   }
 
@@ -1841,6 +2056,17 @@
   builtins.https = https;
 
   // --- Fork IPC over localhost TCP ---
+  function extractLines(buf, onLine) {
+    let start = 0;
+    let nl;
+    while ((nl = buf.indexOf(0x0a, start)) !== -1) {
+      const line = buf.subarray(start, nl).toString('utf8');
+      start = nl + 1;
+      onLine(line);
+    }
+    return start > 0 ? buf.subarray(start) : buf;
+  }
+
   if (builtins.child_process && typeof builtins.child_process.fork === 'function') {
     const origFork = builtins.child_process.fork;
     builtins.child_process.fork = function fork(file, args, options) {
@@ -1850,34 +2076,57 @@
       ipcServer.listen(0, '127.0.0.1');
       ipcServer.unref();
       const ipcPort = ipcServer.address().port;
-      const env = { ...(options.env ?? process.env), ODEN3_IPC_ADDR: `127.0.0.1:${ipcPort}` };
+      const ipcToken = builtins.crypto.randomBytes(16).toString('hex');
+      const env = {
+        ...(options.env ?? process.env),
+        ODEN3_IPC_ADDR: `127.0.0.1:${ipcPort}`,
+        ODEN3_IPC_TOKEN: ipcToken,
+      };
       const child = origFork(file, args, { ...options, env });
       let ipcSock = null;
-      let recvBuf = '';
       const outQueue = [];
       child.connected = true;
 
-      ipcServer.on('connection', (sock) => {
-        ipcSock = sock;
+      const failPendingSends = () => {
+        const err = Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
         for (const item of outQueue.splice(0)) {
-          sock.write(item.line, item.cb);
+          if (typeof item.cb === 'function') process.nextTick(() => item.cb(err));
         }
+      };
+
+      ipcServer.on('connection', (sock) => {
+        if (ipcSock !== null || !child.connected) {
+          sock.destroy();
+          return;
+        }
+        let authenticated = false;
+        let recvBuf = Buffer.alloc(0);
         sock.on('data', (chunk) => {
-          recvBuf += chunk.toString('utf8');
-          let nl;
-          while ((nl = recvBuf.indexOf('\n')) !== -1) {
-            const line = recvBuf.slice(0, nl);
-            recvBuf = recvBuf.slice(nl + 1);
-            if (!line) continue;
+          recvBuf = Buffer.concat([recvBuf, chunk]);
+          recvBuf = extractLines(recvBuf, (line) => {
+            if (!authenticated) {
+              if (line !== ipcToken || ipcSock !== null || !child.connected) {
+                sock.destroy();
+                return;
+              }
+              authenticated = true;
+              ipcSock = sock;
+              for (const item of outQueue.splice(0)) {
+                sock.write(item.line, item.cb);
+              }
+              return;
+            }
+            if (!line) return;
             try {
               const msg = JSON.parse(line);
               child.emit('message', msg);
             } catch {}
-          }
+          });
         });
         sock.on('close', () => {
-          if (child.connected) {
+          if (ipcSock === sock && child.connected) {
             child.connected = false;
+            failPendingSends();
             child.emit('disconnect');
           }
         });
@@ -1904,14 +2153,19 @@
       child.disconnect = function disconnect() {
         if (!child.connected) return;
         child.connected = false;
+        failPendingSends();
         if (ipcSock) ipcSock.end();
         ipcServer.close();
         process.nextTick(() => child.emit('disconnect'));
       };
 
       child.on('exit', () => {
+        const wasConnected = child.connected;
+        child.connected = false;
+        failPendingSends();
         if (ipcSock) ipcSock.destroy();
         ipcServer.close();
+        if (wasConnected) child.emit('disconnect');
       });
 
       return child;
@@ -1921,13 +2175,16 @@
   // Child-side IPC initialization
   if (process.env && process.env.ODEN3_IPC_ADDR) {
     const ipcAddr = process.env.ODEN3_IPC_ADDR;
+    const ipcToken = process.env.ODEN3_IPC_TOKEN || '';
     delete process.env.ODEN3_IPC_ADDR;
+    delete process.env.ODEN3_IPC_TOKEN;
     const colon = ipcAddr.lastIndexOf(':');
     const ipcHost = ipcAddr.slice(0, colon);
     const ipcPort = Number(ipcAddr.slice(colon + 1));
     const ipcSock = createConnection({ host: ipcHost, port: ipcPort });
-    let recvBuf = '';
+    let recvBuf = Buffer.alloc(0);
     process.connected = true;
+    ipcSock.write(ipcToken + '\n');
     ipcSock.unref();
     process.on('newListener', (event) => {
       if (event === 'message' && process.connected) ipcSock.ref();
@@ -1936,17 +2193,14 @@
       if (event === 'message' && process.listenerCount('message') === 0) ipcSock.unref();
     });
     ipcSock.on('data', (chunk) => {
-      recvBuf += chunk.toString('utf8');
-      let nl;
-      while ((nl = recvBuf.indexOf('\n')) !== -1) {
-        const line = recvBuf.slice(0, nl);
-        recvBuf = recvBuf.slice(nl + 1);
-        if (!line) continue;
+      recvBuf = Buffer.concat([recvBuf, chunk]);
+      recvBuf = extractLines(recvBuf, (line) => {
+        if (!line) return;
         try {
           const msg = JSON.parse(line);
           process.emit('message', msg);
         } catch {}
-      }
+      });
     });
     ipcSock.on('close', () => {
       if (process.connected) {
