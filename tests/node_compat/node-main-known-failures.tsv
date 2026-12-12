@@ -3834,11 +3834,11 @@ parallel/test-runner-get-test-context.js	FAIL	missing-api-or-behavior
 parallel/test-runner-global-setup-teardown.mjs	FAIL	assertion-mismatch
 parallel/test-runner-global-setup-watch-mode.mjs	FAIL	missing-api-or-behavior
 parallel/test-runner-import-no-scheme.js	FAIL	assertion-mismatch
-parallel/test-runner-inspect.mjs	FAIL	missing-builtin-or-dependency
+parallel/test-runner-inspect.mjs	SKIP	upstream-runtime-skip
 parallel/test-runner-junit-invalid-xml.js	FAIL	assertion-mismatch
 parallel/test-runner-log.mjs	FAIL	assertion-mismatch
 parallel/test-runner-misc.js	FAIL	assertion-mismatch
-parallel/test-runner-mock-dual-package.js	FAIL	missing-builtin-or-dependency
+parallel/test-runner-mock-dual-package.js	FAIL	assertion-mismatch
 parallel/test-runner-mock-timers-date.js	FAIL	assertion-mismatch
 parallel/test-runner-mock-timers-scheduler.js	FAIL	missing-api-or-behavior
 parallel/test-runner-mock-timers.js	BLOCKED	unsupported-cli-flags
@@ -3851,7 +3851,6 @@ parallel/test-runner-no-isolation-load-error.js	FAIL	missing-api-or-behavior
 parallel/test-runner-no-isolation.mjs	FAIL	missing-api-or-behavior
 parallel/test-runner-randomize-first-draw.mjs	FAIL	assertion-mismatch
 parallel/test-runner-reporters.js	FAIL	assertion-mismatch
-parallel/test-runner-root-after-with-refed-handles.js	FAIL	missing-builtin-or-dependency
 parallel/test-runner-run-coverage.mjs	FAIL	timeout
 parallel/test-runner-run-files-undefined.mjs	FAIL	nonzero-exit
 parallel/test-runner-run-global-hooks.mjs	FAIL	syntax-or-module-format
@@ -5566,8 +5565,6 @@ test-runner/test-output-unfinished-suite-async-error.mjs	FAIL	assertion-mismatch
 test-runner/test-run-watch-create.mjs	FAIL	nonzero-exit
 test-runner/test-run-watch-cwd-isolation-none-argv.mjs	FAIL	missing-api-or-behavior
 test-runner/test-run-watch-cwd-isolation-none.mjs	FAIL	missing-api-or-behavior
-test-runner/test-run-watch-cwd-isolation-process.mjs	FAIL	assertion-mismatch
-test-runner/test-run-watch-cwd.mjs	FAIL	assertion-mismatch
 test-runner/test-run-watch-delete.mjs	FAIL	nonzero-exit
 test-runner/test-run-watch-dependency-repeatedly.mjs	FAIL	nonzero-exit
 test-runner/test-run-watch-different-cwd-dependency.mjs	FAIL	nonzero-exit
