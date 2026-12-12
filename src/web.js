@@ -267,8 +267,7 @@
     if (options.transfer !== undefined && Array.from(options.transfer).length) {
       throw new DOMException('Transfer lists are not supported', 'DataCloneError');
     }
-    try { return host('web', 'clone', value); }
-    catch (error) { throw new DOMException(error.message, 'DataCloneError'); }
+    return host('web', 'clone', value, DOMException);
   }
   const crypto = {
     getRandomValues(array) {

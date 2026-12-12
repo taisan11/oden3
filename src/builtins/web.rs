@@ -5,7 +5,7 @@ use crate::{
 };
 use encoding_rs::{Decoder, DecoderResult, Encoding};
 use std::collections::HashMap;
-use v8::{Local, PinScope, Value, ValueDeserializerHelper, ValueSerializerHelper};
+use v8::{Global, Local, PinScope, Value, ValueDeserializerHelper, ValueSerializerHelper};
 
 #[derive(Default)]
 pub struct Web {
@@ -13,15 +13,18 @@ pub struct Web {
     decoders: HashMap<u32, Decoder>,
 }
 
-struct Serializer;
+struct Serializer(Global<v8::Function>);
 impl v8::ValueSerializerImpl for Serializer {
     fn throw_data_clone_error<'s>(
         &self,
         scope: &mut PinScope<'s, '_>,
         message: Local<'s, v8::String>,
     ) {
-        let error = v8::Exception::error(scope, message);
-        scope.throw_exception(error);
+        let exception = Local::new(scope, &self.0);
+        let name = js_string(scope, "DataCloneError");
+        if let Some(error) = exception.new_instance(scope, &[message.into(), name]) {
+            scope.throw_exception(error.into());
+        }
     }
 }
 
@@ -31,10 +34,12 @@ impl v8::ValueDeserializerImpl for Deserializer {}
 fn clone_value<'s>(
     scope: &mut PinScope<'s, '_>,
     value: Local<'s, Value>,
+    exception: Local<'s, v8::Function>,
 ) -> Option<Local<'s, Value>> {
     let context = scope.get_current_context();
     let serialized = {
-        let serializer = v8::ValueSerializer::new(scope, Box::new(Serializer));
+        let delegate = Serializer(Global::new(scope, exception));
+        let serializer = v8::ValueSerializer::new(scope, Box::new(delegate));
         serializer.write_header();
         serializer.write_value(context, value).filter(|ok| *ok)?;
         serializer.release()
@@ -51,7 +56,7 @@ pub fn dispatch<'s>(
     let op = string(scope, args.get(1))?;
     let value = args.get(2);
     match op.as_str() {
-        "clone" => clone_value(scope, value),
+        "clone" => clone_value(scope, value, args.get(3).try_into().ok()?),
         "random" => {
             let mut data = vec![0; value.uint32_value(scope)?.min(65536) as usize];
             if let Err(error) = getrandom::fill(&mut data) {

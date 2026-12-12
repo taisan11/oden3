@@ -382,6 +382,8 @@ fn wintertc_fetch_data_and_web_globals() {
         assert.strictEqual(copied.self, copied);
         assert.strictEqual(copied.map.get('key')[0], 4);
         assert.throws(() => structuredClone(() => {}), { name: 'DataCloneError' });
+        const original = new Error('getter failed');
+        assert.throws(() => structuredClone({ get value() { throw original; } }), error => error === original);
         assert.match(crypto.randomUUID(), /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
         assert.throws(() => crypto.getRandomValues(new Uint8Array(65537)), { name: 'QuotaExceededError' });
         const url = new URL('https://example.com/?before=%20#hash');
