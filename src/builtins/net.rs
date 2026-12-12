@@ -386,10 +386,10 @@ pub fn dispatch<'s>(
             Some(v8::undefined(scope).into())
         }
         "listen" => {
-            let host = string(scope, args.get(2)).unwrap_or_else(|| "0.0.0.0".to_string());
+            let host = string(scope, args.get(2)).unwrap_or_default();
             let port = args.get(3).uint32_value(scope).unwrap_or(0) as u16;
             let addr: SocketAddr = if host.is_empty() {
-                SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), port)
+                SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), port)
             } else if let Ok(ip) = host.parse::<IpAddr>() {
                 SocketAddr::new(ip, port)
             } else {
@@ -404,7 +404,17 @@ pub fn dispatch<'s>(
                     }
                 }
             };
-            let std_listener = match std::net::TcpListener::bind(addr) {
+            let bind = if host.is_empty() {
+                std::net::TcpListener::bind(
+                    &[
+                        addr,
+                        SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), port),
+                    ][..],
+                )
+            } else {
+                std::net::TcpListener::bind(addr)
+            };
+            let std_listener = match bind {
                 Ok(l) => l,
                 Err(e) => {
                     let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;

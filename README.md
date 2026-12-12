@@ -21,13 +21,15 @@ hello.js: …
 
 General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The script path and arguments are available as `process.argv[1]` and `process.argv.slice(2)`.
 
+Use `oden3 -e '…'` to evaluate a CommonJS snippet. Set `NODE_USE_ENV_PROXY=1` or pass `--use-env-proxy` before the script to opt in to `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` for HTTP requests and fetch. `--no-use-env-proxy` overrides the environment opt-in. `http.setGlobalProxyFromEnv()` also configures the default HTTP client and fetch for the current process and returns a restore function. The socket-based HTTP client currently supports plain HTTP, not TLS or keep-alive connection pooling.
+
 On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ workload and Windows SDK, and CMake. Run the example with `.\target\release\oden3.exe examples\hello.js Rust`.
 
 ## 互換性テスト / Upstream compatibility tests
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **224/488 original fixtures pass** (198/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **235/500** pass. The remaining 265 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **234/488 original fixtures pass** (207/390 Node.js and Node-vendored Web Platform Tests, 27/98 Bun). With additional fixtures, **245/500** pass. The remaining 255 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ### Node.js main test port
 
@@ -50,29 +52,29 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail | Unexpected pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | abort | 10 | 8 | 1 | 0 | 1 | 0 | 0 |
-| async-hooks | 94 | 30 | 42 | 15 | 7 | 0 | 0 |
-| client-proxy | 77 | 0 | 75 | 0 | 2 | 0 | 0 |
-| es-module | 224 | 42 | 118 | 58 | 6 | 0 | 0 |
+| async-hooks | 94 | 40 | 32 | 15 | 7 | 0 | 0 |
+| client-proxy | 77 | 41 | 3 | 0 | 33 | 0 | 0 |
+| es-module | 224 | 45 | 115 | 58 | 6 | 0 | 0 |
 | internet | 37 | 0 | 0 | 0 | 37 | 0 | 0 |
-| known_issues | 19 | 0 | 0 | 1 | 1 | 16 | 1 |
-| message | 11 | 1 | 7 | 3 | 0 | 0 | 0 |
+| known_issues | 19 | 0 | 0 | 1 | 1 | 15 | 2 |
+| message | 11 | 5 | 3 | 3 | 0 | 0 | 0 |
 | module-hooks | 62 | 42 | 16 | 4 | 0 | 0 | 0 |
-| parallel | 5,376 | 579 | 2,406 | 1,176 | 1,215 | 0 | 0 |
+| parallel | 5,376 | 898 | 2,070 | 1,176 | 1,232 | 0 | 0 |
 | pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
-| pummel | 71 | 7 | 41 | 4 | 19 | 0 | 0 |
+| pummel | 71 | 9 | 39 | 4 | 19 | 0 | 0 |
 | report | 22 | 0 | 17 | 5 | 0 | 0 | 0 |
 | sea | 46 | 0 | 4 | 0 | 42 | 0 | 0 |
-| sequential | 128 | 3 | 68 | 18 | 39 | 0 | 0 |
+| sequential | 128 | 14 | 55 | 18 | 41 | 0 | 0 |
 | sqlite | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
-| system-ca | 9 | 0 | 1 | 8 | 0 | 0 | 0 |
-| test-runner | 115 | 0 | 112 | 3 | 0 | 0 | 0 |
+| system-ca | 9 | 0 | 0 | 8 | 1 | 0 | 0 |
+| test-runner | 115 | 18 | 77 | 3 | 17 | 0 | 0 |
 | test426 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
 | tick-processor | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
 | trace_events | 17 | 0 | 14 | 1 | 2 | 0 | 0 |
 | wasi | 27 | 0 | 27 | 0 | 0 | 0 | 0 |
 | wasm-allocation | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | wpt | 26 | 0 | 23 | 1 | 2 | 0 | 0 |
-| **Recorded baseline total** | **6,424** | **712** | **3,016** | **1,306** | **1,373** | **16** | **1** |
+| **Recorded baseline total** | **6,424** | **1,127** | **2,533** | **1,306** | **1,441** | **15** | **2** |
 
 The ESM loader supports JSON import attributes, JavaScript and JSON data URLs, distinct file URL query/fragment identities, and statically detected CommonJS named exports. `module.registerHooks()` supports synchronous resolve/load chains for import and require, including hook redirects, virtual modules, and deregistration. Require can load synchronous ESM through hooks; without hooks, the previous `ERR_REQUIRE_ESM` behavior remains. Asynchronous `module.register()` hooks and WASM imports are not implemented. Only the two module-suite baselines were refreshed.
 
@@ -130,7 +132,7 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 
 - Global `fetch`, `Request`, `Response`, and `Headers` follow the [WinterTC Minimum Common API](https://min-common-api.proposal.wintertc.org/) and [WHATWG Fetch](https://fetch.spec.whatwg.org/) model. HTTP and HTTPS run on Tokio via reqwest with Rustls; responses stream as bytes. Supports redirects, `data:` URLs, abort signals, string/binary/Blob/form uploads, and response body readers including JSON and common form encodings.
 - Other globals include `Event`, `EventTarget`, `DOMException`, `AbortController`, `AbortSignal`, `TextEncoder`, `TextDecoder`, `atob`/`btoa`, `Blob`/`File`/`FormData`, Web Streams, `structuredClone` for ordinary V8-serializable values with optional `ArrayBuffer` transfers, and `crypto.getRandomValues`/`crypto.randomUUID`.
-- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, proxy configuration, subresource integrity, stream uploads via `fetch`, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
+- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, subresource integrity, stream uploads via `fetch`, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
 
 ### HTTP server
 
@@ -158,4 +160,4 @@ and waits for active responses to finish. An optional `signal` starts the same
 shutdown when aborted. A handler can initiate shutdown, but should not await it
 before returning its own response.
 
-Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, Node's `http`/`net` modules, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.
+Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.

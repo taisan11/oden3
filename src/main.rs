@@ -79,6 +79,8 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         } else if text == "--expose-internals" {
             opts.expose_internals = true;
             opts.exec_argv.push(text.into_owned());
+        } else if matches!(text.as_ref(), "--use-env-proxy" | "--no-use-env-proxy") {
+            opts.exec_argv.push(text.into_owned());
         } else if text == "-e" || text == "--eval" {
             let Some(code) = args.next() else {
                 return Err(format!("{text} requires an argument"));
@@ -397,6 +399,9 @@ fn run(
     let source = v8::String::new(scope, include_str!("network.js"))?;
     let origin = crate::origin(scope, "oden3:network", false)?;
     let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("http.js"))?;
+    let origin = crate::origin(scope, "oden3:http", false)?;
+    let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -418,6 +423,7 @@ fn run(
             node_streams,
             compression_crypto,
             async_hooks,
+            http,
             js_exec_args.into(),
             serve,
             network,

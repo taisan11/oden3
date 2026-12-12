@@ -750,6 +750,7 @@
             if (chunk === null) {
               this._reading = false;
               this.push(null);
+              this.read(0);
               if (!this.allowHalfOpen && !this.destroyed) {
                 this.end();
               }
@@ -864,6 +865,7 @@
           settled = true;
           this._cancelAllAttempts(null);
           const agg = new AggregateError(errors, '');
+          if (errors.length > 0) agg.code = errors[0].code;
           this.destroy(agg);
         }
       };
@@ -1016,6 +1018,8 @@
   }
 
   class Server extends EventEmitter {
+    #connections = 0;
+
     constructor(options, connectionListener) {
       super();
       if (typeof options === 'function') {
@@ -1038,14 +1042,16 @@
 
     listen(...args) {
       let port = 0;
-      let hostAddr = '0.0.0.0';
+      let hostAddr = '';
       let cb;
       if (args[0] && typeof args[0] === 'object') {
         port = Number(args[0].port) || 0;
         if (args[0].host) hostAddr = args[0].host;
         if (typeof args[1] === 'function') cb = args[1];
       } else {
-        if (typeof args[0] === 'number') port = args[0];
+        if (typeof args[0] === 'number' || (typeof args[0] === 'string' && Number(args[0]) >= 0)) {
+          port = Number(args[0]);
+        }
         if (typeof args[1] === 'string') {
           hostAddr = args[1];
           if (typeof args[2] === 'function') cb = args[2];
@@ -1056,6 +1062,11 @@
       if (this.listening || this._id !== null) {
         throw Object.assign(new Error('Listen method has been called more than once without closing.'), {
           code: 'ERR_SERVER_ALREADY_LISTEN',
+        });
+      }
+      if (!Number.isInteger(port) || port < 0 || port > 65535) {
+        throw Object.assign(new RangeError('options.port must be an integer between 0 and 65535'), {
+          code: 'ERR_SOCKET_BAD_PORT',
         });
       }
       if (typeof cb === 'function') this.once('listening', cb);
@@ -1077,7 +1088,11 @@
         if (!this.listening || this._id !== serverId) return;
         host('net', 'accept', serverId).then(
           (info) => {
-            if (!info || !this.listening || this._id !== serverId) return;
+            if (!info) return;
+            if (!this.listening || this._id !== serverId) {
+              host('net', 'destroy', info.id);
+              return;
+            }
             const socket = new Socket(this._options);
             socket._id = info.id;
             socket.connecting = false;
@@ -1088,6 +1103,11 @@
             socket.remoteAddress = info.remoteAddress;
             socket.remotePort = info.remotePort;
             socket.remoteFamily = info.remoteFamily;
+            this.#connections++;
+            socket.once('close', () => {
+              this.#connections--;
+              this.#emitCloseIfDrained();
+            });
             this.emit('connection', socket);
             if (!socket.destroyed && socket._id !== null) {
               socket._startReading();
@@ -1111,9 +1131,15 @@
         this._id = null;
         this.listening = false;
         host('net', 'closeServer', id);
-        process.nextTick(() => this.emit('close'));
+        this.#emitCloseIfDrained();
       }
       return this;
+    }
+
+    #emitCloseIfDrained() {
+      if (this._id === null && this.#connections === 0) {
+        process.nextTick(() => this.emit('close'));
+      }
     }
 
     ref() {
@@ -1702,11 +1728,6 @@
       this.options = options;
     }
     destroy() {}
-  }
-
-  if (builtins.http) {
-    if (!builtins.http.Agent) builtins.http.Agent = Agent;
-    if (!builtins.http.globalAgent) builtins.http.globalAgent = new Agent();
   }
 
   const https = {

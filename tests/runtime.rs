@@ -592,6 +592,455 @@ server.finished.then(() => clearTimeout(watchdog));
 }
 
 #[test]
+fn client_proxy_routing_restores_configuration_and_honors_bypass() {
+    let fixture = Fixture::new();
+    fixture.write("marker.cjs", "exports.marker = 'fixture';");
+    fixture.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import { once } from 'node:events';
+        import http from 'node:http';
+        import { marker } from './marker.cjs';
+
+        const target = http.createServer((req, res) => {
+          assert.equal(req.url, '/resource');
+          res.end('direct');
+        });
+        const proxy = http.createServer((req, res) => {
+          assert.equal(req.url, url);
+          assert.equal(req.headers.host, new URL(url).host);
+          res.end(marker);
+        });
+        target.listen(0, '127.0.0.1');
+        proxy.listen(0, '127.0.0.1');
+        await Promise.all([once(target, 'listening'), once(proxy, 'listening')]);
+        const url = 'http://127.0.0.1:' + target.address().port + '/resource';
+        const endpoint = 'http://127.0.0.1:' + proxy.address().port;
+        async function request() {
+          const [response] = await once(http.get(url), 'response');
+          let body = '';
+          for await (const chunk of response) body += chunk;
+          return body;
+        }
+        const restore = http.setGlobalProxyFromEnv({ HTTP_PROXY: endpoint });
+        assert.equal(await request(), marker);
+        assert.equal(await (await fetch(url)).text(), marker);
+        restore();
+        const reset = http.setGlobalProxyFromEnv({ HTTP_PROXY: endpoint, NO_PROXY: '127.0.0.1' });
+        assert.equal(await request(), 'direct');
+        reset();
+        assert.equal(await request(), 'direct');
+        for (const [NO_PROXY, expected] of [
+          ['127.0.0.1:' + target.address().port, 'direct'],
+          ['127.0.0.1:' + proxy.address().port, marker],
+          ['127.0.0.0-127.0.0.2', 'direct'],
+        ]) {
+          const restoreRules = http.setGlobalProxyFromEnv({ HTTP_PROXY: endpoint, NO_PROXY });
+          assert.equal(await request(), expected);
+          assert.equal(await (await fetch(url)).text(), expected);
+          restoreRules();
+        }
+        proxy.close();
+        target.close();
+        "#,
+    );
+    let output = fixture.run(&["--no-use-env-proxy", "main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn http_proxy_reports_aggregate_connection_refusal() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const dns = require('node:dns');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('connection did not fail'); }, 2000);
+        dns.lookup = (hostname, options, callback) => {
+          assert.equal(hostname, 'proxy.test');
+          assert(options.all);
+          callback(null, [
+            { address: '127.0.0.1', family: 4 },
+            { address: '127.0.0.2', family: 4 },
+          ]);
+        };
+        const listener = net.createServer();
+        listener.listen(0, '127.0.0.1', () => {
+          const port = listener.address().port;
+          listener.close(() => {
+            const agent = new http.Agent({ proxyEnv: { HTTP_PROXY: 'http://proxy.test:' + port } });
+            http.get('http://example.test/', { agent }, () => {
+              throw Error('unexpected proxy response');
+            }).once('error', (err) => {
+              assert(err instanceof AggregateError);
+              assert.equal(err.code, 'ECONNREFUSED');
+              assert.deepStrictEqual(err.errors.map((error) => error.code), ['ECONNREFUSED', 'ECONNREFUSED']);
+              clearTimeout(deadline);
+            });
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_listens_on_numeric_string_port() {
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let fixture = Fixture::new();
+    fixture.write("port.cjs", &format!("module.exports = {port};"));
+    fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const port = require('./port.cjs');
+        const server = http.createServer();
+        server.listen(String(port), '127.0.0.1', () => {
+          assert.equal(server.address().port, port);
+          server.close();
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_rejects_out_of_range_numeric_string_port() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const server = http.createServer();
+        assert.throws(() => {
+          server.listen('68536', '127.0.0.1', () => server.close());
+        }, { name: 'RangeError', code: 'ERR_SOCKET_BAD_PORT' });
+        assert(!server.listening);
+        "#,
+    );
+}
+
+#[test]
+fn http_incoming_message_starts_with_empty_headers_and_trailers() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { IncomingMessage } = require('node:http');
+        const { Socket } = require('node:net');
+        const socket = new Socket();
+        const first = new IncomingMessage(socket);
+        const second = new IncomingMessage(socket);
+        assert.strictEqual(first.socket, socket);
+        for (const [key, empty] of Object.entries({
+          headers: {}, rawHeaders: [], trailers: {}, rawTrailers: [],
+        })) {
+          assert.deepStrictEqual(first[key], empty);
+          assert.notStrictEqual(first[key], second[key]);
+        }
+        "#,
+    );
+}
+
+#[test]
+fn interrupted_http_upload_does_not_exit_the_server() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('request did not close'); }, 2000);
+        const server = http.createServer((req) => {
+          let aborted = false;
+          req.on('aborted', () => { aborted = req.aborted; });
+          req.on('close', () => {
+            check(aborted, 'aborted before close');
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1');
+          client.end('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 6\r\n\r\nx');
+          client.resume();
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_write_callback_can_reuse_the_buffer() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const server = http.createServer((req, res) => {
+          const data = Buffer.from('a');
+          res.write(data, () => {
+            data[0] = 98;
+            res.end(data);
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          http.get('http://127.0.0.1:' + server.address().port, (res) => {
+            let body = '';
+            res.on('data', (chunk) => { body += chunk; });
+            res.on('end', () => {
+              check(body === 'ab', 'original write retained');
+              server.close();
+            });
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_close_waits_for_upload_and_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not close'); }, 2000);
+        let client;
+        let upload = '';
+        const server = http.createServer((req, res) => {
+          server.close(() => {
+            assert.equal(upload, 'abc');
+            assert(res.writableFinished);
+            clearTimeout(deadline);
+          });
+          assert(!server.listening);
+          req.on('data', (chunk) => { upload += chunk; });
+          req.on('end', () => res.end('ok'));
+          setImmediate(() => client.end('bc'));
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect(server.address().port, '127.0.0.1', () => {
+            client.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nConnection: close\r\n\r\na');
+          });
+          client.resume();
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_closes_after_final_response_with_half_open_client() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not close'); }, 2000);
+        let socket;
+        let response = '';
+        let drained = false;
+        let ended = false;
+        function finish() {
+          if (!drained || !ended) return;
+          assert(socket.writable);
+          assert(response.endsWith('\r\n\r\nhello'));
+          clearTimeout(deadline);
+          socket.destroy();
+        }
+        const server = http.createServer((_req, res) => {
+          server.close(() => {
+            drained = true;
+            finish();
+          });
+          res.end('hello');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          socket = net.connect({
+            port: server.address().port, host: '127.0.0.1', allowHalfOpen: true,
+          }, () => socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+          socket.on('data', (chunk) => { response += chunk; });
+          socket.on('end', () => {
+            ended = true;
+            finish();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_drains_upload_after_early_final_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not drain the upload'); }, 2000);
+        let client;
+        let upload = '';
+        let uploadEnded = false;
+        const server = http.createServer((req, res) => {
+          req.on('data', (chunk) => { upload += chunk; });
+          req.on('aborted', () => { throw Error('upload aborted'); });
+          req.on('end', () => {
+            assert.equal(upload, 'abc');
+            uploadEnded = true;
+          });
+          res.end('ok');
+          server.close(() => {
+            assert(uploadEnded);
+            assert(client.writable);
+            clearTimeout(deadline);
+            client.destroy();
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect({
+            port: server.address().port, host: '127.0.0.1', allowHalfOpen: true,
+          }, () => client.write(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\na',
+          ));
+          client.once('data', () => setImmediate(() => client.write('bc')));
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_discards_unread_upload_after_early_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('unread request did not end'); }, 2000);
+        const body = Buffer.alloc(65536);
+        let client;
+        const server = http.createServer((req, res) => {
+          req.on('end', () => {
+            assert.equal(req.readableLength, 0);
+            clearTimeout(deadline);
+            client.destroy();
+            server.close();
+          });
+          res.end('ok');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect({
+            port: server.address().port, host: '127.0.0.1', allowHalfOpen: true,
+          }, () => client.write(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' + body.length + '\r\n\r\n',
+          ));
+          client.once('data', () => client.write(body));
+        });
+        "#,
+    );
+}
+
+#[test]
+fn net_server_closes_after_unread_socket_reaches_eof() {
+    Fixture::new().check(
+        r#"
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not close'); }, 2000);
+        const server = net.createServer((socket) => {
+          socket.end();
+          server.close(() => clearTimeout(deadline));
+        });
+        server.listen(0, '127.0.0.1', () => {
+          net.connect(server.address().port, '127.0.0.1').resume();
+        });
+        "#,
+    );
+}
+
+#[test]
+fn destroying_http_server_response_closes_the_connection() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('connection did not close'); }, 2000);
+        const server = http.createServer((req, res) => res.destroy());
+        server.listen(0, '127.0.0.1', () => {
+          const req = http.get('http://127.0.0.1:' + server.address().port);
+          req.on('error', (err) => {
+            check(err.code === 'ECONNRESET', 'client sees closed connection');
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_request_honors_pre_aborted_and_in_flight_signals() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('request did not abort'); }, 2000);
+        const cause = Error('canceled');
+        const controller = new AbortController();
+        let received = 0;
+        const server = http.createServer((req) => {
+          check(++received === 1 && req.url === '/live', 'only live request reaches server');
+          req.socket.once('end', () => req.socket.end());
+          controller.abort(cause);
+        });
+        function checkAbort(err) {
+          check(err.name === 'AbortError' && err.code === 'ABORT_ERR' && err.cause === cause, 'AbortError');
+        }
+        server.listen(0, '127.0.0.1', () => {
+          const origin = 'http://127.0.0.1:' + server.address().port;
+          const aborted = http.get(origin + '/pre', { signal: AbortSignal.abort(cause) });
+          aborted.on('socket', () => { throw Error('pre-aborted request acquired a socket'); });
+          aborted.on('error', (err) => {
+            checkAbort(err);
+            const live = http.request(origin + '/live', { signal: controller.signal });
+            let sawAbort = false;
+            live.on('error', (err) => { checkAbort(err); sawAbort = true; });
+            live.on('close', () => {
+              check(sawAbort, 'in-flight request emitted AbortError');
+              server.close(() => clearTimeout(deadline));
+            });
+            live.end();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn aborting_after_http_response_end_leaves_request_complete() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const controller = new AbortController();
+        const deadline = setTimeout(() => { throw Error('response did not complete'); }, 2000);
+        const server = http.createServer((req, res) => res.end('complete'));
+        server.listen(0, '127.0.0.1', () => {
+          const url = 'http://127.0.0.1:' + server.address().port;
+          http.get(url, { signal: controller.signal }, (res) => {
+            res.once('end', () => {
+              controller.abort();
+              server.close(() => clearTimeout(deadline));
+            });
+            res.resume();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn eval_uses_commonjs_require_and_preserves_script_arguments() {
+    let fixture = Fixture::new();
+    fixture.write("message.cjs", "module.exports = 'hello';");
+    let output = fixture.run(&[
+        "--no-use-env-proxy",
+        "-e",
+        "console.log(require('./message.cjs'), process.argv[1])",
+        "argument",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hello argument\n");
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
