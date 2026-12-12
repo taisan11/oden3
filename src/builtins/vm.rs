@@ -99,7 +99,10 @@ fn copy_own_properties<'s>(
         let Some(key) = keys.get_index(scope, i) else {
             continue;
         };
-        let Ok(name) = Local::<v8::Name>::try_from(key) else {
+        let Some(name) = Local::<v8::Name>::try_from(key)
+            .ok()
+            .or_else(|| key.to_string(scope).map(Into::into))
+        else {
             continue;
         };
         v8::tc_scope!(let tc, scope);
