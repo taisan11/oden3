@@ -191,6 +191,46 @@ fn timestamp(seconds: f64) -> io::Result<SystemTime> {
     .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))
 }
 
+fn utimes(path: &Path, atime: f64, mtime: f64) -> io::Result<()> {
+    let atime = timestamp(atime)?;
+    let mtime = timestamp(mtime)?;
+    #[cfg(unix)]
+    {
+        fn timespec(time: SystemTime) -> io::Result<libc::timespec> {
+            let nanos = match time.duration_since(UNIX_EPOCH) {
+                Ok(duration) => duration.as_nanos() as i128,
+                Err(error) => -(error.duration().as_nanos() as i128),
+            };
+            let seconds = nanos.div_euclid(1_000_000_000);
+            Ok(libc::timespec {
+                tv_sec: seconds
+                    .try_into()
+                    .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))?,
+                tv_nsec: nanos.rem_euclid(1_000_000_000) as _,
+            })
+        }
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        let times = [timespec(atime)?, timespec(mtime)?];
+        // Both pointers remain valid until utimensat returns.
+        if unsafe { libc::utimensat(libc::AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x02000000;
+        let file = File::options()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?;
+        file.set_times(fs::FileTimes::new().set_accessed(atime).set_modified(mtime))
+    }
+}
+
 fn list(path: &Path) -> io::Result<Output> {
     let mut entries = fs::read_dir(path)?
         .map(|entry| {
@@ -692,13 +732,7 @@ pub fn dispatch<'s>(
                 "realpath" => fs::canonicalize(p).map(path_text),
                 "access" => access(p, mode).map(|_| Output::Unit),
                 "chmod" => chmod(p, mode).map(|_| Output::Unit),
-                "utimes" => {
-                    let file = File::open(p)?;
-                    let times = fs::FileTimes::new()
-                        .set_accessed(timestamp(time.0)?)
-                        .set_modified(timestamp(time.1)?);
-                    file.set_times(times).map(|_| Output::Unit)
-                }
+                "utimes" => utimes(p, time.0, time.1).map(|_| Output::Unit),
                 "truncate" => OpenOptions::new()
                     .write(true)
                     .open(p)?

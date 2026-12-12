@@ -1024,6 +1024,51 @@ fn filesystem_buffer_paths_keep_non_utf8_bytes() {
 }
 
 #[test]
+#[cfg(unix)]
+fn filesystem_utimes_does_not_open_fifo_for_reading() {
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::new();
+    assert!(
+        Command::new("mkfifo")
+            .current_dir(&f.0)
+            .arg("fifo")
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.write(
+        "main.js",
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.utimesSync('fifo', 123.25, 456.5);
+      const stat = fs.statSync('fifo');
+      assert.strictEqual(stat.atimeMs, 123250);
+      assert.strictEqual(stat.mtimeMs, 456500);
+    "#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&f.0)
+        .arg("main.js")
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("utimesSync blocked on a FIFO with no writer");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(
