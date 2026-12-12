@@ -129,6 +129,16 @@ pub fn dispatch<'s>(
     let input = args.get(2);
     let extra = args.get(3);
     match op.as_str() {
+        "maxStringLength" => Some(v8::Number::new(scope, v8::String::MAX_LENGTH as f64).into()),
+        "isAscii" | "isUtf8" => {
+            let input = bytes(input)?;
+            let result = if op == "isAscii" {
+                input.is_ascii()
+            } else {
+                std::str::from_utf8(&input).is_ok()
+            };
+            Some(v8::Boolean::new(scope, result).into())
+        }
         "encode" => {
             let kind = extra.to_string(scope)?.to_rust_string_lossy(scope);
             let input = input.to_string(scope)?;
@@ -140,26 +150,6 @@ pub fn dispatch<'s>(
             to_string(scope, &kind, &bytes(input)?)
         }
         "compare" => Some(v8::Integer::new(scope, bytes(input)?.cmp(&bytes(extra)?) as i32).into()),
-        "utf8Tail" => {
-            let bytes = bytes(input)?;
-            let tail = bytes
-                .iter()
-                .rev()
-                .take(3)
-                .take_while(|&&b| b & 0xc0 == 0x80)
-                .count();
-            let width = tail + 1;
-            let incomplete = match bytes.len().checked_sub(width).map(|start| bytes[start]) {
-                Some(0xf0..=0xf4) => width < 4,
-                Some(0xe0..=0xef) => width < 3,
-                Some(0xc2..=0xdf) => width < 2,
-                _ => false,
-            };
-            Some(
-                v8::Integer::new_from_unsigned(scope, if incomplete { width as u32 } else { 0 })
-                    .into(),
-            )
-        }
         "readNumber" | "writeNumber" => {
             let kind = args.get(4).to_string(scope)?.to_rust_string_lossy(scope);
             let signed = args.get(5).is_true();

@@ -18,6 +18,8 @@ struct Runtime {
     files: builtins::fs::Files,
     fetch: builtins::fetch::Fetch,
     web: builtins::web::Web,
+    crypto: builtins::crypto::Crypto,
+    zlib: builtins::zlib::Zlib,
     modules: esm::Modules,
     children: std::collections::HashMap<u32, subprocess::Process>,
     next_child_id: u32,
@@ -69,6 +71,8 @@ fn main() -> ExitCode {
         files: Default::default(),
         fetch: Default::default(),
         web: Default::default(),
+        crypto: Default::default(),
+        zlib: Default::default(),
         modules: esm::Modules::default(),
         children: Default::default(),
         next_child_id: 0,
@@ -94,6 +98,9 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[path = "vendor/node_streams.rs"]
+mod node_streams;
 
 fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let entry = &argv[1];
@@ -126,6 +133,12 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let source = v8::String::new(scope, include_str!("fetch.js"))?;
     let origin = crate::origin(scope, "oden3:fetch", false)?;
     let fetch = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, node_streams::SOURCE)?;
+    let origin = crate::origin(scope, "oden3:node-streams", false)?;
+    let node_streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("compression_crypto.js"))?;
+    let origin = crate::origin(scope, "oden3:compression-crypto", false)?;
+    let compression_crypto = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -142,6 +155,8 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             web,
             streams,
             fetch,
+            node_streams,
+            compression_crypto,
         ],
     )?)
     .ok()?;

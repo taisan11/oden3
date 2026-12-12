@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto) {
   'use strict';
 
   const ticks = [];
@@ -151,7 +151,8 @@
     ticks.push(() => callback(...args));
   };
 
-  const { builtins, path, process, Buffer, finishExit, invalidArgumentValue } =
+  const { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
+    validateAbortOptions, abortError, setWebEvents, installFileStreams } =
     makeBuiltins(host, argv, timers, nextTick);
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
@@ -175,12 +176,66 @@
   };
   const testBuiltin = makeTestBuiltin(process, timers);
   builtins.test = testBuiltin.test;
-  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer);
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer);
   Object.assign(globalThis, web.globals);
+  const { TextEncoder, TextDecoder, Blob, File } = web.globals;
+  Object.assign(builtins.util, { TextEncoder, TextDecoder });
+  Object.assign(builtins.buffer, { Blob, File, atob: web.globals.atob, btoa: web.globals.btoa });
+  setWebEvents(web);
+  function timerOptions(options) {
+    const signal = validateAbortOptions(options);
+    if (options.ref !== undefined && typeof options.ref !== 'boolean') {
+      throw invalidArgumentValue('options.ref', 'of type boolean', options.ref);
+    }
+    if (signal?.aborted) throw abortError(signal);
+    return signal;
+  }
+  async function waitTimer(start, stop, value, options) {
+    const signal = timerOptions(options);
+    return new Promise((resolve, reject) => {
+      let remove;
+      const handle = start(() => { remove?.(); resolve(value); });
+      if (options.ref === false) handle.unref();
+      if (signal) remove = web.onAbort(signal, () => { stop(handle); reject(abortError(signal)); });
+    });
+  }
+  const timerPromises = {
+    setTimeout(delay, value, options = {}) {
+      return waitTimer(callback => timers.setTimeout(callback, delay), timers.clearTimeout, value, options);
+    },
+    setImmediate(value, options = {}) {
+      return waitTimer(timers.setImmediate, timers.clearImmediate, value, options);
+    },
+    async *setInterval(delay, value, options = {}) {
+      const signal = timerOptions(options);
+      const emitter = new builtins.events();
+      const events = builtins.events.on(emitter, 'tick', { signal });
+      const handle = timers.setInterval(() => emitter.emit('tick'), delay);
+      if (options.ref === false) handle.unref();
+      const remove = signal && web.onAbort(signal, () => timers.clearInterval(handle));
+      try { for await (const _ of events) yield value; }
+      finally { remove?.(); timers.clearInterval(handle); }
+    },
+  };
+  const schedulerToken = Symbol();
+  class Scheduler {
+    constructor(token) {
+      if (token !== schedulerToken) {
+        throw Object.assign(new TypeError('Illegal constructor'), { code: 'ERR_ILLEGAL_CONSTRUCTOR' });
+      }
+    }
+    wait(delay, options) { return timerPromises.setTimeout(delay, undefined, options); }
+    yield() { return timerPromises.setImmediate(); }
+  }
+  timerPromises.scheduler = new Scheduler(schedulerToken);
+  builtins['timers/promises'] = timers.promises = timerPromises;
   installStreams();
+  installNodeStreams(builtins, web.kResistStopPropagation);
+  installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
+  installFileStreams(builtins.stream);
+  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
   Object.assign(globalThis, makeFetch(host, web));
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);

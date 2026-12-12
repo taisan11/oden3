@@ -6,9 +6,18 @@ publish = false
 
 [dependencies]
 encoding_rs = "0.8"
+flate2 = "1.1"
 globset = "0.4.21"
 getrandom = "0.4.4"
+hmac = "0.12"
+idna = "1.1.0"
+md-5 = "0.10"
+pbkdf2 = "0.12"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "brotli", "deflate"] }
+scrypt = { version = "0.11", default-features = false }
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2.6"
 tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"] }
 tokio-util = "0.7"

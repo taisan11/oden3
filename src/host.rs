@@ -23,6 +23,7 @@ fn invoke<'s>(
     let value = args.get(1);
     let result = match op.as_str() {
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
+        "crypto" => return crate::builtins::crypto::dispatch(scope, args),
         "fetch" => return crate::builtins::fetch::dispatch(scope, args),
         "fs" => return crate::builtins::fs::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
@@ -32,6 +33,7 @@ fn invoke<'s>(
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),
         "web" => return crate::builtins::web::dispatch(scope, args),
+        "zlib" => return crate::builtins::zlib::dispatch(scope, args),
         "uptime" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
             v8::Number::new(scope, elapsed.as_secs_f64()).into()
@@ -60,6 +62,14 @@ fn invoke<'s>(
             v8::Integer::new_from_unsigned(scope, count as u32).into()
         }
         "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
+        "endianness" => js_string(
+            scope,
+            if cfg!(target_endian = "little") {
+                "LE"
+            } else {
+                "BE"
+            },
+        ),
         "pid" => v8::Integer::new_from_unsigned(scope, std::process::id()).into(),
         "ppid" => {
             let status = fs::read_to_string("/proc/self/status").ok();
@@ -142,8 +152,13 @@ fn invoke<'s>(
                 let written = child.write(data, end);
                 v8::Boolean::new(scope, written).into()
             } else {
+                let read_stdout = args.get(2).is_true();
+                let read_stderr = args.get(3).is_true();
                 let runtime = scope.get_slot_mut::<Runtime>()?;
-                let update = runtime.children.get_mut(&id)?.poll();
+                let update = runtime
+                    .children
+                    .get_mut(&id)?
+                    .poll(read_stdout, read_stderr);
                 if !matches!(&update, Ok(update) if !update.done) {
                     runtime.children.remove(&id);
                 }

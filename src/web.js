@@ -15,7 +15,8 @@
     return result;
   }
 
-  let dispatchEvent, trustEvent, abortSignal, onAbort, bindSearchParams, blobBytes;
+  const kResistStopPropagation = Symbol('kResistStopPropagation');
+  let dispatchEvent, trustEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
   const names = ['IndexSizeError', 'DOMStringSizeError', 'HierarchyRequestError', 'WrongDocumentError',
     'InvalidCharacterError', 'NoDataAllowedError', 'NoModificationAllowedError', 'NotFoundError',
     'NotSupportedError', 'InUseAttributeError', 'InvalidStateError', 'SyntaxError',
@@ -58,7 +59,7 @@
         event.#target = event.#currentTarget = target;
         try {
           for (const record of records.slice()) {
-            if (event.#stopped) break;
+            if (event.#stopped && !record.resistStop) continue;
             if (record.removed) continue;
             if (record.once) target.removeEventListener(event.type, record.callback, record.capture);
             try {
@@ -83,6 +84,9 @@
   function performanceNow() { return host('uptime') * 1000; }
   class EventTarget {
     #listeners = new Map();
+    static {
+      eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
+    }
     addEventListener(type, callback, options = {}) {
       if (callback == null) return;
       type = String(type);
@@ -94,7 +98,8 @@
       if (!records) this.#listeners.set(type, records = []);
       if (records.some((record) => record.callback === callback && record.capture === capture)) return;
       const remove = () => this.removeEventListener(type, callback, capture);
-      records.push({ callback, capture, once: Boolean(options?.once), off: signal ? onAbort(signal, remove) : null });
+      records.push({ callback, capture, once: Boolean(options?.once),
+        resistStop: Boolean(options?.[kResistStopPropagation]), off: signal ? onAbort(signal, remove) : null });
     }
     removeEventListener(type, callback, options = {}) {
       const records = this.#listeners.get(String(type));
@@ -263,11 +268,11 @@
       return result;
     }
   }
+  const transferBuffer = ArrayBuffer.prototype.transfer;
   function structuredClone(value, options = {}) {
-    if (options.transfer !== undefined && Array.from(options.transfer).length) {
-      throw new DOMException('Transfer lists are not supported', 'DataCloneError');
-    }
-    return host('web', 'clone', value, DOMException);
+    const transfer = options?.transfer === undefined ? [] : [...options.transfer];
+    if (new Set(transfer).size !== transfer.length) throw new DOMException('Duplicate transferable', 'DataCloneError');
+    return host('web', 'clone', value, DOMException, transfer, transferBuffer);
   }
   const crypto = {
     getRandomValues(array) {
@@ -358,7 +363,12 @@
     [Symbol.iterator]() { return this.entries(); }
     forEach(callback, thisArg) { for (const [key, value] of this) callback.call(thisArg, value, key, this); }
     toString() { return this.#entries.map(([key, value]) => formEncode(key) + '=' + formEncode(value)).join('&'); }
-    static { bindSearchParams = (params, update) => { params.#update = update; }; }
+    static {
+      bindSearchParams = (params, update) => {
+        params.#update = update;
+        return (value) => { params.#entries = new URLSearchParams(value).#entries; };
+      };
+    }
   }
   class Blob {
     #bytes;
@@ -427,6 +437,6 @@
   return {
     globals: { DOMException, Event, EventTarget, AbortSignal, AbortController, atob, btoa,
       TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
-    onAbort, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
+    onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })

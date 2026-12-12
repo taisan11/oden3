@@ -1,6 +1,6 @@
 use super::{code_units, js_units, querystring};
 use crate::js_string;
-use url::Url;
+use url::{Host, Position, Url};
 use v8::{Local, PinScope, Value};
 
 fn parts<'s>(scope: &mut PinScope<'s, '_>, url: &Url) -> Local<'s, Value> {
@@ -59,6 +59,59 @@ pub fn dispatch<'s>(
         return Some(v8::Integer::new(scope, error).into());
     }
     let input = input.to_rust_string_lossy(scope);
+    if op == 3 || op == 4 {
+        let host = Host::parse(&input)
+            .ok()
+            .map(|host| match host {
+                Host::Domain(domain) if op == 4 => idna::domain_to_unicode(&domain).0,
+                host => host.to_string(),
+            })
+            .unwrap_or_default();
+        return Some(js_string(scope, &host));
+    }
+    if op == 5 {
+        let mut url = Url::parse(&input).ok()?;
+        if !args.get(3).is_true() {
+            let _ = url.set_password(None);
+            let _ = url.set_username("");
+        }
+        if !args.get(4).is_true() {
+            url.set_query(None);
+        }
+        if !args.get(5).is_true() {
+            url.set_fragment(None);
+        }
+        if args.get(6).is_true()
+            && let Some(Host::Domain(domain)) = url.host()
+        {
+            return Some(js_string(
+                scope,
+                &format!(
+                    "{}{}{}",
+                    &url[..Position::BeforeHost],
+                    idna::domain_to_unicode(domain).0,
+                    &url[Position::AfterHost..],
+                ),
+            ));
+        }
+        return Some(js_string(scope, url.as_str()));
+    }
+    if op == 6 {
+        let mut url = Url::parse(&input).ok()?;
+        let field = extra.uint32_value(scope)?;
+        let value = args.get(4).to_string(scope)?.to_rust_string_lossy(scope);
+        let clean = value.replace(['\t', '\r', '\n'], "");
+        match field {
+            0 => url
+                .set_query((!clean.is_empty()).then(|| clean.strip_prefix('?').unwrap_or(&clean))),
+            1 => url.set_fragment(
+                (!clean.is_empty()).then(|| clean.strip_prefix('#').unwrap_or(&clean)),
+            ),
+            2 if !url.cannot_be_a_base() => url.set_path(&clean),
+            _ => {}
+        }
+        return Some(parts(scope, &url));
+    }
     let parsed = if extra.is_undefined() {
         Url::parse(&input)
     } else {

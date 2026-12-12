@@ -79,6 +79,7 @@
   class URL {
     #parts;
     #searchParams;
+    #updateSearchParams;
     constructor(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
       const parts = host('url', 0, String(input), base === undefined ? undefined : String(base));
@@ -96,6 +97,13 @@
       return URL.canParse(text, parent) ? new URL(text, parent) : null;
     }
     get href() { return this.#parts[0]; }
+    set href(input) {
+      const value = String(input);
+      const parts = host('url', 0, value);
+      if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: value });
+      this.#parts = parts;
+      this.#updateSearchParams?.(this.search);
+    }
     get origin() { return this.#parts[1]; }
     get protocol() { return this.#parts[2] + ':'; }
     get username() { return this.#parts[3]; }
@@ -104,22 +112,23 @@
     get port() { return this.#parts[6]; }
     get host() { return this.hostname + (this.port ? ':' + this.port : ''); }
     get pathname() { return this.#parts[7]; }
+    set pathname(value) { this.#parts = host('url', 6, this.href, 2, String(value)); }
     get search() { return this.#parts[8] ? '?' + this.#parts[8] : ''; }
+    set search(value) {
+      this.#parts = host('url', 6, this.href, 0, String(value));
+      this.#updateSearchParams?.(this.search);
+    }
     get searchParams() {
       if (!this.#searchParams) {
         this.#searchParams = new URLSearchParams(this.search);
-        bindSearchParams(this.#searchParams, (query) => {
-          const end = this.href.indexOf('#');
-          const head = end < 0 ? this.href : this.href.slice(0, end);
-          const start = head.indexOf('?');
-          const base = start < 0 ? head : head.slice(0, start);
-          const hash = end < 0 ? '' : this.href.slice(end);
-          this.#parts = host('url', 0, base + (query ? '?' + query : '') + hash);
+        this.#updateSearchParams = bindSearchParams(this.#searchParams, (query) => {
+          this.#parts = host('url', 6, this.href, 0, query ? '?' + query : '');
         });
       }
       return this.#searchParams;
     }
     get hash() { return this.#parts[9] ? '#' + this.#parts[9] : ''; }
+    set hash(value) { this.#parts = host('url', 6, this.href, 1, String(value)); }
     toString() { return this.href; }
     toJSON() { return this.href; }
   }
@@ -141,7 +150,61 @@
     if (href === null) throw new URIError('URI malformed');
     return new URL(href);
   }
-  const url = { URL, fileURLToPath, pathToFileURL, bindSearchParams: (bind) => { bindSearchParams = bind; } };
+  function domainName(value, op) {
+    if (op === undefined) throw Object.assign(new TypeError('The "domain" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
+    return host('url', op, String(value));
+  }
+  function formatURL(value, options) {
+    if (value instanceof URL) {
+      if (options !== undefined && (options === null || typeof options !== 'object')) {
+        throw invalidArgumentValue('options', 'of type object', options);
+      }
+      const { auth = true, search = true, fragment = true, unicode = false } = options ?? {};
+      return host('url', 5, value.href, !!auth, !!search, !!fragment, !!unicode);
+    }
+    if (typeof value === 'string') {
+      if (!value) return '';
+      try { return new URL(value).href; } catch { return value; }
+    }
+    if (value === null || typeof value !== 'object') {
+      throw invalidArgumentValue('urlObject', 'of type string or object', value);
+    }
+    let protocol = value.protocol || '';
+    if (protocol && !protocol.endsWith(':')) protocol += ':';
+    const auth = value.auth ? encodeURIComponent(value.auth).replace(/%3A/gi, ':') + '@' : '';
+    let authority = value.host || '';
+    if (!authority && value.hostname) {
+      authority = value.hostname.includes(':') && !value.hostname.startsWith('[') ?
+        '[' + value.hostname + ']' : value.hostname;
+      if (value.port) authority += ':' + value.port;
+    }
+    let pathname = String(value.pathname || '').replace(/[?#]/g, encodeURIComponent);
+    const slashes = value.slashes || (authority && (!protocol || /^(?:file|ftp|http|https|ws|wss):$/.test(protocol))) ||
+      protocol === 'file:';
+    if (slashes && pathname && !pathname.startsWith('/')) pathname = '/' + pathname;
+    let search = value.search || (value.query && typeof value.query === 'object' ? stringifyQuery(value.query) : '');
+    if (search && !search.startsWith('?')) search = '?' + search;
+    search = search.replace(/#/g, '%23');
+    let hash = value.hash || '';
+    if (hash && !hash.startsWith('#')) hash = '#' + hash;
+    return protocol + (slashes ? '//' : '') + (authority ? auth + authority : '') + pathname + search + hash;
+  }
+  function urlToHttpOptions(value) {
+    const { protocol, hostname, hash, search, pathname, href, port, username, password } = value;
+    const options = Object.assign(Object.create(null), value, {
+      protocol, hostname: hostname?.startsWith('[') ? hostname.slice(1, -1) : hostname,
+      hash, search, pathname, path: (pathname || '') + (search || ''), href,
+    });
+    if (port !== '') options.port = Number(port);
+    if (username || password) options.auth = decodeURIComponent(username) + ':' + decodeURIComponent(password);
+    return options;
+  }
+  const url = {
+    URL, fileURLToPath, pathToFileURL, urlToHttpOptions, format: formatURL,
+    domainToASCII(value) { return domainName(value, arguments.length ? 3 : undefined); },
+    domainToUnicode(value) { return domainName(value, arguments.length ? 4 : undefined); },
+    bindSearchParams: (bind) => { bindSearchParams = bind; },
+  };
 
   function encodingName(encoding = 'utf8', strict = true) {
     const name = String(encoding);
@@ -206,9 +269,12 @@
     throw bufferRange('value', range, value);
   }
   const kMaxLength = Number.MAX_SAFE_INTEGER;
-  function allocateBuffer(size) {
+  function validateBufferSize(size) {
     if (typeof size !== 'number') throw invalidArgumentValue('size', 'of type number', size);
     if (!(size >= 0 && size <= kMaxLength)) throw bufferRange('size', '>= 0 and <= ' + kMaxLength, size);
+  }
+  function allocateBuffer(size) {
+    validateBufferSize(size);
     return new Buffer(size);
   }
   function bufferOffset(value, name, max) {
@@ -268,20 +334,43 @@
     const width = kind === 'utf16le' ? 2 : 1;
     return host('buffer', 'search', buffer, needle, offset, width, forward);
   }
-  class Buffer extends Uint8Array {
+  const bufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
+  const sharedByteLength = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get;
+  function arrayBufferLength(value) {
+    try { return bufferByteLength.call(value); } catch {}
+    try { return sharedByteLength.call(value); } catch {}
+  }
+  function invalidBufferInput(value) {
+    const received = value == null ? String(value) :
+      typeof value === 'object' && typeof value.constructor?.name === 'string' ?
+        'an instance of ' + value.constructor.name : 'type ' + typeof value + ' (' + inspect(value) + ')';
+    return Object.assign(new TypeError('The first argument must be of type string or an instance of ' +
+      'Buffer, ArrayBuffer, or Array or an Array-like Object. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
+  }
+  const BufferView = class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
       if (typeof value === 'string') {
         const encoding = encodingName(typeof encodingOrOffset === 'string' && encodingOrOffset ? encodingOrOffset : 'utf8');
         const bytes = host('buffer', 'encode', value, encoding);
         return new this(bytes.buffer);
       }
-      if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Buffer(value, encodingOrOffset, length);
-      if (value === null || typeof value !== 'object') throw new TypeError('Invalid Buffer input');
+      if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
+        const byteLength = arrayBufferLength(value);
+        if (byteLength === undefined) throw invalidBufferInput(value);
+        const offset = +encodingOrOffset || 0;
+        const count = length === undefined ? undefined : Math.max(0, +length || 0);
+        const key = offset < 0 || offset > byteLength ? 'offset' : count > byteLength - offset ? 'length' : null;
+        if (key) throw Object.assign(new RangeError('"' + key + '" is outside of buffer bounds'),
+          { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
+        return new this(value, offset, count);
+      }
+      if (value === null || typeof value !== 'object') throw invalidBufferInput(value);
       if (value.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
       return super.from(value);
     }
     static alloc(size, fill = 0, encoding) {
-      if (!Number.isSafeInteger(size) || size < 0) throw new RangeError('Invalid Buffer size');
+      validateBufferSize(size);
+      size = Math.trunc(size);
       const buffer = new Buffer(size);
       if (typeof fill === 'string' || fill instanceof Uint8Array) {
         const pattern = typeof fill === 'string' ? Buffer.from(fill, encoding) : fill;
@@ -394,7 +483,24 @@
     }
     slice(start, end) { return this.subarray(start, end); }
     toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
-  }
+  };
+  const Buffer = new Proxy(BufferView, {
+    apply(target, receiver, args) {
+      return typeof args[0] === 'number' ? Reflect.construct(Buffer, args) : Buffer.from(...args);
+    },
+    construct(target, args, newTarget) {
+      const [value, encoding] = args;
+      if (typeof value === 'number') {
+        if (typeof encoding === 'string') throw invalidArgumentValue('string', 'of type string', value);
+        validateBufferSize(value);
+      } else if (newTarget === Buffer && !(value instanceof ArrayBuffer || value instanceof SharedArrayBuffer)) {
+        return Buffer.from(...args);
+      }
+      return Reflect.construct(target, args, newTarget);
+    },
+  });
+  Object.defineProperty(Buffer.prototype, 'constructor', { value: Buffer });
+  Buffer.poolSize = 8192;
   defineBufferMethod('indexOf', function (value, offset, encoding) {
     return bufferIndexOf(this, value, offset, encoding, true);
   });
@@ -411,6 +517,15 @@
     });
   }
   function SlowBuffer(size) { return allocateBuffer(size); }
+  function checkBufferEncoding(kind, input) {
+    const view = ArrayBuffer.isView(input);
+    const buffer = view ? input.buffer : input;
+    if (!(buffer instanceof ArrayBuffer || buffer instanceof SharedArrayBuffer)) {
+      throw invalidArgumentValue('input', 'an instance of ArrayBuffer, Buffer, TypedArray, or DataView', input);
+    }
+    if (buffer.detached) throw Object.assign(new Error('ArrayBuffer is detached'), { code: 'ERR_INVALID_STATE' });
+    return host('buffer', kind, view ? new Uint8Array(buffer, input.byteOffset, input.byteLength) : new Uint8Array(buffer));
+  }
   function readBufferNumber(buffer, offset, width, type, signed, little) {
     const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, width);
     return host('buffer', 'readNumber', bytes, undefined, type, signed, little);
@@ -746,180 +861,104 @@
   fs.realpath.native = fs.realpath;
   fs.realpathSync.native = fs.realpathSync;
 
-  class FileStream extends EventEmitter {
-    constructor(name, options, flags) {
-      super();
-      const fd = options.fd;
-      this.path = fd == null ? filePath(name) : name;
-      this.fd = fd ?? null;
-      this.pending = fd == null;
-      this.destroyed = false;
-      this.autoClose = options.autoClose !== false;
-      this.emitClose = options.emitClose !== false;
-      this.opened = (async () => {
-        if (fd == null) {
-          this.fd = await fileMethods.open(true, this.path, options.flags ?? flags, options.mode);
-          this.pending = false;
-          this.emit('open', this.fd);
+  function installFileStreams({ Readable, Writable }) {
+    function initialize(stream, name, options, flags) {
+      stream.fd = options.fd ?? null;
+      stream.path = stream.fd === null ? filePath(name) : name;
+      stream.pending = stream.fd === null;
+      stream.autoClose = options.autoClose !== false;
+      stream._openFile = async () => {
+        if (stream.fd === null) {
+          stream.fd = await fileMethods.open(true, stream.path, options.flags ?? flags, options.mode);
+          stream.pending = false;
+          stream.emit('open', stream.fd);
         }
-        this.emit('ready');
-        return this.fd;
-      })();
+        stream.emit('ready');
+      };
     }
-    destroy(error) {
-      if (this.destroyed) return this;
-      this.destroyed = true;
-      this.opened
-        .then(async (fd) => {
-          if (this.autoClose) {
-            this.fd = null;
-            await fileMethods.close(true, fd);
-          }
-        })
-        .then(() => this.finishClose(error), (failure) => this.finishClose(error ?? failure));
-      return this;
+    function construct(callback) {
+      this._openFile().then(() => callback(), callback);
     }
-    finishClose(error) {
-      nextTick(() => {
-        if (error) this.emit('error', error);
-        if (this.emitClose) this.emit('close');
-      });
-    }
-  }
-  class ReadStream extends FileStream {
-    constructor(name, options = {}) {
-      if (typeof options === 'string') options = { encoding: options };
-      const start = options.start == null ? null : fileNumber('start', options.start);
-      const end = options.end == null ? Infinity : fileNumber('end', options.end, start ?? 0);
-      const size = options.highWaterMark ?? 64 * 1024;
-      fileNumber('highWaterMark', size, 1, 0x7fffffff);
-      super(name, options, 'r');
-      this.bytesRead = 0;
-      this.readable = true;
-      this.readableFlowing = false;
-      this._streamEncoding = options.encoding;
-      let utf8Tail = Buffer.alloc(0);
-      this._readNext = async () => {
-        if (this._reading || this.destroyed || !this.readableFlowing || !this.readable) return;
-        this._reading = true;
-        try {
-          const fd = await this.opened;
-          while (!this.destroyed && this.readableFlowing) {
-            const position = start === null ? null : start + this.bytesRead;
-            const length = Math.min(size, end - (position ?? this.bytesRead) + 1);
-            const chunk = Buffer.alloc(Math.max(0, length));
-            const read = length > 0 ? await readFd(true, fd, chunk, 0, length, position) : 0;
-            if (this.destroyed) break;
-            if (!read) {
-              this.readable = false;
-              if (utf8Tail.length) this.emit('data', utf8Tail.toString('utf8'));
-              this.emit('end');
-              if (this.autoClose) this.destroy();
-              break;
-            }
-            this.bytesRead += read;
-            const encoding = this._streamEncoding && encodingName(this._streamEncoding);
-            let data = chunk.subarray(0, read);
-            if (encoding === 'utf8') {
-              if (utf8Tail.length) data = Buffer.concat([utf8Tail, data]);
-              const split = data.length - host('buffer', 'utf8Tail', data.subarray(-4));
-              utf8Tail = Buffer.from(data.subarray(split));
-              data = data.subarray(0, split);
-            } else if (utf8Tail.length) {
-              this.emit('data', utf8Tail.toString('utf8'));
-              utf8Tail = Buffer.alloc(0);
-            }
-            if (data.length) this.emit('data', encoding ? data.toString(encoding) : data);
-          }
-        } catch (error) {
-          this.destroy(error);
-        } finally {
-          this._reading = false;
+    function destroy(error, callback) {
+      const close = async () => {
+        await this._fileOperation?.catch(() => {});
+        if (this.autoClose && this.fd !== null) {
+          const fd = this.fd;
+          this.fd = null;
+          await fileMethods.close(true, fd);
         }
       };
-      this.opened.catch((error) => this.destroy(error));
+      close().then(() => callback(error), failure => callback(error || failure));
     }
-    on(name, listener) {
-      super.on(name, listener);
-      if (name === 'data' && !this._reading) this.resume();
-      return this;
-    }
-    addListener(name, listener) { return this.on(name, listener); }
-    pause() { this.readableFlowing = false; return this; }
-    resume() { this.readableFlowing = true; nextTick(() => this._readNext()); return this; }
-    setEncoding(encoding) { this._streamEncoding = encodingName(encoding); return this; }
-    pipe(destination, options) {
-      this.on('data', (data) => { if (!destination.write(data)) this.pause(); });
-      destination.on('drain', () => this.resume());
-      if (options?.end !== false) this.once('end', () => destination.end());
-      destination.emit('pipe', this);
-      return destination;
-    }
-  }
-  class WriteStream extends FileStream {
-    constructor(name, options = {}) {
-      if (typeof options === 'string') options = { encoding: options };
-      const start = options.start === undefined ? null : fileNumber('start', options.start);
-      super(name, options, 'w');
-      this.bytesWritten = 0;
-      this.writable = true;
-      this._streamEncoding = options.encoding;
-      this._start = start;
-      this._writes = this.opened;
-      this._writes.catch((error) => this.destroy(error));
-    }
-    write(data, encoding, callback) {
-      if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
-      if (!this.writable || this.destroyed) {
-        const error = Object.assign(new Error('write after end'), { code: 'ERR_STREAM_WRITE_AFTER_END' });
-        if (callback) nextTick(() => callback(error));
-        this.destroy(error);
-        return false;
+    class ReadStream extends Readable {
+      constructor(name, options = {}) {
+        if (typeof options === 'string') options = { encoding: options };
+        const start = options.start == null ? null : fileNumber('start', options.start);
+        const end = options.end == null ? Infinity : fileNumber('end', options.end, start ?? 0);
+        super({
+          highWaterMark: options.highWaterMark ?? 64 * 1024,
+          encoding: options.encoding, emitClose: options.emitClose,
+          autoDestroy: options.autoClose !== false, construct, destroy,
+        });
+        initialize(this, name, options, 'r');
+        this.bytesRead = 0;
+        this._read = (size) => {
+          const position = start === null ? null : start + this.bytesRead;
+          const length = Math.min(Math.max(1, size), end - (position ?? this.bytesRead) + 1);
+          if (length <= 0) return void this.push(null);
+          const chunk = Buffer.alloc(length);
+          this._fileOperation = readFd(true, this.fd, chunk, 0, length, position);
+          this._fileOperation.then(read => {
+            if (this.destroyed) return;
+            this.bytesRead += read;
+            this.push(read ? chunk.subarray(0, read) : null);
+          }, error => this.destroy(error));
+        };
       }
-      const bytes = fileBytes(data, encoding ?? this._streamEncoding);
-      this._writes = this._writes.then(async (fd) => {
-        if (!this.destroyed) {
-          if (this._start === null) {
-            await fileMethods.writeFile(true, fd, bytes);
-            this.bytesWritten += bytes.length;
-          } else {
+    }
+    function writeStreamChunk(chunk) {
+      return ArrayBuffer.isView(chunk) && !(chunk instanceof Uint8Array)
+        ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength) : chunk;
+    }
+    class WriteStream extends Writable {
+      write(chunk, encoding, callback) {
+        return super.write(writeStreamChunk(chunk), encoding, callback);
+      }
+      end(chunk, encoding, callback) {
+        return super.end(writeStreamChunk(chunk), encoding, callback);
+      }
+      constructor(name, options = {}) {
+        if (typeof options === 'string') options = { encoding: options };
+        const start = options.start === undefined ? null : fileNumber('start', options.start);
+        super({
+          highWaterMark: options.highWaterMark, defaultEncoding: options.encoding,
+          emitClose: options.emitClose, autoDestroy: options.autoClose !== false, construct, destroy,
+        });
+        initialize(this, name, options, 'w');
+        this.bytesWritten = 0;
+        this._write = (bytes, encoding, callback) => {
+          this._fileOperation = (async () => {
             for (let offset = 0; offset < bytes.length;) {
-              const written = await writeFd(true, fd, bytes, offset, bytes.length - offset, this._start + this.bytesWritten);
+              const position = start === null ? null : start + this.bytesWritten;
+              const written = await writeFd(true, this.fd, bytes, offset, bytes.length - offset, position);
               if (!written) throw new Error('Unable to write to file');
               offset += written;
               this.bytesWritten += written;
             }
-          }
-        }
-        return fd;
-      });
-      this._writes.then(() => { if (callback) nextTick(callback); }, (error) => {
-        if (callback) nextTick(() => callback(error));
-        this.destroy(error);
-      });
-      return true;
+          })();
+          this._fileOperation.then(() => callback(), callback);
+        };
+      }
     }
-    end(data, encoding, callback) {
-      if (typeof data === 'function') [data, callback] = [undefined, data];
-      else if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
-      if (data != null) this.write(data, encoding);
-      if (callback) this.once('finish', callback);
-      if (!this.writable) return this;
-      this.writable = false;
-      this._writes.then(() => {
-        if (this.destroyed) return;
-        this.emit('finish');
-        if (this.autoClose) this.destroy();
-      }, (error) => this.destroy(error));
-      return this;
-    }
+    fs.ReadStream = ReadStream;
+    fs.WriteStream = WriteStream;
+    fs.createReadStream = (name, options) => new ReadStream(name, options);
+    fs.createWriteStream = (name, options) => new WriteStream(name, options);
   }
-  fs.ReadStream = ReadStream;
-  fs.WriteStream = WriteStream;
-  fs.createReadStream = (name, options) => new ReadStream(name, options);
-  fs.createWriteStream = (name, options) => new WriteStream(name, options);
 
   let defaultMaxListeners = 10;
+  let webEvents;
+  const targetMaxListeners = new WeakMap();
   const errorMonitor = Symbol('events.errorMonitor');
   function EventEmitter() {
     if (!this._events || !Object.hasOwn(this, '_events')) this._events = Object.create(null);
@@ -1055,6 +1094,9 @@
         EventEmitter.prototype.listenerCount.call(emitter, name);
     },
     getMaxListeners(emitter) {
+      if (emitter instanceof EventTarget) {
+        return targetMaxListeners.get(emitter) ?? (emitter instanceof AbortSignal ? 0 : defaultMaxListeners);
+      }
       if (typeof emitter?.getMaxListeners !== 'function') {
         throw invalidArgumentValue('emitter', 'an instance of EventEmitter', emitter);
       }
@@ -1064,11 +1106,20 @@
       validateMaxListeners(count);
       if (!emitters.length) defaultMaxListeners = count;
       for (const emitter of emitters) {
+        if (emitter instanceof EventTarget) {
+          targetMaxListeners.set(emitter, count);
+          continue;
+        }
         if (typeof emitter?.setMaxListeners !== 'function') {
           throw invalidArgumentValue('eventTargets', 'an instance of EventEmitter', emitter);
         }
         emitter.setMaxListeners(count);
       }
+    },
+    getEventListeners(emitter, name) {
+      if (typeof emitter?.listeners === 'function') return emitter.listeners(name);
+      if (emitter instanceof EventTarget) return webEvents.eventListeners(emitter, name);
+      throw invalidArgumentValue('emitter', 'an instance of EventEmitter or EventTarget', emitter);
     },
   });
   Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
@@ -1079,6 +1130,97 @@
       defaultMaxListeners = count;
     },
   });
+  function validateAbortOptions(options) {
+    if (options === null || typeof options !== 'object') {
+      throw invalidArgumentValue('options', 'of type object', options);
+    }
+    const { signal } = options;
+    if (signal !== undefined && !(signal instanceof AbortSignal)) {
+      throw invalidArgumentValue('options.signal', 'an instance of AbortSignal', signal);
+    }
+    return signal;
+  }
+  function abortError(signal) {
+    return Object.assign(new Error('The operation was aborted', { cause: signal.reason }),
+      { name: 'AbortError', code: 'ABORT_ERR' });
+  }
+  function watchAbort(signal, listener) {
+    signal.addEventListener('abort', listener);
+    const remove = webEvents.onAbort(signal, listener);
+    return () => {
+      remove();
+      signal.removeEventListener('abort', listener);
+    };
+  }
+  function subscribe(emitter, name, listener) {
+    if (typeof emitter?.on === 'function' && typeof emitter.removeListener === 'function') {
+      emitter.on(name, listener);
+      return () => emitter.removeListener(name, listener);
+    }
+    if (typeof emitter?.addEventListener === 'function' && typeof emitter.removeEventListener === 'function') {
+      emitter.addEventListener(name, listener);
+      return () => emitter.removeEventListener(name, listener);
+    }
+    throw invalidArgumentValue('emitter', 'an instance of EventEmitter or EventTarget', emitter);
+  }
+  EventEmitter.once = async (emitter, name, options = {}) => {
+    const signal = validateAbortOptions(options);
+    if (signal?.aborted) throw abortError(signal);
+    return new Promise((resolve, reject) => {
+      let unsubscribe, removeError, removeAbort;
+      function cleanup() {
+        unsubscribe?.();
+        removeError?.();
+        removeAbort?.();
+      }
+      const fail = (error) => { cleanup(); reject(error); };
+      unsubscribe = subscribe(emitter, name, (...args) => { cleanup(); resolve(args); });
+      if (typeof emitter.on === 'function' && typeof emitter.removeListener === 'function' && name !== 'error') {
+        removeError = subscribe(emitter, 'error', fail);
+      }
+      if (signal?.aborted) fail(abortError(signal));
+      else if (signal) removeAbort = watchAbort(signal, () => fail(abortError(signal)));
+    });
+  };
+  EventEmitter.on = (emitter, name, options = {}) => {
+    const signal = validateAbortOptions(options);
+    if (signal?.aborted) throw abortError(signal);
+    const queued = [];
+    const waiting = [];
+    let finished = false, failure, failed = false;
+    const remove = [];
+    function finish() {
+      if (finished) return;
+      finished = true;
+      for (const off of remove.splice(0)) off();
+      for (const waiter of waiting.splice(0)) waiter.resolve({ value: undefined, done: true });
+    }
+    function fail(error) {
+      if (waiting.length) waiting.shift().reject(error);
+      else { failure = error; failed = true; }
+      finish();
+    }
+    remove.push(subscribe(emitter, name, (...args) => {
+      if (waiting.length) waiting.shift().resolve({ value: args, done: false });
+      else queued.push(args);
+    }));
+    if (typeof emitter.on === 'function' && typeof emitter.removeListener === 'function' && name !== 'error') {
+      remove.push(subscribe(emitter, 'error', fail));
+    }
+    for (const event of options.close ?? []) remove.push(subscribe(emitter, event, finish));
+    if (signal?.aborted) fail(abortError(signal));
+    else if (signal) remove.push(watchAbort(signal, () => fail(abortError(signal))));
+    return {
+      [Symbol.asyncIterator]() { return this; },
+      async next() {
+        if (queued.length) return { value: queued.shift(), done: false };
+        if (failed) { failed = false; throw failure; }
+        if (finished) return { value: undefined, done: true };
+        return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
+      },
+      async return() { queued.length = 0; failed = false; finish(); return { value: undefined, done: true }; },
+    };
+  };
 
   function inspectAdapter(op, item, limit) {
     if (op === 0) {
@@ -1536,12 +1678,20 @@
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
     type: () => host('osType'),
     availableParallelism: () => host('parallelism'),
-    EOL: host('osEol'),
+    endianness: () => host('endianness'),
   };
+  Object.defineProperty(os, 'EOL', { value: host('osEol'), enumerable: true, configurable: true });
+  const kStringMaxLength = host('buffer', 'maxStringLength');
+  const bufferConstants = Object.freeze({ MAX_LENGTH: kMaxLength, MAX_STRING_LENGTH: kStringMaxLength });
   const builtins = {
     console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
     querystring, url,
-    events: EventEmitter, util, os, buffer: { Buffer, SlowBuffer, kMaxLength }, assert, 'assert/strict': assertStrict,
+    events: EventEmitter, util, os, buffer: {
+      Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,
+      isAscii: input => checkBufferEncoding('isAscii', input),
+      isUtf8: input => checkBufferEncoding('isUtf8', input),
+    }, assert, 'assert/strict': assertStrict,
   };
-  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue };
+  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
+    validateAbortOptions, abortError, installFileStreams, setWebEvents: (web) => { webEvents = web; } };
 })

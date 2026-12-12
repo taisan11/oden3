@@ -390,12 +390,31 @@ fn wintertc_fetch_data_and_web_globals() {
         assert.throws(() => structuredClone(() => {}), { name: 'DataCloneError' });
         const original = new Error('getter failed');
         assert.throws(() => structuredClone({ get value() { throw original; } }), error => error === original);
+        const transfer = new ArrayBuffer(2, { maxByteLength: 4 });
+        const transferView = new Uint8Array(transfer);
+        transferView[0] = 12;
+        assert.throws(() => structuredClone({ transfer, fn() {} }, { transfer: [transfer] }), { name: 'DataCloneError' });
+        assert.strictEqual(transfer.byteLength, 2);
+        const moved = structuredClone({ transfer, transferView }, { transfer: [transfer] });
+        assert.strictEqual(transfer.byteLength, 0);
+        assert.strictEqual(moved.transferView.buffer, moved.transfer);
+        assert.strictEqual(moved.transfer.maxByteLength, 4);
+        assert.strictEqual(moved.transferView[0], 12);
         assert.match(crypto.randomUUID(), /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
         assert.throws(() => crypto.getRandomValues(new Uint8Array(65537)), { name: 'QuotaExceededError' });
         const url = new URL('https://example.com/?before=%20#hash');
         assert.strictEqual(url.searchParams.get('before'), ' ');
         url.searchParams.append('after', 'a b');
         assert.strictEqual(url.href, 'https://example.com/?before=+&after=a+b#hash');
+        const params = url.searchParams;
+        url.search = '?fresh=%20';
+        url.hash = '#new';
+        url.pathname = '/a b';
+        assert.strictEqual(url.href, 'https://example.com/a%20b?fresh=%20#new');
+        assert.strictEqual(params, url.searchParams);
+        assert.deepStrictEqual([...params], [['fresh', ' ']]);
+        url.href = 'https://example.net/?k=v';
+        assert.deepStrictEqual([...params], [['k', 'v']]);
         const controller = new AbortController();
         const combined = AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]);
         let count = 0;
@@ -432,6 +451,37 @@ fn wintertc_fetch_data_and_web_globals() {
       })();
     "#);
     assert_eq!(stdout(&output), "fetch web ok\n");
+}
+
+#[test]
+fn event_iterator_and_promise_timers_clean_up_listeners_and_handles() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      const { on, once, EventEmitter, getEventListeners } = require('node:events');
+      const timers = require('node:timers/promises');
+      (async () => {
+        const emitter = new EventEmitter();
+        const iterator = on(emitter, 'data', { close: ['end'] });
+        emitter.emit('data', 1, 2);
+        emitter.emit('end');
+        assert.deepStrictEqual(await iterator.next(), { value: [1, 2], done: false });
+        assert.strictEqual((await iterator.next()).done, true);
+        assert.strictEqual(emitter.listenerCount('data'), 0);
+        const ac = new AbortController();
+        const reason = new Error('cancelled');
+        const waiting = once(emitter, 'other', { signal: ac.signal });
+        ac.abort(reason);
+        await assert.rejects(waiting, error => error.code === 'ABORT_ERR' && error.cause === reason);
+        assert.strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
+        assert.strictEqual(await timers.setImmediate(42), 42);
+        const interval = timers.setInterval(1, 'tick');
+        assert.deepStrictEqual(await interval.next(), { value: 'tick', done: false });
+        assert.strictEqual((await interval.return()).done, true);
+        assert(!process.getActiveResourcesInfo().includes('Timeout'));
+        console.log('events and promise timers ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "events and promise timers ok\n");
 }
 
 #[test]
@@ -1373,6 +1423,319 @@ fn filesystem_cp_symlink_onto_itself_preserves_the_link() {
       }
     "#,
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn child_process_stdio_works_with_streams() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { spawn, exec } = require('node:child_process');
+      const { Readable, Writable } = require('node:stream');
+      const { pipeline } = require('node:stream/promises');
+      const { once } = require('node:events');
+      (async () => {
+        const child = spawn('/bin/cat');
+        assert(child.stdout instanceof Readable);
+        assert(child.stdin instanceof Writable);
+        const closed = once(child, 'close');
+        const send = pipeline(Readable.from(Array.from({length: 32}, () => Buffer.alloc(32768, 65))), child.stdin);
+        child.stdout.pause();
+        await new Promise(resolve => setTimeout(resolve, 20));
+        assert(child.stdout.readableLength <= child.stdout.readableHighWaterMark + 65536);
+        let size = 0;
+        for await (const data of child.stdout) {
+          assert(data.every(value => value === 65));
+          size += data.length;
+        }
+        await send;
+        assert.strictEqual(size, 1024 * 1024);
+        assert.deepStrictEqual(await closed, [0, null]);
+        await new Promise((resolve, reject) => {
+          const command = exec('echo callback', (error, out) => {
+            if (error) return reject(error);
+            assert.strictEqual(out, 'callback\n');
+            resolve();
+          });
+          command.stdout.setEncoding('utf8');
+        });
+        console.log('child stdio ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "child stdio ok\n");
+}
+
+#[test]
+fn node_streams_backpressure_composition_and_decoding() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { Readable, Writable, Duplex, Transform, PassThrough, pipeline, finished } = require('node:stream');
+      const promises = require('node:stream/promises');
+      const { StringDecoder } = require('node:string_decoder');
+      (async () => {
+        const output = [];
+        const sink = new Writable({
+          objectMode: true, highWaterMark: 1,
+          write(value, encoding, callback) { setImmediate(() => { output.push(value); callback(); }); }
+        });
+        const map = new Transform({ objectMode: true, transform(value, encoding, cb) { cb(null, value.n * 2); } });
+        const pass = new PassThrough({ objectMode: true });
+        assert(pass instanceof Duplex);
+        assert(pass instanceof Readable);
+        assert(pass instanceof Writable);
+        let drains = 0;
+        sink.on('drain', () => drains++);
+        const finishedSink = new Promise((resolve, reject) => finished(sink, error => error ? reject(error) : resolve()));
+        await new Promise((resolve, reject) => {
+          pipeline(Readable.from([{ n: 1 }, { n: 2 }, { n: 3 }]), map, pass, sink, error => error ? reject(error) : resolve());
+        });
+        await finishedSink;
+        assert(drains > 0);
+        assert.deepStrictEqual(output, [2, 4, 6]);
+        const broken = new Transform({ transform(chunk, encoding, callback) { callback(new Error('broken')); } });
+        await assert.rejects(promises.pipeline(Readable.from([Buffer.from('x')]), broken,
+          new Writable({ write(chunk, encoding, callback) { callback(); } })), /broken/);
+        const pass2 = new PassThrough();
+        const completed = promises.finished(pass2);
+        pass2.resume();
+        pass2.end('done');
+        await completed;
+        for (const encoding of ['utf8', 'utf16le', 'base64', 'base64url']) {
+          const decoder = new StringDecoder(encoding);
+          const input = Buffer.from('💩e', encoding === 'utf16le' ? encoding : 'utf8');
+          let decoded = '';
+          for (let i = 0; i < input.length; i++) decoded += decoder.write(input.subarray(i, i + 1));
+          assert.strictEqual(decoded + decoder.end(), input.toString(encoding));
+        }
+        const decoder = new StringDecoder('utf8');
+        assert.strictEqual(decoder.write(Uint8Array.of(0xf0, 0x9f)), '');
+        assert.strictEqual(decoder.end(), '�');
+        assert.strictEqual(decoder.end(new DataView(Uint8Array.of(65).buffer)), 'A');
+        for (const bytes of [[0xe0, 0x80, 65], [0xed, 0xa0, 65], [0xf4, 0x90, 0x80, 65], [0xe1, 0x80, 65]]) {
+          const input = Buffer.from(bytes);
+          for (let i = 1; i < input.length; i++) {
+            assert.strictEqual(decoder.write(input.subarray(0, i)) + decoder.end(input.subarray(i)),
+              input.toString('utf8'));
+          }
+        }
+        console.log('streams and decoder ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "streams and decoder ok\n");
+}
+
+#[test]
+fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const crypto = require('node:crypto');
+      const zlib = require('node:zlib');
+      const { Readable, Writable } = require('node:stream');
+      const { pipeline } = require('node:stream/promises');
+      const { promisify } = require('node:util');
+      (async () => {
+        for (const [name, expected] of Object.entries({
+          md5: '900150983cd24fb0d6963f7d28e17f72',
+          sha1: 'a9993e364706816aba3e25717850c26c9cd0d89d',
+          sha256: 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
+          sha512: 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f',
+        })) {
+          const hash = crypto.createHash(name);
+          assert.strictEqual(hash.update('a').update(Buffer.from('bc')).digest('hex'), expected);
+          assert.throws(() => hash.update('z'), { code: 'ERR_CRYPTO_HASH_FINALIZED' });
+        }
+        const hmac = crypto.createHmac('sha256', 'key');
+        assert.strictEqual(hmac.update('The quick brown fox jumps over the lazy dog').digest('hex'),
+          'f7bc83f430538424b13298e6aa6fb143ef4d59a14946175997479dbc2d1a3cd8');
+        assert.strictEqual(crypto.pbkdf2Sync('password', 'salt', 1, 20, 'sha1').toString('hex'),
+          '0c60c80f961f0e71f3a9b524af6012062fe037a6');
+        assert.strictEqual((await promisify(crypto.scrypt)('', '', 64, { N: 16, r: 1, p: 1 })).toString('hex'),
+          '77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906');
+        assert.strictEqual(crypto.timingSafeEqual(Buffer.from('foo'), Buffer.from('foo')), true);
+        assert.strictEqual(crypto.timingSafeEqual(new DataView(Uint8Array.of(1).buffer), Uint8Array.of(0)), false);
+        assert.throws(() => crypto.timingSafeEqual(Buffer.alloc(1), Buffer.alloc(2)),
+          { code: 'ERR_CRYPTO_TIMING_SAFE_EQUAL_LENGTH' });
+        assert.strictEqual((await promisify(crypto.randomBytes)(16)).length, 16);
+        assert.strictEqual(await promisify(crypto.randomInt)(-1, 0), -1);
+        assert.match(crypto.randomUUID(), /^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);
+        const bytes = new Uint8Array(4);
+        assert.strictEqual(crypto.webcrypto.getRandomValues(bytes), bytes);
+        assert.strictEqual(crypto.webcrypto, globalThis.crypto);
+        const input = Buffer.from('hello compression '.repeat(100));
+        assert.strictEqual(zlib.inflateSync(zlib.deflateSync(input)).toString(), input.toString());
+        const compressed = await promisify(zlib.gzip)(input);
+        assert.strictEqual((await promisify(zlib.gunzip)(compressed)).toString(), input.toString());
+        assert.throws(() => zlib.gunzipSync(compressed.subarray(0, -2)), { code: 'Z_BUF_ERROR' });
+        assert.throws(() => zlib.gunzipSync(compressed, { maxOutputLength: 10 }), { code: 'ERR_BUFFER_TOO_LARGE' });
+        const pieces = [];
+        await pipeline(Readable.from([input.subarray(0, 10), input.subarray(10)]),
+          zlib.createGzip(), zlib.createGunzip(),
+          new Writable({ write(chunk, encoding, callback) { pieces.push(chunk); callback(); } }));
+        assert.deepStrictEqual(Buffer.concat(pieces), input);
+        const deflated = zlib.deflateSync(input);
+        const inflate = zlib.createInflate();
+        const pending = [];
+        inflate.on('data', chunk => pending.push(chunk));
+        const ended = require('node:stream/promises').finished(inflate);
+        await new Promise((resolve, reject) => inflate.write(deflated.subarray(0, -4),
+          error => error ? reject(error) : resolve()));
+        assert.deepStrictEqual(Buffer.concat(pending), input);
+        inflate.end(deflated.subarray(-4));
+        await ended;
+        const reason = new Error('already aborted');
+        const options = { signal: AbortSignal.abort(reason) };
+        const aborted = [zlib.createGzip(options), crypto.createHash('sha256', options),
+          crypto.createHmac('sha256', 'key', options)];
+        const errors = await Promise.all(aborted.map(stream => new Promise(resolve => stream.on('error', resolve))));
+        for (const error of errors) {
+          assert.strictEqual(error.name, 'AbortError');
+          assert.strictEqual(error.code, 'ABORT_ERR');
+          assert.strictEqual(error.cause, reason);
+        }
+        for (const [stream, expected] of [
+          [aborted[1], 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb'],
+          [aborted[2], '780c3db4ce3de5b9e55816fba98f590631d96c075271b26976238d5f4444219b'],
+        ]) {
+          assert.strictEqual(stream.destroyed, true);
+          assert.strictEqual(stream.update('a').digest('hex'), expected);
+        }
+        console.log('crypto and compression ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "crypto and compression ok\n");
+}
+
+#[test]
+fn stream_abort_listener_resists_stop_immediate_propagation() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { PassThrough, addAbortSignal } = require('node:stream');
+      const { finished } = require('node:stream/promises');
+      (async () => {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const order = [];
+        signal.addEventListener('abort', event => { order.push('first'); event.stopImmediatePropagation(); });
+        const stream = addAbortSignal(signal, new PassThrough());
+        const done = finished(stream);
+        signal.addEventListener('abort', () => order.push('last'));
+        controller.abort();
+        assert.strictEqual(stream.destroyed, true);
+        assert.deepStrictEqual(order, ['first']);
+        await assert.rejects(done, { code: 'ABORT_ERR' });
+        console.log('abort propagation ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "abort propagation ok\n");
+}
+
+#[test]
+fn decompression_accepts_node_compatible_trailing_bytes() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const zlib = require('node:zlib');
+      const { once } = require('node:events');
+      (async () => {
+        for (const [encode, decode, create, chunks, expected] of [
+          [zlib.deflateSync, zlib.inflateSync, zlib.createInflate, [Buffer.of(77)], 'hello'],
+          [zlib.deflateRawSync, zlib.inflateRawSync, zlib.createInflateRaw, [Buffer.of(77)], 'hello'],
+          [zlib.gzipSync, zlib.gunzipSync, zlib.createGunzip, [zlib.gzipSync('world'), Buffer.of(0), Buffer.of(77)], 'helloworld'],
+        ]) {
+          const input = encode('hello');
+          assert.strictEqual(decode(Buffer.concat([input, ...chunks])).toString(), expected);
+          const stream = create();
+          const data = [];
+          stream.on('data', chunk => data.push(chunk));
+          const done = once(stream, 'end');
+          stream.write(input);
+          for (const chunk of chunks) stream.write(chunk);
+          stream.end();
+          await done;
+          assert.strictEqual(Buffer.concat(data).toString(), expected);
+          for (const sameChunk of [true, false]) {
+            const ending = create({ readableHighWaterMark: 1 });
+            const readableEnd = once(ending, 'end');
+            const tail = Buffer.of(create === zlib.createGunzip ? 0 : 77);
+            ending.write(sameChunk ? Buffer.concat([input, tail]) : input);
+            if (!sameChunk) {
+              ending.resume();
+              await new Promise(resolve => setImmediate(resolve));
+              assert.strictEqual(ending.readableEnded, false);
+              ending.write(tail);
+            } else {
+              ending.resume();
+            }
+            await readableEnd;
+            assert.strictEqual(ending.writableEnded, false);
+            ending.end();
+          }
+        }
+        assert.throws(() => zlib.gunzipSync(Buffer.concat([zlib.gzipSync('hello'), Buffer.alloc(16, 77)])),
+          { code: 'Z_DATA_ERROR' });
+        console.log('trailing input ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "trailing input ok\n");
+}
+
+#[test]
+fn inflate_ends_after_one_zero_watermark_read() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const zlib = require('node:zlib');
+      const stream = zlib.createInflate({ readableHighWaterMark: 0 });
+      let writes = 0;
+      let ends = 0;
+      stream.on('end', () => ends++);
+      stream.once('readable', () => {
+        assert.strictEqual(stream.read().toString(), 'hello');
+        setImmediate(() => {
+          assert.strictEqual(writes, 1);
+          assert.strictEqual(ends, 1);
+          assert.strictEqual(stream.writableEnded, false);
+          console.log('zero-watermark inflate ended');
+        });
+      });
+      stream.write(Buffer.concat([zlib.deflateSync('hello'), Buffer.of(77)]), error => {
+        assert.ifError(error);
+        writes++;
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "zero-watermark inflate ended\n");
+}
+
+#[test]
+fn filesystem_write_stream_accepts_array_buffer_views() {
+    let output = Fixture::new().check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const { finished } = require('node:stream/promises');
+      (async () => {
+        const bytes = Uint8Array.of(0, 1, 2, 3, 4);
+        const sink = fs.createWriteStream('output');
+        const complete = finished(sink);
+        sink.write(new Uint16Array(bytes.buffer, 2, 1));
+        sink.end(new DataView(bytes.buffer, 1, 2));
+        await complete;
+        assert.deepStrictEqual([...fs.readFileSync('output')], [2, 3, 1, 2]);
+        console.log('binary views ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "binary views ok\n");
 }
 
 #[test]
