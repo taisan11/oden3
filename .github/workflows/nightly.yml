@@ -1,0 +1,80 @@
+name: Nightly build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    strategy:
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            binary: oden3
+            extension: tar.gz
+          - runner: windows-2022
+            target: x86_64-pc-windows-msvc
+            binary: oden3.exe
+            extension: zip
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            binary: oden3
+            extension: tar.gz
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      BINARY: ${{ matrix.binary }}
+      ARCHIVE: oden3-${{ matrix.target }}.${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release binary
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          cargo +stable build --release --locked --target "$TARGET"
+      - name: Smoke test release binary
+        shell: bash
+        run: "./target/$TARGET/release/$BINARY examples/hello.js Rust"
+      - name: Package Unix binary
+        if: runner.os != 'Windows'
+        shell: bash
+        run: tar -czf "$ARCHIVE" -C "target/$TARGET/release" "$BINARY"
+      - name: Package Windows binary
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -LiteralPath "target/$env:TARGET/release/$env:BINARY" -DestinationPath $env:ARCHIVE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: oden3-${{ matrix.target }}
+          path: ${{ env.ARCHIVE }}
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish nightly prerelease
+    needs: build
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish archives on GitHub
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "nightly-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "Nightly ${GITHUB_SHA:0:7}" \
+            --notes "Built from commit $GITHUB_SHA by [this workflow run](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})." \
+            dist/oden3-aarch64-apple-darwin.tar.gz \
+            dist/oden3-x86_64-pc-windows-msvc.zip \
+            dist/oden3-x86_64-unknown-linux-gnu.tar.gz
