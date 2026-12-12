@@ -1274,6 +1274,27 @@ fn node_test_root_after_can_close_a_live_interval() {
 }
 
 #[test]
+fn node_test_suite_timeout_does_not_start_queued_children() {
+    let f = Fixture::new();
+    f.write(
+        "suite-timeout.js",
+        r#"
+        const { after, suite, test } = require('node:test');
+        suite('timed suite', { timeout: 20, concurrency: 1 }, () => {
+          after(() => console.log('suite cleanup'));
+          test('slow case', () => new Promise(resolve => setTimeout(resolve, 80)));
+          test('queued case', () => console.log('ran queued body'));
+        });
+        "#,
+    );
+    let output = f.run(&["--test", "suite-timeout.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = stdout(&output);
+    assert!(report.contains("suite cleanup") && report.contains("test timed out after 20ms"));
+    assert!(!report.contains("ran queued body"), "{report}");
+}
+
+#[test]
 fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     let f = Fixture::new();
     f.write(

@@ -687,7 +687,9 @@
       if (active >= limit || waiting.length === 0) return;
       const { work, resolve } = waiting.shift();
       active++;
-      resolve(Promise.resolve().then(work).finally(() => {
+      resolve(Promise.resolve().then(() => {
+        if (!entry.controller.signal.aborted) return work();
+      }).finally(() => {
         active--;
         start();
       }));
