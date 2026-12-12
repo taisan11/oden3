@@ -101,7 +101,9 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     };
     let ticks = js_string(scope, "ticks");
     let timers = js_string(scope, "timers");
+    let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
+    let mut emitted_before_exit = false;
     loop {
         v8::scope!(let scope, scope);
         loop {
@@ -127,10 +129,12 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
 
         if let Some(completion) = scope.get_slot_mut::<Runtime>().unwrap().io.ready() {
             host::complete(scope, completion)?;
+            emitted_before_exit = false;
             continue;
         }
         let delay = step.call(scope, nil, &[timers])?.integer_value(scope)?;
         if delay == 0 {
+            emitted_before_exit = false;
             continue;
         }
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
@@ -138,10 +142,16 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
         if io.is_pending() {
             if let Some(completion) = io.wait(timeout) {
                 host::complete(scope, completion)?;
+                emitted_before_exit = false;
             }
         } else if let Some(timeout) = timeout {
             std::thread::sleep(timeout);
         } else {
+            if !emitted_before_exit {
+                step.call(scope, nil, &[before_exit])?;
+                emitted_before_exit = true;
+                continue;
+            }
             if entry_promise.is_some_and(|promise| promise.state() == v8::PromiseState::Pending) {
                 eprintln!("Unsettled top-level await in {entry}");
                 return Some(13);

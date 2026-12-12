@@ -729,12 +729,55 @@
       return true;
     },
   });
-  const process = {
+  function Process() {
+    return Object.setPrototypeOf(new EventEmitter(), Process.prototype);
+  }
+  Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
+  const process = Object.assign(new Process(), {
     argv, env, platform, arch: host('arch'), execPath: argv[0], nextTick,
     cwd: () => host('cwd'),
     stdout: stream('stdout'), stderr: stream('stderr'),
-    exit(code = process.exitCode ?? 0) { host('exit', code); },
-  };
+    _exiting: false,
+    exit(code = process.exitCode ?? 0) {
+      process.exitCode = code;
+      host('exit', finishExit());
+    },
+    emitWarning(warning, type, code, constructor) {
+      if (!(warning instanceof Error)) {
+        if (typeof warning !== 'string') throw invalidArgument('warning', 'a string or Error', typeof warning);
+        let detail;
+        if (type && typeof type === 'object' && !Array.isArray(type)) {
+          ({ type, code, detail, ctor: constructor } = type);
+        } else if (typeof type === 'function') {
+          constructor = type;
+          type = undefined;
+        } else if (typeof code === 'function') {
+          constructor = code;
+          code = undefined;
+        }
+        if (type !== undefined && typeof type !== 'string') throw invalidArgument('type', 'a string', typeof type);
+        if (code !== undefined && typeof code !== 'string') throw invalidArgument('code', 'a string', typeof code);
+        warning = new Error(warning);
+        warning.name = type || 'Warning';
+        if (code !== undefined) warning.code = code;
+        if (typeof detail === 'string') warning.detail = detail;
+        Error.captureStackTrace(warning, constructor || process.emitWarning);
+      }
+      nextTick(() => {
+        if (!process.emit('warning', warning)) {
+          process.stderr.write((warning.code ? '[' + warning.code + '] ' : '') +
+            warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n');
+        }
+      });
+    },
+  });
+  function finishExit() {
+    if (!process._exiting) {
+      process._exiting = true;
+      process.emit('exit', process.exitCode ?? 0);
+    }
+    return process.exitCode ?? 0;
+  }
   const log = (...args) => { process.stdout.write(format(...args) + '\n'); };
   const error = (...args) => { process.stderr.write(format(...args) + '\n'); };
   const console = { log, info: log, error, warn: error };
@@ -750,5 +793,5 @@
     querystring, url,
     events: EventEmitter, util, os, buffer: { Buffer }, assert, 'assert/strict': assertStrict,
   };
-  return { builtins, path, process, Buffer };
+  return { builtins, path, process, Buffer, finishExit };
 })

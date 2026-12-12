@@ -50,7 +50,7 @@
     ticks.push(() => callback(...args));
   };
 
-  const { builtins, path, process, Buffer } = makeBuiltins(host, argv, timers, nextTick);
+  const { builtins, path, process, Buffer, finishExit } = makeBuiltins(host, argv, timers, nextTick);
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
 
@@ -370,7 +370,8 @@
       case 'importCommonJS': return load(name, undefined, false);
     }
     if (microtaskFailed) throw microtaskError;
-    if (operation === 'exit') return process.exitCode ?? 0;
+    if (operation === 'beforeExit') { process.emit('beforeExit', process.exitCode ?? 0); return; }
+    if (operation === 'exit') return finishExit();
     if (operation === 'ticks') {
       for (let i = 0; i < ticks.length; ++i) ticks[i]();
       ticks.length = 0;

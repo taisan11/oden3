@@ -73,6 +73,37 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn process_exit_events_and_warnings() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const seen = [];
+      process.on('warning', (warning) => {
+        assert.strictEqual(warning.name, 'CustomWarning');
+        assert.strictEqual(warning.code, 'TEST');
+        seen.push(warning.message);
+      });
+      process.on('beforeExit', (code) => {
+        assert.strictEqual(code, 0);
+        seen.push('beforeExit');
+        if (seen.length === 2) setImmediate(() => seen.push('immediate'));
+        else process.nextTick(() => seen.push('tick'));
+      });
+      process.on('exit', (code) => {
+        assert.strictEqual(code, 0);
+        assert.deepStrictEqual(seen, ['warning', 'beforeExit', 'immediate', 'beforeExit', 'tick']);
+        console.log('exit once');
+        process.exit(0);
+      });
+      process.emitWarning('warning', { type: 'CustomWarning', code: 'TEST' });
+      assert.deepStrictEqual(seen, []);
+    "#,
+    );
+    assert_eq!(stdout(&output), "exit once\n");
+}
+
+#[test]
 fn module_builtin_create_require() {
     let f = Fixture::new();
     f.write("peer/value.js", "module.exports = { id: 42 };");
