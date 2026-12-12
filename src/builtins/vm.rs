@@ -108,6 +108,8 @@ pub fn dispatch<'s>(
         }
         "createContext" => {
             let new_ctx = v8::Context::new(scope, Default::default());
+            let token = scope.get_current_context().get_security_token(scope);
+            new_ctx.set_security_token(token);
             let global_ctx = Global::new(scope, new_ctx);
             let vm = &mut scope.get_slot_mut::<Runtime>()?.vm;
             let ctx_id = vm.next_ctx_id;
