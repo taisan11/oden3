@@ -1,3 +1,4 @@
+mod async_jobs;
 mod builtins;
 mod esm;
 mod host;
@@ -13,7 +14,8 @@ struct Runtime {
     start: Instant,
     timers: builtins::timers::Deadlines,
     rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
-    io: host::AsyncIo,
+    io: async_jobs::Jobs,
+    files: builtins::fs::Files,
     modules: esm::Modules,
     children: std::collections::HashMap<u32, subprocess::Process>,
     next_child_id: u32,
@@ -49,11 +51,19 @@ fn main() -> ExitCode {
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
     isolate.set_promise_reject_callback(on_rejection);
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
+    let io = match async_jobs::Jobs::new() {
+        Ok(io) => io,
+        Err(error) => {
+            eprintln!("oden3: {error}");
+            return ExitCode::from(1);
+        }
+    };
     isolate.set_slot(Runtime {
         start: Instant::now(),
         timers: Default::default(),
         rejections: Vec::new(),
-        io: host::AsyncIo::default(),
+        io,
+        files: Default::default(),
         modules: esm::Modules::default(),
         children: Default::default(),
         next_child_id: 0,
@@ -123,6 +133,7 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let timers = js_string(scope, "timers");
     let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
+    let rejection = js_string(scope, "rejection");
     let mut emitted_before_exit = false;
     loop {
         v8::scope!(let scope, scope);
@@ -140,15 +151,27 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             report_error(scope, error);
             return Some(1);
         }
-        if let Some((_, reason)) = scope.get_slot_mut::<Runtime>().unwrap().rejections.pop() {
+        while !scope.get_slot::<Runtime>().unwrap().rejections.is_empty() {
+            let (promise, reason) = scope
+                .get_slot_mut::<Runtime>()
+                .unwrap()
+                .rejections
+                .remove(0);
+            let promise = Local::new(scope, promise);
             let reason = Local::new(scope, reason);
+            if step
+                .call(scope, nil, &[rejection, reason, promise.into()])?
+                .is_true()
+            {
+                continue;
+            }
             eprint!("Unhandled promise rejection: ");
             report_error(scope, reason);
             return Some(1);
         }
 
         if let Some(completion) = scope.get_slot_mut::<Runtime>().unwrap().io.ready() {
-            host::complete(scope, completion)?;
+            completion.resolve(scope)?;
             emitted_before_exit = false;
             continue;
         }
@@ -165,7 +188,7 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
         let io = &mut scope.get_slot_mut::<Runtime>().unwrap().io;
         if io.is_pending() {
             if let Some(completion) = io.wait(timeout) {
-                host::complete(scope, completion)?;
+                completion.resolve(scope)?;
                 emitted_before_exit = false;
             }
         } else if let Some(timeout) = timeout {

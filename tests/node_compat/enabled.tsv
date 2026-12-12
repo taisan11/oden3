@@ -1,4 +1,17 @@
 # runner	path
+node	node/parallel/test-fs-buffertype-writesync.js
+node	node/parallel/test-fs-existssync-false.js
+node	node/parallel/test-fs-fsync.js
+node	node/parallel/test-fs-promises-file-handle-sync.js
+node	node/parallel/test-fs-readv-sync.js
+node	node/parallel/test-fs-truncate-sync.js
+node	node/parallel/test-fs-write-sync.js
+node	node/parallel/test-fs-writev-sync.js
+node	node/parallel/test-module-circular-symlinks.js
+node	node/parallel/test-process-constants-noatime.js
+node	node/parallel/test-process-execpath.js
+node	node/parallel/test-process-getactiveresources-track-active-requests.js
+node	node/parallel/test-require-enoent-dir.js
 node	node/parallel/test-assert-async.js
 node	node/parallel/test-assert-builtins-not-read-from-filesystem.js
 node	node/parallel/test-assert-calltracker-calls.js
@@ -79,12 +92,16 @@ node	node/parallel/test-module-relative-lookup.js
 node	node/parallel/test-module-stat.js
 node	node/parallel/test-path-basename.js
 node	node/parallel/test-path-extname.js
+node	node/parallel/test-path-glob.js
 node	node/parallel/test-path-isabsolute.js
+node	node/parallel/test-path-makelong.js
+node	node/parallel/test-path-parse-format.js
 node	node/parallel/test-path-posix-exists.js
 node	node/parallel/test-path-posix-relative-on-windows.js
 node	node/parallel/test-path-relative.js
 node	node/parallel/test-path-win32-exists.js
 node	node/parallel/test-path-zero-length-strings.js
+node	node/parallel/test-path.js
 node	node/parallel/test-process-argv-0.js
 node	node/parallel/test-process-default.js
 node	node/parallel/test-process-dlopen-undefined-exports.js
@@ -169,6 +186,7 @@ bun-esm	bun/path/15704.test.js
 bun-esm	bun/path/is-absolute.test.js
 bun-esm	bun/path/join.test.js
 bun-esm	bun/path/normalize.test.js
+bun-esm	bun/path/path.test.js
 bun-esm	bun/path/posix-exists.test.js
 bun-esm	bun/path/relative.test.js
 bun-esm	bun/path/resolve.test.js

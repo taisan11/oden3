@@ -19,6 +19,13 @@ function mustNotCall(message = 'Unexpected callback') {
   return function mustNotCall() { assert.fail(message); };
 }
 
+function mustSucceed(fn = () => {}, expected) {
+  return mustCall(function (err, ...args) {
+    assert.ifError(err);
+    return Reflect.apply(fn, this, args);
+  }, expected);
+}
+
 function expectsError(validator, expected) {
   return mustCall((...args) => {
     assert.strictEqual(args.length, 1);
@@ -45,7 +52,7 @@ function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
 
 const tmpdir = path.resolve(process.cwd(), 'tmp');
 module.exports = {
-  mustCall, mustNotCall, expectsError, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
+  mustCall, mustNotCall, mustSucceed, expectsError, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
   skipIf32Bits() {
     if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');
   },

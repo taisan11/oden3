@@ -526,6 +526,26 @@ fn filesystem_path_and_buffers() {
 }
 
 #[test]
+fn path_namespaces_and_globs() {
+    let f = Fixture::new();
+    f.check(r#"
+        const assert = require('node:assert/strict');
+        const posix = require('node:path/posix');
+        const win = require('node:path/win32');
+        const path = require('node:path');
+        assert.strictEqual(path, process.platform === 'win32' ? win : posix);
+        assert.deepStrictEqual(posix.parse('///'), {root: '/', dir: '/', base: '', ext: '', name: ''});
+        assert.strictEqual(win.toNamespacedPath('\\\\?\\c:\\Windows/System'), '\\\\?\\c:\\Windows\\System');
+        assert.strictEqual(win.toNamespacedPath('\\\\server\\share'), '\\\\?\\UNC\\server\\share\\');
+        assert.strictEqual(posix.toNamespacedPath('/x/y'), '/x/y');
+        assert(win.matchesGlob('src\\nested\\app.js', 'src/**/app.[jt]s'));
+        assert(posix.matchesGlob('src/app.ts', 'src/*.{js,ts}'));
+        assert(!posix.matchesGlob('src/nested/app.ts', 'src/*.ts'));
+        assert.throws(() => win.matchesGlob('src', null), {code: 'ERR_INVALID_ARG_TYPE'});
+    "#);
+}
+
+#[test]
 fn process_builtins_and_event_loop() {
     let f = Fixture::new();
     let output = f.check(r#"
@@ -674,7 +694,13 @@ fn esm_static_imports_and_top_level_await() {
         if (typeof require !== 'undefined' || typeof module !== 'undefined') throw Error('ESM bindings');
         if (path !== prefixedPath.default || join !== path.join || new EventEmitter().emit('missing')) throw Error('builtins');
         if (B !== Buffer || legacy.value !== 40 || globalThis.legacyLoads !== 1) throw Error('commonjs bridge');
-        const message = await readFile(join(process.cwd(), 'message.txt'), 'utf8');
+        const filename = join(process.cwd(), 'message.txt');
+        const [message, missing, second] = await Promise.all([
+          readFile(filename, 'utf8'),
+          readFile(filename + '.missing').then(() => 'unexpected', (error) => error.code),
+          readFile(filename, 'utf8'),
+        ]);
+        if (missing !== 'ENOENT' || second !== message) throw Error('concurrent filesystem promises');
         console.log(message, count, process.argv[2]);
     "#);
     let output = f.run(&["main.mjs", "arg"]);
@@ -767,6 +793,320 @@ fn esm_errors_and_idle_top_level_await() {
     let output = f.run(&["main.js"]);
     assert_eq!(output.status.code(), Some(1));
     assert!(stderr(&output).contains("Unsupported module type"));
+}
+
+#[test]
+fn filesystem_operations_across_sync_callbacks_and_promises() {
+    let f = Fixture::new();
+    let output = f.check(r#"
+      const fs = require('node:fs');
+      const p = require('node:fs/promises');
+      const { pathToFileURL } = require('node:url');
+      const { join } = require('node:path');
+      const assert = require('node:assert/strict');
+      (async () => {
+        const dir = await p.mkdtemp('sample-');
+        assert(dir.startsWith('sample-') && dir.length === 13);
+        const file = join(dir, 'item');
+        await p.writeFile(pathToFileURL(file), 'hello');
+        const fd = fs.openSync(file, fs.constants.O_RDWR);
+        const read = Buffer.alloc(5);
+        assert.strictEqual(fs.readSync(fd, read, 1, 3, 1), 3);
+        assert.strictEqual(read.toString('hex'), '00656c6c00');
+        assert.strictEqual(fs.writeSync(fd, 'O', 4), 1);
+        assert(fs.fstatSync(fd) instanceof fs.Stats);
+        fs.closeSync(fd);
+        assert.throws(() => fs.fstatSync(fd), {code: 'EBADF', syscall: 'fstat'});
+        const handle = await p.open(file, 'a+');
+        await handle.appendFile('!');
+        assert.strictEqual((await handle.stat()).size, 6);
+        assert.strictEqual((await handle.read({position: 4, length: 2})).buffer.subarray(0, 2).toString(), 'O!');
+        await handle.sync();
+        await handle.close();
+        await new Promise((resolve, reject) => fs.readFile(file, 'utf8', (err, data) => {
+          if (err) return reject(err);
+          assert.strictEqual(data, 'hellO!');
+          resolve();
+        }));
+        await p.truncate(file, 5);
+        await p.utimes(file, 100, new Date(200000));
+        assert.strictEqual((await p.stat(file)).mtimeMs, 200000);
+        await p.access(file, fs.constants.R_OK);
+        await p.chmod(file, '600');
+        if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
+        const [dirent] = await p.readdir(dir, {withFileTypes: true});
+        assert(dirent instanceof fs.Dirent && dirent.isFile());
+        const entries = [];
+        for await (const entry of await p.opendir(dir)) entries.push(entry.name);
+        assert.deepStrictEqual(entries, ['item']);
+        if (process.platform !== 'win32') {
+          const link = join(dir, 'link');
+          fs.symlinkSync('item', link);
+          assert(fs.lstatSync(link).isSymbolicLink());
+          assert.strictEqual(fs.readlinkSync(link), 'item');
+          assert.strictEqual(fs.realpathSync(link), fs.realpathSync(file));
+          await p.unlink(link);
+        }
+        assert.throws(() => fs.copyFileSync(file, file), {code: 'EINVAL'});
+        await p.copyFile(file, join(dir, 'copy'));
+        await p.rename(join(dir, 'copy'), join(dir, 'next'));
+        await p.cp(dir, dir + '-copy', {recursive: true});
+        assert.strictEqual(fs.readFileSync(join(dir + '-copy', 'next'), 'utf8'), 'hellO');
+        await p.rm(dir, {recursive: true});
+        await p.rm(dir + '-copy', {recursive: true});
+        await p.mkdir(dir);
+        await p.rmdir(dir);
+        await p.rm(dir, {force: true});
+        try {
+          await p.stat(file);
+          throw Error('missing error');
+        } catch (error) {
+          assert.strictEqual(error.code, 'ENOENT');
+          assert.strictEqual(error.errno, -2);
+          assert.strictEqual(error.syscall, 'stat');
+          assert.strictEqual(error.path, file);
+        }
+        console.log('filesystem ops ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "filesystem ops ok\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_cp_does_not_follow_destination_symlinks() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.writeFileSync('source', 'new');
+      fs.writeFileSync('target', 'old');
+      fs.symlinkSync('target', 'dest');
+      fs.cpSync('source', 'dest');
+      assert.strictEqual(fs.lstatSync('dest').isFile(), true);
+      assert.strictEqual(fs.readFileSync('dest', 'utf8'), 'new');
+      assert.strictEqual(fs.readFileSync('target', 'utf8'), 'old');
+      fs.mkdirSync('source-dir');
+      fs.writeFileSync('source-dir/child', 'value');
+      fs.mkdirSync('target-dir');
+      fs.symlinkSync('target-dir', 'dest-dir');
+      assert.throws(() => fs.cpSync('source-dir', 'dest-dir', { recursive: true }), { code: 'ENOTDIR' });
+      assert.strictEqual(fs.lstatSync('dest-dir').isSymbolicLink(), true);
+      assert.strictEqual(fs.existsSync('target-dir/child'), false);
+    "#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_cp_preserves_destination_symlink_if_source_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    f.write("source", "new");
+    let source = f.0.join("source");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).unwrap();
+    let Err(error) = fs::File::open(source) else {
+        return;
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.writeFileSync('target', 'old');
+      fs.symlinkSync('target', 'dest');
+      assert.throws(() => fs.cpSync('source', 'dest'), { code: 'EACCES' });
+      assert.strictEqual(fs.readlinkSync('dest'), 'target');
+      assert.strictEqual(fs.readFileSync('dest', 'utf8'), 'old');
+    "#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_cp_symlink_onto_itself_preserves_the_link() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.symlinkSync('missing-target', 'link');
+      for (const dest of ['link', './link']) {
+        assert.throws(() => fs.cpSync('link', dest), { code: 'EINVAL' });
+        assert.strictEqual(fs.readlinkSync('link'), 'missing-target');
+      }
+    "#,
+    );
+}
+
+#[test]
+fn filesystem_streams_pipe_ranges_and_close() {
+    let f = Fixture::new();
+    f.write("source", "0123456789");
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const source = fs.createReadStream('source', {start: 2, end: 7, highWaterMark: 2});
+      const output = fs.createWriteStream('output');
+      source.on('error', (error) => { throw error; });
+      output.on('error', (error) => { throw error; });
+      source.pipe(output);
+      output.on('close', () => {
+        assert.strictEqual(source.bytesRead, 6);
+        assert.strictEqual(output.bytesWritten, 6);
+        assert.strictEqual(fs.readFileSync('output', 'utf8'), '234567');
+        fs.createReadStream('missing').on('error', (error) => {
+          assert.strictEqual(error.code, 'ENOENT');
+          console.log('streams ok');
+        });
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "streams ok\n");
+}
+
+#[test]
+fn filesystem_write_stream_starts_at_requested_offset() {
+    let f = Fixture::new();
+    f.write("output", "abcdefgh");
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const stream = fs.createWriteStream('output', { flags: 'r+', start: 2 });
+      stream.write('XY');
+      stream.end('Z');
+      stream.on('close', () => {
+        assert.strictEqual(stream.bytesWritten, 3);
+        assert.strictEqual(fs.readFileSync('output', 'utf8'), 'abXYZfgh');
+        console.log('positioned write ok');
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "positioned write ok\n");
+}
+
+#[test]
+fn filesystem_read_stream_carries_utf8_across_chunks() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const prefix = 'A💩éZ';
+      const bytes = Buffer.concat([Buffer.from(prefix), Buffer.from([0xe2, 0x82])]);
+      fs.writeFileSync('input', bytes);
+      (async () => {
+        for (const size of [1, 2]) {
+          let text = '';
+          const stream = fs.createReadStream('input', { highWaterMark: size, encoding: 'utf-8' });
+          if (size === 2) stream.setEncoding('utf8');
+          await new Promise((resolve, reject) => {
+            stream.on('data', chunk => { assert.notStrictEqual(chunk, ''); text += chunk; });
+            stream.on('end', resolve).on('error', reject);
+          });
+          assert.strictEqual(text, prefix + '�');
+          assert.strictEqual(stream.bytesRead, bytes.length);
+        }
+        console.log('utf8 stream ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "utf8 stream ok\n");
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_buffer_paths_keep_non_utf8_bytes() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    let f = Fixture::new();
+    fs::write(f.0.join(OsStr::from_bytes(b"raw-\xff")), "content").unwrap();
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const source = Buffer.from([114, 97, 119, 45, 255]);
+      const dest = Buffer.from([110, 101, 119, 45, 254]);
+      assert.strictEqual(fs.readFileSync(source, 'utf8'), 'content');
+      assert.strictEqual(fs.existsSync(source), true);
+      assert.throws(() => fs.statSync(Buffer.from([0])), { code: 'ERR_INVALID_ARG_VALUE' });
+      (async () => {
+        await fs.promises.rename(source, dest);
+        assert.strictEqual(fs.existsSync(source), false);
+        assert.strictEqual(await fs.promises.readFile(dest, 'utf8'), 'content');
+        console.log('buffer paths ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "buffer paths ok\n");
+    assert_eq!(
+        fs::read_to_string(f.0.join(OsStr::from_bytes(b"new-\xfe"))).unwrap(),
+        "content"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_utimes_does_not_open_fifo_for_reading() {
+    use std::time::{Duration, Instant};
+
+    let f = Fixture::new();
+    assert!(
+        Command::new("mkfifo")
+            .current_dir(&f.0)
+            .arg("fifo")
+            .status()
+            .unwrap()
+            .success()
+    );
+    f.write(
+        "main.js",
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.utimesSync('fifo', 123.25, 456.5);
+      const stat = fs.statSync('fifo');
+      assert.strictEqual(stat.atimeMs, 123250);
+      assert.strictEqual(stat.mtimeMs, 456500);
+    "#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&f.0)
+        .arg("main.js")
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("utimesSync blocked on a FIFO with no writer");
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn async_rejections_reach_process_listeners() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const promise = (async () => { throw Error('rejected'); })();
+      process.on('unhandledRejection', (reason, rejected) => {
+        check(rejected === promise && reason.message === 'rejected', 'rejection arguments');
+        console.log('handled');
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "handled\n");
 }
 
 #[test]

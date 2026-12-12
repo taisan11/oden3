@@ -2,109 +2,8 @@ use crate::{Runtime, js_string, origin, subprocess, throw_error};
 use std::{
     fs,
     io::{self, Write},
-    path::Path,
-    sync::mpsc,
-    time::Duration,
 };
-use v8::{Global, Local, PinScope, Value};
-
-enum FileOp {
-    Read(String),
-    Write(String, Vec<u8>),
-}
-
-type FileResult = Result<Option<Vec<u8>>, (String, io::Error)>;
-
-impl FileOp {
-    fn run(self) -> FileResult {
-        match self {
-            Self::Read(path) => fs::read(&path).map(Some).map_err(|err| (path, err)),
-            Self::Write(path, bytes) => fs::write(&path, bytes)
-                .map(|()| None)
-                .map_err(|err| (path, err)),
-        }
-    }
-}
-
-pub struct Completion(Global<v8::PromiseResolver>, FileResult);
-type Task = (usize, FileOp);
-type Worker = (mpsc::Sender<Task>, mpsc::Receiver<(usize, FileResult)>);
-
-#[derive(Default)]
-pub struct AsyncIo {
-    worker: Option<Worker>,
-    promises: std::collections::HashMap<usize, Global<v8::PromiseResolver>>,
-    next_id: usize,
-}
-
-impl AsyncIo {
-    fn submit(&mut self, resolver: Global<v8::PromiseResolver>, op: FileOp) -> io::Result<()> {
-        if self.worker.is_none() {
-            let (send, tasks) = mpsc::channel::<Task>();
-            let (results, receive) = mpsc::channel();
-            std::thread::Builder::new()
-                .name("oden3-fs".into())
-                .spawn(move || {
-                    for (id, op) in tasks {
-                        if results.send((id, op.run())).is_err() {
-                            break;
-                        }
-                    }
-                })?;
-            self.worker = Some((send, receive));
-        }
-        let id = self.next_id;
-        self.next_id += 1;
-        self.worker
-            .as_ref()
-            .unwrap()
-            .0
-            .send((id, op))
-            .map_err(io::Error::other)?;
-        self.promises.insert(id, resolver);
-        Ok(())
-    }
-
-    pub fn is_pending(&self) -> bool {
-        !self.promises.is_empty()
-    }
-
-    pub fn ready(&mut self) -> Option<Completion> {
-        let (id, result) = self.worker.as_ref()?.1.try_recv().ok()?;
-        self.promises
-            .remove(&id)
-            .map(|resolver| Completion(resolver, result))
-    }
-
-    pub fn wait(&mut self, timeout: Option<Duration>) -> Option<Completion> {
-        let receiver = &self.worker.as_ref()?.1;
-        let (id, result) = match timeout {
-            Some(duration) => receiver.recv_timeout(duration).ok()?,
-            None => receiver.recv().ok()?,
-        };
-        self.promises
-            .remove(&id)
-            .map(|resolver| Completion(resolver, result))
-    }
-}
-
-pub fn complete(
-    scope: &mut PinScope<'_, '_>,
-    Completion(resolver, result): Completion,
-) -> Option<()> {
-    let resolver = Local::new(scope, resolver);
-    match result {
-        Ok(bytes) => {
-            let value = result_value(scope, bytes)?;
-            resolver.resolve(scope, value)
-        }
-        Err((path, error)) => {
-            let error = file_error(scope, &path, error);
-            resolver.reject(scope, error)
-        }
-    }?;
-    Some(())
-}
+use v8::{Local, PinScope, Value};
 
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -124,6 +23,7 @@ fn invoke<'s>(
     let value = args.get(1);
     let result = match op.as_str() {
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
+        "fs" => return crate::builtins::fs::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
@@ -154,7 +54,7 @@ fn invoke<'s>(
             v8::BigInt::new_from_u64(scope, elapsed as u64).into()
         }
         "fsRequestCount" => {
-            let count = scope.get_slot::<Runtime>()?.io.promises.len();
+            let count = scope.get_slot::<Runtime>()?.io.len();
             v8::Integer::new_from_unsigned(scope, count as u32).into()
         }
         "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
@@ -340,70 +240,10 @@ fn invoke<'s>(
             });
             v8::Integer::new(scope, kind).into()
         }
-        "exists" => {
+        "read" => {
             let path = string(scope, value)?;
-            v8::Boolean::new(scope, Path::new(&path).exists()).into()
-        }
-        "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir" | "stat" => {
-            let path = string(scope, value)?;
-            if matches!(op.as_str(), "readAsync" | "writeAsync") {
-                let file_op = if op == "readAsync" {
-                    FileOp::Read(path.clone())
-                } else {
-                    FileOp::Write(path.clone(), bytes(scope, args.get(2))?)
-                };
-                let resolver = v8::PromiseResolver::new(scope)?;
-                let global = Global::new(scope, resolver);
-                if let Err(error) = scope.get_slot_mut::<Runtime>()?.io.submit(global, file_op) {
-                    let error = file_error(scope, &path, error);
-                    resolver.reject(scope, error)?;
-                }
-                return Some(resolver.get_promise(scope).into());
-            }
-            let result = match op.as_str() {
-                "read" => fs::read(&path).map(|bytes| byte_array(scope, bytes)),
-                "write" => fs::write(&path, bytes(scope, args.get(2))?).map(|()| None),
-                "mkdir" => {
-                    let recursive = args.get(2).is_true();
-                    let first = if recursive {
-                        first_missing_dir(&path)
-                    } else {
-                        None
-                    };
-                    let result = if recursive {
-                        fs::create_dir_all(&path)
-                    } else {
-                        fs::create_dir(&path)
-                    };
-                    result.map(|()| first.map(|first| js_string(scope, &first)))
-                }
-                "readdir" => fs::read_dir(&path)
-                    .and_then(|entries| {
-                        entries
-                            .map(|entry| entry.map(|entry| entry.file_name()))
-                            .collect::<io::Result<Vec<_>>>()
-                    })
-                    .map(|mut names| {
-                        names.sort_unstable();
-                        let names: Vec<_> = names
-                            .iter()
-                            .map(|name| js_string(scope, &name.to_string_lossy()))
-                            .collect();
-                        Some(v8::Array::new_with_elements(scope, &names).into())
-                    }),
-                "stat" => fs::metadata(&path).map(|metadata| {
-                    let fields = [
-                        v8::Number::new(scope, metadata.len() as f64).into(),
-                        v8::Boolean::new(scope, metadata.is_file()).into(),
-                        v8::Boolean::new(scope, metadata.is_dir()).into(),
-                        v8::Number::new(scope, modified_ms(&metadata)).into(),
-                    ];
-                    Some(v8::Array::new_with_elements(scope, &fields).into())
-                }),
-                _ => unreachable!(),
-            };
-            match result {
-                Ok(value) => value.unwrap_or_else(|| v8::undefined(scope).into()),
+            match fs::read(&path) {
+                Ok(bytes) => byte_array(scope, bytes)?,
                 Err(error) => {
                     let error = file_error(scope, &path, error);
                     scope.throw_exception(error)
@@ -535,11 +375,11 @@ fn compile_commonjs<'s>(
     None
 }
 
-fn string(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<String> {
+pub(crate) fn string(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<String> {
     Some(value.to_string(scope)?.to_rust_string_lossy(scope))
 }
 
-fn bytes(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u8>> {
+pub(crate) fn bytes(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u8>> {
     if let Ok(view) = Local::<v8::Uint8Array>::try_from(value) {
         let mut bytes = vec![0; view.byte_length()];
         view.copy_contents(&mut bytes);
@@ -557,16 +397,6 @@ pub(crate) fn byte_array<'s>(
     let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
     Some(v8::Uint8Array::new(scope, buffer, 0, len)?.into())
-}
-
-fn result_value<'s>(
-    scope: &mut PinScope<'s, '_>,
-    bytes: Option<Vec<u8>>,
-) -> Option<Local<'s, Value>> {
-    match bytes {
-        Some(bytes) => byte_array(scope, bytes),
-        None => Some(v8::undefined(scope).into()),
-    }
 }
 
 pub(crate) fn file_error<'s>(
@@ -596,21 +426,4 @@ pub(crate) fn file_error<'s>(
         object.create_data_property(scope, path_key.try_into().unwrap(), path);
     }
     error
-}
-
-fn first_missing_dir(path: &str) -> Option<String> {
-    Path::new(path)
-        .ancestors()
-        .take_while(|parent| !parent.as_os_str().is_empty() && !parent.exists())
-        .last()
-        .map(|parent| parent.to_string_lossy().into_owned())
-}
-
-fn modified_ms(metadata: &fs::Metadata) -> f64 {
-    metadata.modified().map_or(f64::NAN, |time| {
-        match time.duration_since(std::time::UNIX_EPOCH) {
-            Ok(duration) => duration.as_secs_f64() * 1000.0,
-            Err(error) => -error.duration().as_secs_f64() * 1000.0,
-        }
-    })
 }

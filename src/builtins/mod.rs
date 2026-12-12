@@ -1,4 +1,5 @@
 pub mod buffer;
+pub mod fs;
 pub mod path;
 pub mod querystring;
 pub mod resolver;
