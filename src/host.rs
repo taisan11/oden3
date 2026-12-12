@@ -123,6 +123,7 @@ fn invoke<'s>(
     let op = string(scope, args.get(0))?;
     let value = args.get(1);
     let result = match op.as_str() {
+        "buffer" => return crate::builtins::buffer::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "clock" => {
@@ -266,10 +267,6 @@ fn invoke<'s>(
                 Ok(()) => v8::Boolean::new(scope, true).into(),
                 Err(error) => throw_error(scope, &error.to_string()),
             }
-        }
-        "encode" => {
-            let data = string(scope, value)?.into_bytes();
-            byte_array(scope, data)?
         }
         "decode" => {
             let data = bytes(scope, value)?;
@@ -536,7 +533,10 @@ fn bytes(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u8>> {
     }
 }
 
-fn byte_array<'s>(scope: &mut PinScope<'s, '_>, bytes: Vec<u8>) -> Option<Local<'s, Value>> {
+pub(crate) fn byte_array<'s>(
+    scope: &mut PinScope<'s, '_>,
+    bytes: Vec<u8>,
+) -> Option<Local<'s, Value>> {
     let len = bytes.len();
     let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);

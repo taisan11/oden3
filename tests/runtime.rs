@@ -874,6 +874,8 @@ fn buffer_writes_searches_and_swaps() {
       assert.strictEqual(buf.write('øa', 2, 3, 'ucs2'), 2);
       assert.strictEqual(buf.toString('hex'), '61fff800ffffff');
       assert.strictEqual(buf.toString('utf-16le', 2, 5), 'ø');
+      assert.strictEqual(Buffer.from('\ud800', 'utf16le').toString('ucs2'), '\ud800');
+      assert.strictEqual(Buffer.from(' YW-J_ g=ignored', 'base64').toString('base64url'), 'YW-J_g');
       const word = Buffer.from('abba', 'ucs2');
       assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
       assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);

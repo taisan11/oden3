@@ -127,14 +127,6 @@
         if (strict) throw Object.assign(new TypeError('Unknown encoding: ' + name), { code: 'ERR_UNKNOWN_ENCODING' });
     }
   }
-  const base64 = Uint8Array.prototype.toBase64;
-  const fromBase64 = Uint8Array.fromBase64;
-  function decodeBase64(value) {
-    let clean = value.split('=', 1)[0].replace(/[^A-Za-z0-9+/_-]/g, '')
-      .replace(/-/g, '+').replace(/_/g, '/');
-    if (clean.length % 4 === 1) clean = clean.slice(0, -1);
-    return fromBase64(clean);
-  }
   function invalidArgument(name, expectation, received) {
     return Object.assign(new TypeError('The "' + name + '" argument must be ' + expectation +
       '. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -244,39 +236,14 @@
     }
     if (needle.length === 0) return Math.min(Math.max(0, offset), buffer.length);
     const width = kind === 'utf16le' ? 2 : 1;
-    const size = needle.length - needle.length % width;
-    if (size === 0) return -1;
-    const end = buffer.length - buffer.length % width - size;
-    const start = forward ? Math.max(0, offset) : Math.min(offset, end);
-    if (start < 0) return -1;
-    for (let i = start - start % width; i >= 0 && i <= end; i += forward ? width : -width) {
-      let j = 0;
-      while (j < size && buffer[i + j] === needle[j]) j++;
-      if (j === size) return i;
-    }
-    return -1;
+    return host('buffer', 'search', buffer, needle, offset, width, forward);
   }
   class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
       if (typeof value === 'string') {
         const encoding = encodingName(typeof encodingOrOffset === 'string' && encodingOrOffset ? encodingOrOffset : 'utf8');
-        if (encoding === 'hex') {
-          const pairs = /^(?:[0-9a-f]{2})*/i.exec(value)[0].match(/../g) || [];
-          return super.from(pairs.map((pair) => parseInt(pair, 16)));
-        }
-        if (encoding === 'base64' || encoding === 'base64url') return super.from(decodeBase64(value));
-        if (encoding === 'latin1' || encoding === 'ascii') {
-          const bytes = new Buffer(value.length);
-          for (let i = 0; i < value.length; i++) bytes[i] = value.charCodeAt(i);
-          return bytes;
-        }
-        if (encoding === 'utf16le') {
-          const bytes = new Buffer(2 * value.length);
-          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          for (let i = 0; i < value.length; i++) view.setUint16(i * 2, value.charCodeAt(i), true);
-          return bytes;
-        }
-        return super.from(host('encode', value));
+        const bytes = host('buffer', 'encode', value, encoding);
+        return new Buffer(bytes.buffer);
       }
       if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Buffer(value, encodingOrOffset, length);
       if (value === null || typeof value !== 'object') throw new TypeError('Invalid Buffer input');
@@ -324,10 +291,8 @@
     static compare(a, b) {
       if (!(a instanceof Uint8Array)) throw invalidArgumentValue('buf1', 'an instance of Buffer or Uint8Array', a);
       if (!(b instanceof Uint8Array)) throw invalidArgumentValue('buf2', 'an instance of Buffer or Uint8Array', b);
-      for (let i = 0; i < Math.min(a.length, b.length); i++) {
-        if (a[i] !== b[i]) return Math.sign(a[i] - b[i]);
-      }
-      return Math.sign(a.length - b.length);
+      if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) throw new TypeError('Expected Uint8Array inputs');
+      return host('buffer', 'compare', a, b);
     }
     equals(other) {
       if (!(other instanceof Uint8Array)) throw invalidArgumentValue('otherBuffer', 'an instance of Buffer or Uint8Array', other);
@@ -395,24 +360,7 @@
     toString(encoding, start = 0, end = this.length) {
       const bytes = this.subarray(Math.max(0, start), Math.max(0, end));
       if (bytes.length === 0) return '';
-      const kind = encodingName(encoding);
-      if (kind === 'hex') {
-        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      }
-      if (kind === 'base64' || kind === 'base64url') {
-        return base64.call(bytes, kind === 'base64url' ? { alphabet: 'base64url', omitPadding: true } : undefined);
-      }
-      if (kind === 'latin1' || kind === 'ascii') {
-        const mask = kind === 'ascii' ? 127 : 255;
-        return Array.from(bytes, (byte) => String.fromCharCode(byte & mask)).join('');
-      }
-      if (kind === 'utf16le') {
-        const words = new Uint16Array(Math.floor(bytes.length / 2));
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        for (let i = 0; i < words.length; i++) words[i] = view.getUint16(i * 2, true);
-        return Array.from(words, (word) => String.fromCharCode(word)).join('');
-      }
-      return host('decode', bytes);
+      return host('buffer', 'decode', bytes, encodingName(encoding));
     }
     slice(start, end) { return this.subarray(start, end); }
     toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
@@ -433,25 +381,31 @@
     });
   }
   function SlowBuffer(size) { return allocateBuffer(size); }
+  function readBufferNumber(buffer, offset, width, type, signed, little) {
+    const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, width);
+    return host('buffer', 'readNumber', bytes, undefined, type, signed, little);
+  }
+  function writeBufferNumber(buffer, value, offset, width, type, little) {
+    const bytes = host('buffer', 'writeNumber', value, width, type, false, little);
+    new Uint8Array(buffer.buffer, buffer.byteOffset + offset, width).set(bytes);
+    return offset + width;
+  }
   function addNumericPair(suffix, method, width, little, type, alias) {
-    const view = (buffer) => new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    const get = DataView.prototype['get' + method];
-    const set = DataView.prototype['set' + method];
+    const signed = method.startsWith('Int') || method === 'BigInt64';
     const read = function (offset = 0) {
       bufferBounds(this, offset, width);
-      return get.call(view(this), offset, little);
+      return readBufferNumber(this, offset, width, type, signed, little);
     };
     const write = function (value, offset = 0) {
       if (type === 'bigint') {
         if (typeof value !== 'bigint') throw invalidArgumentValue('value', 'of type bigint', value);
-        bufferValue(value, width, method === 'BigInt64', true);
+        bufferValue(value, width, signed, true);
       } else {
         value = +value;
-        if (type === 'integer') bufferValue(value, width, method.startsWith('Int'));
+        if (type === 'integer') bufferValue(value, width, signed);
       }
       bufferBounds(this, offset, width);
-      set.call(view(this), offset, value, little);
-      return offset + width;
+      return writeBufferNumber(this, value, offset, width, type, little);
     };
     defineBufferMethod('read' + suffix, read, alias && 'read' + alias);
     defineBufferMethod('write' + suffix, write, alias && 'write' + alias);
@@ -477,27 +431,17 @@
     addNumericPair('BigInt64' + endian, 'BigInt64', 8, little, 'bigint');
     for (const signed of [false, true]) {
       const suffix = (signed ? 'Int' : 'UInt') + endian;
-      const byte = (i, width) => little ? i : width - 1 - i;
       defineBufferMethod('read' + suffix, function (offset, width) {
         bufferWidth(width);
         bufferBounds(this, offset, width);
-        let value = 0;
-        for (let i = width - 1; i >= 0; i--) value = value * 256 + this[offset + byte(i, width)];
-        const limit = 2 ** (width * 8);
-        return signed && value >= limit / 2 ? value - limit : value;
+        return readBufferNumber(this, offset, width, 'integer', signed, little);
       }, !signed && 'readUint' + endian);
       defineBufferMethod('write' + suffix, function (value, offset, width) {
         value = +value;
         bufferWidth(width);
         bufferValue(value, width, signed);
         bufferBounds(this, offset, width);
-        value = Math.trunc(value);
-        if (value < 0) value += 2 ** (width * 8);
-        for (let i = 0; i < width; i++) {
-          this[offset + byte(i, width)] = value % 256;
-          value = Math.floor(value / 256);
-        }
-        return offset + width;
+        return writeBufferNumber(this, value, offset, width, 'integer', little);
       }, !signed && 'writeUint' + endian);
     }
   }
