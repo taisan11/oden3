@@ -690,15 +690,9 @@
     const waiting = [];
     const { signal } = entry.controller;
     let active = 0;
-    function cancel(child) {
-      report('start', child);
-      reportResult(child, { error: testError('test did not finish before its parent and was cancelled',
-        'cancelledByParent') }, process.hrtime.bigint());
-    }
     signal.addEventListener('abort', () => {
       for (const { child, resolve } of waiting.splice(0)) {
-        cancel(child);
-        resolve();
+        resolve(execute(child, true));
       }
     }, { once: true });
     function start() {
@@ -706,7 +700,7 @@
       const { child, work, resolve } = waiting.shift();
       active++;
       resolve(Promise.resolve().then(() => {
-        return signal.aborted ? cancel(child) : work();
+        return signal.aborted ? execute(child, true) : work();
       }).finally(() => {
         active--;
         start();
@@ -714,8 +708,7 @@
     }
     return (child, work) => new Promise((resolve) => {
       if (signal.aborted) {
-        cancel(child);
-        resolve();
+        resolve(execute(child, true));
         return;
       }
       waiting.push({ child, work, resolve });
@@ -853,7 +846,24 @@
     }
   }
 
-  async function execute(entry) {
+  function finish(entry, failure, started) {
+    failure = expectedFailure(entry, failure);
+    if (!failure && entry.failedChildren) {
+      failure = { error: testError(entry.failedChildren + ' subtest(s) failed', 'subtestsFailed') };
+    }
+    if (failure && !entry.todo) {
+      for (let ancestor = entry.parent; ancestor; ancestor = ancestor.parent) {
+        if (ancestor.todo) { entry.todo = true; break; }
+      }
+    }
+    reportResult(entry, failure, started);
+    if (failure && !entry.skip && !entry.todo) {
+      entry.parent.failedChildren = (entry.parent.failedChildren ?? 0) + 1;
+      if (failure.error?.failureType !== 'subtestsFailed') fail(entry.fullName, failure.error);
+    }
+  }
+
+  async function execute(entry, cancelled = false) {
     const started = process.hrtime.bigint();
     const matchesName = (test) => matches(namePatterns, test.name) || matches(namePatterns, test.selectionName.trim());
     function hasMatchingChild(test) {
@@ -867,12 +877,18 @@
     for (let ancestor = entry.parent; !selected && ancestor; ancestor = ancestor.parent) {
       selected = ancestor.options.only === true;
     }
+    if (cancelled && !selected) return;
     entry.skip = entry.options.skip || !selected;
     entry.todo = entry.options.todo;
     report('dequeue', entry);
     report('start', entry);
     if (entry.skip || entry.parent.skip) {
       reportResult(entry, undefined, started);
+      return;
+    }
+    if (cancelled) {
+      finish(entry, { error: testError('test did not finish before its parent and was cancelled',
+        'cancelledByParent') }, started);
       return;
     }
     entry.context ??= createContext(entry);
@@ -908,17 +924,7 @@
     try { entry.mock?.reset(); }
     catch (error) { failure ??= { error }; }
     entry.controller.abort();
-    failure = expectedFailure(entry, failure);
-    if (!failure && entry.failedChildren) {
-      failure = { error: testError(entry.failedChildren + ' subtest(s) failed', 'subtestsFailed') };
-    }
-    const inheritedTodo = parents.some(parent => parent.todo);
-    if (failure && inheritedTodo && !entry.todo) entry.todo = true;
-    reportResult(entry, failure, started);
-    if (failure && !entry.skip && !entry.todo) {
-      entry.parent.failedChildren = (entry.parent.failedChildren ?? 0) + 1;
-      if (failure.error?.failureType !== 'subtestsFailed') fail(entry.fullName, failure.error);
-    }
+    finish(entry, failure, started);
   }
 
   function register(entry) {

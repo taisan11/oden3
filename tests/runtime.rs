@@ -1324,6 +1324,63 @@ fn node_test_suite_timeout_does_not_start_queued_children() {
 }
 
 #[test]
+fn node_test_queued_cancellations_honor_selection_and_directives() {
+    let f = Fixture::new();
+    f.write(
+        "queued.js",
+        r#"
+        const { suite, test } = require('node:test');
+        const expected = failureType => ({ match: { failureType } });
+        const body = () => console.log('ran queued body');
+        suite('timed suite', { timeout: 20, expectFailure: expected('testTimeoutFailure') }, () => {
+          test.only('slow', { expectFailure: /slow finished/ }, async () => {
+            await new Promise(resolve => setTimeout(resolve, 80));
+            throw new Error('slow finished');
+          });
+          test.only('matching cancellation', { expectFailure: expected('cancelledByParent') }, body);
+          test.only('mismatched cancellation', { expectFailure: /different/ }, body);
+          test.only('skipped child', { skip: 'skip reason' }, body);
+          test.only('todo child', { todo: 'todo reason', expectFailure: /different/ }, body);
+          test('unselected child', { expectFailure: /different/ }, body);
+        });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-only", "--test-reporter=tap", "queued.js"]);
+    let report = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(
+        report.contains("not ok 2 - mismatched cancellation # EXPECTED FAILURE"),
+        "{report}"
+    );
+    assert!(!report.contains("unselected child"), "{report}");
+
+    let output = f.run(&[
+        "--test",
+        "--test-only",
+        "--test-name-pattern=^(slow|matching cancellation|skipped child|todo child)$",
+        "--test-reporter=tap",
+        "queued.js",
+    ]);
+    let report = stdout(&output);
+    assert!(output.status.success(), "{report}");
+    assert!(!report.contains("mismatched cancellation"), "{report}");
+    assert!(!report.contains("ran queued body"), "{report}");
+    assert!(
+        report.contains("ok 1 - matching cancellation # EXPECTED FAILURE"),
+        "{report}"
+    );
+    assert!(
+        report.contains("ok 2 - skipped child # SKIP skip reason"),
+        "{report}"
+    );
+    assert!(
+        report.contains("not ok 3 - todo child # TODO todo reason"),
+        "{report}"
+    );
+    assert!(report.contains("# fail 0\n"), "{report}");
+}
+
+#[test]
 fn node_test_children_inherit_suite_expected_failures() {
     let f = Fixture::new();
     f.write(
