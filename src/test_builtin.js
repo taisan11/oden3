@@ -2,6 +2,7 @@
   'use strict';
 
   const { assert } = builtins;
+  const reporters = makeTestReporters(process);
   let queue = Promise.resolve();
   let suite;
   let pending = 0;
@@ -16,6 +17,10 @@
   delete process.env.ODEN3_TEST_EVENTS;
   const onlyTests = process.env.ODEN3_TEST_ONLY === '1';
   delete process.env.ODEN3_TEST_ONLY;
+  const selection = process.env.ODEN3_TEST_SELECTION;
+  delete process.env.ODEN3_TEST_SELECTION;
+  const [namePatterns, skipPatterns] = selection ? JSON.parse(selection).map(
+    patterns => patterns.map(([source, flags]) => new RegExp(source, flags))) : [[], []];
 
   function eventPrefix(token) { return '\x1eoden3:test:' + token + ':'; }
 
@@ -277,7 +282,22 @@
     entry.hooks = Object.create(null);
     entry.id = nextId++;
     entry.nesting = (parent.nesting ?? -1) + 1;
+    if (eventToken) entry.location = location();
     return entry;
+  }
+
+  function location() {
+    const previous = Error.prepareStackTrace;
+    try {
+      Error.prepareStackTrace = (_, frames) => frames;
+      for (const frame of new Error().stack) {
+        let file = frame.getFileName();
+        if (file && !file.startsWith('oden3:')) {
+          if (file.startsWith('file:')) file = builtins.url.fileURLToPath(file);
+          return { file, line: frame.getLineNumber(), column: frame.getColumnNumber() };
+        }
+      }
+    } finally { Error.prepareStackTrace = previous; }
   }
 
   function registerHook(entry, name, fn, options = {}) {
@@ -303,7 +323,8 @@
 
   function report(type, entry, extra = {}) {
     if (!eventToken) return;
-    const data = { name: entry.name, nesting: entry.nesting, testId: entry.id, file: process.argv[1], ...extra };
+    const data = { name: entry.name, nesting: entry.nesting, testId: entry.id, parentId: entry.parent?.id,
+      file: process.argv[1], ...entry.location, ...extra };
     process.stdout.write(eventPrefix(eventToken) + JSON.stringify({ type: 'test:' + type, data }) + '\n');
   }
 
@@ -335,21 +356,34 @@
 
   function run(options = {}) {
     checkType(options, 'options', 'object');
-    const { files, cwd = process.cwd(), isolation = 'process', setup, signal, timeout, only = false } = options;
+    const { files, cwd = process.cwd(), isolation = 'process', setup, signal, timeout, only = false,
+      concurrency = false, testNamePatterns, testSkipPatterns } = options;
     if (isolation !== 'process') throw invalidValue("Only 'process' test isolation is supported");
-    if (!Array.isArray(files)) {
+    if (files !== undefined && !Array.isArray(files)) {
       throw invalidArgumentValue('options.files', 'an instance of Array', files);
     }
-    for (const file of files) checkType(file, 'options.files entry', 'string');
+    for (const file of files ?? []) checkType(file, 'options.files entry', 'string');
     checkType(cwd, 'options.cwd', 'string');
     checkType(only, 'options.only', 'boolean');
+    if (typeof concurrency !== 'boolean') checkIndex(concurrency, 'options.concurrency', 1);
     if (setup !== undefined) checkType(setup, 'options.setup', 'function');
     if (signal !== undefined && !(signal instanceof AbortSignal)) {
       throw invalidArgumentValue('options.signal', 'an instance of AbortSignal', signal);
     }
     if (timeout != null) checkTimeout(timeout, 'options.timeout');
+    const names = normalizePatterns(testNamePatterns);
+    const skips = normalizePatterns(testSkipPatterns);
+    return runFiles({ files: files ?? findFiles([], cwd), cwd, setup, signal, timeout, only, concurrency, names, skips });
+  }
+
+  function runFiles({ files, cwd, setup, signal, timeout, only, concurrency, names, skips, args = [], includeEmpty }) {
     const { Readable } = builtins.stream;
     const stream = new Readable({ objectMode: true, read() {} });
+    const started = process.hrtime.bigint();
+    const active = new Set();
+    const abort = () => { for (const child of active) child.kill(); };
+    signal?.addEventListener('abort', abort, { once: true });
+    stream.once('close', abort);
     function send(type, data) {
       if (!stream.destroyed) {
         stream.push({ type, data });
@@ -359,20 +393,37 @@
     Promise.resolve().then(async () => {
       if (setup) await setup(stream);
       let success = true;
-      for (const path of files) {
-        if (stream.destroyed || signal?.aborted) break;
+      let index = 0;
+      const limit = concurrency === true ? Math.max(builtins.os.availableParallelism() - 1, 1) : concurrency || 1;
+      const serializedPatterns = JSON.stringify([names, skips].map(patterns =>
+        patterns.map(pattern => [pattern.source, pattern.flags])));
+      async function work(_, workerIndex) {
+        while (index < files.length && !stream.destroyed && !signal?.aborted) {
+          await runFile(files[index++], workerIndex + 1);
+        }
+      }
+      async function runFile(path, workerId) {
         const file = builtins.path.resolve(cwd, path);
         const token = builtins.crypto.randomUUID();
         const prefix = eventPrefix(token);
-        const child = builtins.child_process.spawn(process.execPath, [file], {
+        const child = builtins.child_process.spawn(process.execPath, [file, ...args], {
           cwd,
           env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', ODEN3_TEST_EVENTS: token,
-            ODEN3_TEST_ONLY: only ? '1' : '0' },
+            NODE_TEST_WORKER_ID: String(workerId), ODEN3_TEST_ONLY: only ? '1' : '0',
+            ODEN3_TEST_SELECTION: serializedPatterns },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
+        active.add(child);
         let buffer = '';
         let reportedFailure = false;
+        let reportedResult = false;
         let stderr = '';
+        const ids = new Map();
+        function eventId(id) {
+          if (id === undefined) return undefined;
+          if (!ids.has(id)) ids.set(id, nextId++);
+          return ids.get(id);
+        }
         function reportLine(line) {
           const split = line.indexOf(prefix);
           if (split !== -1) {
@@ -383,7 +434,8 @@
               data.details.error = Object.assign(new Error(message), properties);
             }
             reportedFailure ||= type === 'test:fail' && !data.todo;
-            send(type, { ...data, entryFile: file });
+            reportedResult ||= type === 'test:pass' || type === 'test:fail';
+            send(type, { ...data, entryFile: file, testId: eventId(data.testId), parentId: eventId(data.parentId) });
           } else send('test:stdout', { file, message: line + '\n' });
         }
         child.stdout?.setEncoding('utf8').on('data', chunk => {
@@ -399,10 +451,11 @@
           stderr += chunk;
           send('test:stderr', { file, message: chunk });
         });
-        const abort = () => child.kill();
-        signal?.addEventListener('abort', abort, { once: true });
-        stream.once('close', abort);
-        const timer = timeout != null && timeout !== Infinity ? timers.setTimeout(abort, timeout) : undefined;
+        let timedOut = false;
+        const timer = timeout != null && timeout !== Infinity ? timers.setTimeout(() => {
+          timedOut = true;
+          child.kill();
+        }, timeout) : undefined;
         try {
           const code = await new Promise((resolve, reject) => {
             child.once('error', reject);
@@ -412,19 +465,160 @@
           if (code !== 0) {
             success = false;
             if (!reportedFailure) send('test:fail', { name: path, file, line: 1, column: 1, nesting: 0, details: {
-              error: testError(stderr.trim() || 'test process failed', 'testCodeFailure'),
+              error: timedOut ? testError('test timed out after ' + timeout + 'ms', 'testTimeoutFailure') :
+                testError(stderr.trim() || 'test process failed', 'testCodeFailure'),
             } });
+          } else if (includeEmpty && !reportedResult) {
+            send('test:pass', { name: path, file, line: 1, column: 1, nesting: 0, details: { type: 'test' } });
           }
         } finally {
           timers.clearTimeout(timer);
-          signal?.removeEventListener('abort', abort);
-          stream.removeListener('close', abort);
+          active.delete(child);
         }
       }
-      send('test:summary', { success: success && !signal?.aborted });
+      await Promise.all(Array.from({ length: Math.min(files.length, limit) }, work));
+      const duration_ms = Number(process.hrtime.bigint() - started) / 1e6;
+      send('test:summary', { success: success && !signal?.aborted, duration_ms });
       stream.push(null);
-    }).catch(error => stream.destroy(error));
+    }).catch(error => stream.destroy(error)).finally(() => signal?.removeEventListener('abort', abort));
     return stream;
+  }
+
+  function normalizePatterns(value) {
+    if (value === undefined) return [];
+    return (Array.isArray(value) ? value : [value]).map(pattern => {
+      if (pattern instanceof RegExp) return pattern;
+      checkType(pattern, 'test pattern', 'string');
+      const literal = /^\/(.*)\/([a-z]*)$/.exec(pattern);
+      return literal ? new RegExp(literal[1], literal[2]) : new RegExp(pattern);
+    });
+  }
+
+  function matches(patterns, name) {
+    return patterns.some(pattern => {
+      pattern.lastIndex = 0;
+      return pattern.test(name);
+    });
+  }
+
+  function findFiles(requested, cwd) {
+    const { fs, path } = builtins;
+    const files = new Set();
+    const script = /\.[cm]?js$/;
+    const testName = /^(?:test(?:[-_.].+)?|.+[-_.]test)\.[cm]?js$/;
+    function walk(directory, inTest, accept) {
+      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        const filename = path.join(directory, entry.name);
+        if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git') {
+          walk(filename, inTest || entry.name === 'test', accept);
+        } else if (entry.isFile() && accept(filename, entry.name, inTest)) {
+          files.add(path.relative(cwd, filename));
+        }
+      }
+    }
+    const defaults = (filename, base, inTest) => (inTest ? script : testName).test(base);
+    if (!requested.length) walk(cwd, false, defaults);
+    for (const filename of requested) {
+      const absolute = path.resolve(cwd, filename);
+      if (fs.existsSync(absolute)) {
+        if (fs.statSync(absolute).isDirectory()) walk(absolute, path.basename(absolute) === 'test', defaults);
+        else files.add(path.relative(cwd, absolute));
+      } else if (/[*?\[\]{]/.test(filename)) {
+        let matched = false;
+        walk(cwd, false, file => {
+          const match = path.matchesGlob(file, absolute);
+          matched ||= match;
+          return match;
+        });
+        if (!matched) throw new Error('Could not find ' + JSON.stringify(filename));
+      } else throw new Error('Could not find ' + JSON.stringify(filename));
+    }
+    return [...files].sort();
+  }
+
+  async function commandLine(argv) {
+    const names = [];
+    const skips = [];
+    const outputs = [];
+    const destinations = [];
+    const files = [];
+    let args = [];
+    let only = false;
+    let test = false;
+    let concurrency = true;
+    let timeout;
+    try {
+      for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        if (arg === '--') {
+          if (test) files.push(...argv.slice(i + 1));
+          else if (i + 1 < argv.length) { files.push(argv[i + 1]); args = argv.slice(i + 2); }
+          break;
+        }
+        if (!arg.startsWith('-')) {
+          files.push(arg);
+          if (!test) { args = argv.slice(i + 1); break; }
+          continue;
+        }
+        const split = arg.indexOf('=');
+        const key = split === -1 ? arg : arg.slice(0, split);
+        const value = () => {
+          const word = split === -1 ? argv[++i] : arg.slice(split + 1);
+          if (word === undefined || word === '') throw new Error(key + ' requires an argument');
+          return word;
+        };
+        switch (key) {
+          case '--test': test = true; break;
+          case '--test-only': only = true; break;
+          case '--test-concurrency': concurrency = Number(value()); checkIndex(concurrency, key, 1); break;
+          case '--test-timeout': timeout = Number(value()); checkTimeout(timeout, key); break;
+          case '--test-name-pattern': names.push(...normalizePatterns(value())); break;
+          case '--test-skip-pattern': skips.push(...normalizePatterns(value())); break;
+          case '--test-reporter': outputs.push(value()); break;
+          case '--test-reporter-destination': destinations.push(value()); break;
+          case '--test-isolation':
+            if (value() !== 'process') throw new Error("Only 'process' test isolation is supported");
+            break;
+          default: throw new Error('bad option: ' + arg);
+        }
+      }
+      if (!test && !files.length) throw new Error('No test file specified');
+      if (!outputs.length && !destinations.length) outputs.push('spec');
+      if (outputs.length === 1 && !destinations.length) destinations.push('stdout');
+      if (outputs.length !== destinations.length) {
+        throw new Error("The argument '--test-reporter' must match the number of specified '--test-reporter-destination'. Received " +
+          builtins.util.inspect(outputs));
+      }
+      for (const output of outputs) {
+        if (!Object.hasOwn(reporters, output)) throw new Error('Unknown test reporter: ' + output);
+      }
+      const cwd = process.cwd();
+      const paths = findFiles(files, cwd);
+      const source = runFiles({ files: paths, cwd, names, skips, only, timeout, concurrency, args, includeEmpty: test });
+      const streams = outputs.map(() => new builtins.stream.Readable({ objectMode: true, read() {} }));
+      const write = outputs.map(async (output, index) => {
+        const destination = destinations[index];
+        const std = destination === 'stdout' || destination === 'stderr' ? process[destination] : null;
+        const chunks = [];
+        for await (const chunk of reporters[output](streams[index])) {
+          if (std) std.write(chunk);
+          else chunks.push(chunk);
+        }
+        if (!std) builtins.fs.writeFileSync(destination, chunks.join(''));
+      });
+      const distribute = async () => {
+        try {
+          for await (const event of source) {
+            if (event.type === 'test:summary' && !event.data.success) process.exitCode = 1;
+            for (const stream of streams) stream.push(event);
+          }
+        } finally { for (const stream of streams) stream.push(null); }
+      };
+      await Promise.all([distribute(), ...write]);
+    } catch (error) {
+      process.stderr.write(error.message + '\n');
+      process.exitCode = 1;
+    }
   }
 
   function callback(fn, context) {
@@ -463,6 +657,7 @@
       filePath: process.argv[1],
       signal: controller.signal,
       attempt: 0,
+      workerId: Number(process.env.NODE_TEST_WORKER_ID ?? 0),
       get passed() { return entry.passed === true; },
       diagnostic(message) { (entry.diagnostics ??= []).push(String(message)); },
     };
@@ -627,6 +822,13 @@
 
   async function execute(entry) {
     const started = Date.now();
+    const matchesName = (test) => matches(namePatterns, test.name) || matches(namePatterns, test.fullName);
+    function hasMatchingChild(test) {
+      return test.tests?.some(child => matchesName(child) || hasMatchingChild(child));
+    }
+    entry.nameMatched = !namePatterns.length || entry.parent.nameMatched || matchesName(entry);
+    if (!entry.nameMatched && !hasMatchingChild(entry)) return;
+    if (matches(skipPatterns, entry.name) || matches(skipPatterns, entry.fullName)) return;
     function hasOnly(test) { return test.options.only || test.tests?.some(hasOnly); }
     let selected = !onlyTests || hasOnly(entry);
     for (let ancestor = entry.parent; !selected && ancestor; ancestor = ancestor.parent) {
@@ -660,6 +862,9 @@
         }, entry.options.timeout, error => entry.controller.abort(error));
       }
     } catch (error) { failure = { error }; }
+    if (!failure && entry.failedChildren) {
+      failure = { error: testError(entry.failedChildren + ' subtest(s) failed', 'subtestsFailed') };
+    }
     entry.passed = !failure;
     entry.finished = true;
     try { await runHooks(entry, 'after', entry.context, true); }
@@ -678,7 +883,8 @@
     if (failure && inheritedTodo && !entry.todo) entry.todo = true;
     reportResult(entry, failure, started);
     if (failure && !entry.skip && !entry.todo) {
-      fail(entry.fullName, failure.error);
+      entry.parent.failedChildren = (entry.parent.failedChildren ?? 0) + 1;
+      if (failure.error?.failureType !== 'subtestsFailed') fail(entry.fullName, failure.error);
     }
   }
 
@@ -745,6 +951,8 @@
   for (const name of hookNames) test[name] = (...args) => registerHook(suite ?? root, name, ...args);
   return {
     test,
+    reporters,
+    commandLine,
     beforeExit() {
       if (pending || rootAfter || !root.hooks.after) return;
       root.context ??= createContext(root);

@@ -252,6 +252,10 @@ pub(crate) fn run_isolate(
     }
 }
 
+fn is_test_cli(arg: &str) -> bool {
+    arg == "--test" || arg.starts_with("--test-")
+}
+
 fn main() -> ExitCode {
     let (executable, opts) = match parse_cli(std::env::args_os()) {
         Ok(parsed) => parsed,
@@ -267,12 +271,15 @@ fn main() -> ExitCode {
             eprintln!("Usage: oden3 [options] <script.js> [args...]");
             return ExitCode::from(1);
         };
-        let script = std::path::absolute(script).and_then(|path| canonical_path(&path));
-        let script = match script {
-            Ok(script) => script,
-            Err(error) => {
-                eprintln!("oden3: {error}");
-                return ExitCode::from(1);
+        let script = if script.to_str().is_some_and(is_test_cli) {
+            script.into()
+        } else {
+            match std::path::absolute(script).and_then(|path| canonical_path(&path)) {
+                Ok(script) => script,
+                Err(error) => {
+                    eprintln!("oden3: {error}");
+                    return ExitCode::from(1);
+                }
             }
         };
         argv.push(script.to_string_lossy().into_owned());
@@ -318,7 +325,16 @@ fn run(
     let source = v8::String::new(scope, include_str!("builtins.js"))?;
     let origin = crate::origin(scope, "oden3:builtins", false)?;
     let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("test_builtin.js"))?;
+    let source = v8::String::new(
+        scope,
+        concat!(
+            "(function () { const makeTestReporters = ",
+            include_str!("test_reporters.js"),
+            "; return ",
+            include_str!("test_builtin.js"),
+            "; })()"
+        ),
+    )?;
     let origin = crate::origin(scope, "oden3:test", false)?;
     let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let source = v8::String::new(scope, include_str!("child_process.js"))?;
@@ -389,6 +405,9 @@ fn run(
         let code = js_string(scope, code);
         step.call(scope, nil, &[operation, code])?;
         None
+    } else if is_test_cli(entry) {
+        let op = js_string(scope, "testCLI");
+        Some(Local::<v8::Promise>::try_from(step.call(scope, nil, &[op])?).ok()?)
     } else if esm::is_module(scope, entry)? {
         Some(esm::run_entry(scope, entry)?)
     } else {

@@ -201,6 +201,7 @@
   };
   const testBuiltin = makeTestBuiltin(process, timers, builtins, invalidArgumentValue);
   builtins.test = testBuiltin.test;
+  builtins['test/reporters'] = testBuiltin.reporters;
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer);
@@ -712,6 +713,7 @@
   function isBuiltin(request) {
     return typeof request === 'string' &&
       request !== 'test' &&
+      request !== 'test/reporters' &&
       Object.hasOwn(builtins, request.startsWith('node:') ? request.slice(5) : request);
   }
 
@@ -1112,6 +1114,7 @@
         const compiled = host('compile', filename, name);
         return invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
       }
+      case 'testCLI': return testBuiltin.commandLine(argv.slice(1));
       case 'isModule': return isModule(name);
       case 'resolveImport': return resolveModule(name, referrer.referrer, 'import', referrer.attributes);
       case 'loadImport': {

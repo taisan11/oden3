@@ -1255,6 +1255,84 @@ fn node_test_run_streams_file_results_without_failing_the_caller() {
 }
 
 #[test]
+fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
+    let f = Fixture::new();
+    f.write(
+        "tests/alpha.test.mjs",
+        r#"
+        import { suite, test } from 'node:test';
+        suite('group', () => {
+          test('selected <case>', () => {});
+          test('selected but skipped', () => { throw Error('skip pattern not applied'); });
+          test('not matched', () => { throw Error('name pattern not applied'); });
+        });
+        "#,
+    );
+    f.write(
+        "node_modules/example/test.mjs",
+        "throw Error('dependency ran');",
+    );
+    f.write("tests/ignored.mjs", "throw Error('unmatched script ran');");
+    let output = f.run(&[
+        "--test",
+        "--test-name-pattern=selected",
+        "--test-skip-pattern",
+        "skipped",
+        "--test-reporter=tap",
+        "--test-reporter-destination=stdout",
+        "--test-reporter",
+        "junit",
+        "--test-reporter-destination",
+        "results.xml",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let tap = stdout(&output);
+    assert!(tap.starts_with("TAP version 13\n"));
+    assert!(tap.contains("ok 1 - selected <case>") && tap.contains("# tests 1"));
+    assert!(!tap.contains("not matched") && !tap.contains("selected but skipped"));
+    let xml = fs::read_to_string(f.0.join("results.xml")).unwrap();
+    assert!(xml.contains("name=\"selected &lt;case&gt;\" classname=\"group\""));
+
+    let output = f.run(&["--test", "missing.test.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).starts_with("Could not find"));
+}
+
+#[test]
+fn node_test_cli_runs_concurrent_files_and_reports_failures() {
+    let f = Fixture::new();
+    for (file, mine, other) in [("alpha.mjs", "1", "2"), ("beta.mjs", "2", "1")] {
+        f.write(
+            file,
+            &format!(
+                r#"
+                import {{ existsSync, writeFileSync }} from 'node:fs';
+                import {{ test }} from 'node:test';
+                test('wait for peer {mine}', async t => {{
+                  t.assert.strictEqual(t.workerId, Number(process.env.NODE_TEST_WORKER_ID));
+                  writeFileSync('ready-{mine}', '');
+                  await t.waitFor(() => {{ t.assert.ok(existsSync('ready-{other}')); }}, {{ timeout: 2000 }});
+                  if (Number({mine}) === 2) throw Error('child failure');
+                }});
+                "#
+            ),
+        );
+    }
+    let output = f.run(&[
+        "--test",
+        "--test-concurrency=2",
+        "--test-reporter=dot",
+        "alpha.mjs",
+        "beta.mjs",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    let report = stdout(&output);
+    assert!(report.starts_with(".X\n") || report.starts_with("X.\n"));
+    assert!(report.contains("child failure") && !report.contains("waitFor() timed out"));
+}
+
+#[test]
 fn event_emitter_listener_lifecycle() {
     let f = Fixture::new();
     f.check(
