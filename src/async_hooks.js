@@ -246,12 +246,13 @@
     }
     withScope(store) {
       const previous = getContext();
+      const token = this.#token;
       this.enterWith(store);
       let active = true;
       const dispose = () => {
         if (!active) return;
         active = false;
-        setContext(previous);
+        this.#restore(previous, token);
       };
       return { dispose, [Symbol.dispose]: dispose };
     }

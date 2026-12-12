@@ -228,6 +228,26 @@ fn async_local_storage_disable_releases_the_current_store() {
 }
 
 #[test]
+fn async_local_storage_scope_preserves_other_stores_on_disposal() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      const other = new AsyncLocalStorage();
+      storage.enterWith('original');
+      {
+        using scope = storage.withScope('scoped');
+        assert.strictEqual(storage.getStore(), 'scoped');
+        other.enterWith('independent');
+      }
+      assert.strictEqual(storage.getStore(), 'original');
+      assert.strictEqual(other.getStore(), 'independent');
+      "#,
+    );
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
