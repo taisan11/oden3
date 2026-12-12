@@ -321,7 +321,10 @@
       this.headersSent = true;
       const start = 'HTTP/1.1 ' + status + ' ' + message + '\r\n';
       this.socket.end(Buffer.concat([Buffer.from(start + this.headers.lines() + '\r\n', 'latin1'),
-        hasBody ? body : Buffer.alloc(0)]), callback);
+        hasBody ? body : Buffer.alloc(0)]), (reason) => {
+        callback(reason);
+        this.socket.destroy();
+      });
     }
   }
 

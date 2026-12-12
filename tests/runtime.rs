@@ -809,6 +809,46 @@ fn http_server_close_waits_for_upload_and_response() {
 }
 
 #[test]
+fn http_server_closes_after_final_response_with_half_open_client() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not close'); }, 2000);
+        let socket;
+        let response = '';
+        let drained = false;
+        let ended = false;
+        function finish() {
+          if (!drained || !ended) return;
+          assert(socket.writable);
+          assert(response.endsWith('\r\n\r\nhello'));
+          clearTimeout(deadline);
+          socket.destroy();
+        }
+        const server = http.createServer((_req, res) => {
+          server.close(() => {
+            drained = true;
+            finish();
+          });
+          res.end('hello');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          socket = net.connect({
+            port: server.address().port, host: '127.0.0.1', allowHalfOpen: true,
+          }, () => socket.write('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+          socket.on('data', (chunk) => { response += chunk; });
+          socket.on('end', () => {
+            ended = true;
+            finish();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn net_server_closes_after_unread_socket_reaches_eof() {
     Fixture::new().check(
         r#"
