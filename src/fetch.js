@@ -104,9 +104,10 @@
     parts.push(utf8('--' + boundary + '--\r\n'));
     return [join(parts), 'multipart/form-data; boundary=' + boundary];
   }
+  const isDisturbed = (stream) => stream?._disturbed === true;
   function bodyInit(value) {
     if (value instanceof ReadableStream) {
-      if (value.locked || value._disturbed) throw new TypeError('Body stream is unusable');
+      if (value.locked || isDisturbed(value)) throw new TypeError('Body stream is unusable');
       return [value, null];
     }
     if (value instanceof Blob) return [blobBytes(value), value.type || null];
@@ -129,7 +130,7 @@
     return onAbort(signal, () => weak.deref()?.error(signal.reason));
   }
   function attach(object, input, isStream = false, signal = null) {
-    const state = { source: input === null ? null : isStream ? input : byteStream(input), stream: null, used: false, signal };
+    const state = { source: input === null ? null : isStream ? input : byteStream(input), stream: null, transferred: false, signal };
     bodies.set(object, state);
     if (input === null) return;
     let reader;
@@ -141,7 +142,6 @@
         else if (signal) removeAbort = abortBody(signal, controller);
       },
       async pull(controller) {
-        state.used = true;
         reader ??= state.source.getReader();
         try {
           const { done, value } = await reader.read();
@@ -166,14 +166,15 @@
       },
       cancel(reason) {
         removeAbort?.();
-        state.used = true;
         return reader ? reader.cancel(reason) : state.source.cancel(reason);
       },
     });
   }
+  const bodyUsed = (state) => state.transferred || isDisturbed(state.stream);
+  const bodyUnusable = (state) => state.stream?.locked || bodyUsed(state);
   function cloneBody(from, to) {
     const state = bodies.get(from);
-    if (state.used || state.stream?.locked) throw new TypeError('Body is unusable');
+    if (bodyUnusable(state)) throw new TypeError('Body is unusable');
     if (!state.source) return attach(to, null);
     const [left, right] = state.source.tee();
     state.source = left;
@@ -182,8 +183,7 @@
   async function consume(object) {
     const state = bodies.get(object);
     if (!state.stream) return new Uint8Array();
-    if (state.used || state.stream.locked) throw new TypeError('Body is unusable');
-    state.used = true;
+    if (bodyUnusable(state)) throw new TypeError('Body is unusable');
     const parts = [];
     for await (const part of state.stream) parts.push(part);
     return join(parts);
@@ -234,7 +234,7 @@
   }
   class Body {
     get body() { return bodies.get(this).stream; }
-    get bodyUsed() { return bodies.get(this).used; }
+    get bodyUsed() { return bodyUsed(bodies.get(this)); }
     async arrayBuffer() { return (await consume(this)).buffer; }
     async bytes() { return consume(this); }
     async text() { return decode(await consume(this)); }
@@ -285,10 +285,10 @@
         if (type && !requestHeaders.has('content-type')) requestHeaders.set('content-type', type);
       } else if (prior) {
         const state = bodies.get(input);
-        if (state.used || state.stream?.locked) throw new TypeError('Body is unusable');
+        if (bodyUnusable(state)) throw new TypeError('Body is unusable');
         attach(this, state.source, true);
         if (state.source) {
-          state.used = true;
+          state.transferred = true;
           state.stream.getReader();
         }
       } else {

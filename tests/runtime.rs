@@ -314,7 +314,13 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
       idle.abort(reason);
       await assert.rejects(idleReader.closed, error => error === reason);
       await assert.rejects(clonedReader.closed, error => error === reason);
-      await assert.rejects(idleReader.read(), error => error === reason);
+      assert.strictEqual(unread.bodyUsed, false);
+      const rejectedRead = idleReader.read();
+      assert.strictEqual(unread.bodyUsed, true);
+      await assert.rejects(rejectedRead, error => error === reason);
+      idleReader.releaseLock();
+      assert.throws(() => unread.clone(), TypeError);
+      await assert.rejects(unread.text(), TypeError);
       console.log('fetch http ok');
     "#);
     let output = fixture.run(&["main.mjs", &address.to_string()]);
