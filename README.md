@@ -76,6 +76,8 @@ Linux baseline by directory (counts are runnable entry points, not support files
 
 The ESM loader supports JSON import attributes, JavaScript and JSON data URLs, distinct file URL query/fragment identities, and statically detected CommonJS named exports. `module.registerHooks()` supports synchronous resolve/load chains for import and require, including hook redirects, virtual modules, and deregistration. Require can load synchronous ESM through hooks; without hooks, the previous `ERR_REQUIRE_ESM` behavior remains. Asynchronous `module.register()` hooks and WASM imports are not implemented. Only the two module-suite baselines were refreshed.
 
+Most frequent recorded categories: 1,646 missing builtins/dependencies, 1,330 upstream runtime skips, 1,305 blocked by CLI flags, 498 assertion mismatches, 354 missing APIs/behaviors, 310 syntax/module-format failures. The most frequently missing imports included HTTP, net, worker_threads, and vm.
+
 Excluded whole groups (counts are upstream tracked file entries, not test scripts):
 
 | Group | Files | Reason |
