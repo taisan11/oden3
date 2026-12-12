@@ -220,9 +220,13 @@ fn link(from: &Path, to: &Path, directory: bool) -> io::Result<()> {
 
 fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -> io::Result<()> {
     let kind = fs::symlink_metadata(from)?.file_type();
+    let dest = fs::symlink_metadata(to).ok();
     if kind.is_dir() {
         if !recursive {
             return Err(io::Error::from(io::ErrorKind::IsADirectory));
+        }
+        if dest.as_ref().is_some_and(|meta| !meta.is_dir()) {
+            return Err(io::Error::from(io::ErrorKind::NotADirectory));
         }
         let source = from.canonicalize()?;
         for ancestor in to.ancestors() {
@@ -250,14 +254,27 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             )?;
         }
     } else {
-        if fs::symlink_metadata(to).is_ok() {
+        if let Some(dest) = dest {
             if exclusive {
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
             if !force {
                 return Ok(());
             }
-            if kind.is_symlink() {
+            if kind.is_symlink() || (kind.is_file() && dest.is_symlink()) {
+                if kind.is_file() && same_copy_file(from, to)? {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::FileTypeExt;
+                    if dest.file_type().is_symlink_dir() {
+                        fs::remove_dir(to)?;
+                    } else {
+                        fs::remove_file(to)?;
+                    }
+                }
+                #[cfg(not(windows))]
                 fs::remove_file(to)?;
             }
         }
@@ -272,15 +289,20 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
     Ok(())
 }
 
-fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+fn same_copy_file(from: &Path, to: &Path) -> io::Result<bool> {
     if let (Ok(source), Ok(target)) = (from.metadata(), to.metadata()) {
         #[cfg(unix)]
         let same = source.dev() == target.dev() && source.ino() == target.ino();
         #[cfg(not(unix))]
         let same = from.canonicalize()? == to.canonicalize()?;
-        if same {
-            return Err(io::Error::from(io::ErrorKind::InvalidInput));
-        }
+        return Ok(same);
+    }
+    Ok(false)
+}
+
+fn copy_file(from: &Path, to: &Path) -> io::Result<()> {
+    if same_copy_file(from, to)? {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
     }
     fs::copy(from, to).map(|_| ())
 }

@@ -873,6 +873,32 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
 }
 
 #[test]
+#[cfg(unix)]
+fn filesystem_cp_does_not_follow_destination_symlinks() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.writeFileSync('source', 'new');
+      fs.writeFileSync('target', 'old');
+      fs.symlinkSync('target', 'dest');
+      fs.cpSync('source', 'dest');
+      assert.strictEqual(fs.lstatSync('dest').isFile(), true);
+      assert.strictEqual(fs.readFileSync('dest', 'utf8'), 'new');
+      assert.strictEqual(fs.readFileSync('target', 'utf8'), 'old');
+      fs.mkdirSync('source-dir');
+      fs.writeFileSync('source-dir/child', 'value');
+      fs.mkdirSync('target-dir');
+      fs.symlinkSync('target-dir', 'dest-dir');
+      assert.throws(() => fs.cpSync('source-dir', 'dest-dir', { recursive: true }), { code: 'ENOTDIR' });
+      assert.strictEqual(fs.lstatSync('dest-dir').isSymbolicLink(), true);
+      assert.strictEqual(fs.existsSync('target-dir/child'), false);
+    "#,
+    );
+}
+
+#[test]
 fn filesystem_streams_pipe_ranges_and_close() {
     let f = Fixture::new();
     f.write("source", "0123456789");
