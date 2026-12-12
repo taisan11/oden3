@@ -169,7 +169,6 @@ es-module/test-esm-cjs-load-error-note.mjs	FAIL	syntax-or-module-format
 es-module/test-esm-cjs-named-error-entrypoint.mjs	FAIL	syntax-or-module-format
 es-module/test-esm-cjs-named-error.mjs	FAIL	assertion-mismatch
 es-module/test-esm-custom-exports.mjs	BLOCKED	unsupported-cli-flags
-es-module/test-esm-data-urls.js	FAIL	syntax-or-module-format
 es-module/test-esm-detect-ambiguous.mjs	FAIL	syntax-or-module-format
 es-module/test-esm-dns-promises.mjs	BLOCKED	unsupported-cli-flags
 es-module/test-esm-dynamic-import-commonjs.mjs	FAIL	assertion-mismatch
@@ -183,7 +182,6 @@ es-module/test-esm-extension-lookup-deprecation.mjs	FAIL	syntax-or-module-format
 es-module/test-esm-extensionless-esm-and-wasm.mjs	BLOCKED	unsupported-cli-flags
 es-module/test-esm-import-attributes-errors.js	FAIL	assertion-mismatch
 es-module/test-esm-import-attributes-errors.mjs	FAIL	assertion-mismatch
-es-module/test-esm-import-attributes-identity.mjs	FAIL	missing-api-or-behavior
 es-module/test-esm-import-attributes-validation-text.js	BLOCKED	unsupported-cli-flags
 es-module/test-esm-import-attributes-validation.js	BLOCKED	unsupported-cli-flags
 es-module/test-esm-import-flag.mjs	FAIL	assertion-mismatch
@@ -202,7 +200,7 @@ es-module/test-esm-invalid-pjson.js	FAIL	syntax-or-module-format
 es-module/test-esm-json.mjs	FAIL	syntax-or-module-format
 es-module/test-esm-live-binding.mjs	FAIL	syntax-or-module-format
 es-module/test-esm-loader-default-resolver.mjs	FAIL	assertion-mismatch
-es-module/test-esm-loader-entry-url.mjs	FAIL	assertion-mismatch
+es-module/test-esm-loader-entry-url.mjs	FAIL	missing-api-or-behavior
 es-module/test-esm-loader-load-cache-prototype.js	BLOCKED	unsupported-cli-flags
 es-module/test-esm-loader-modulemap.js	BLOCKED	unsupported-cli-flags
 es-module/test-esm-loader-search.js	BLOCKED	unsupported-cli-flags
