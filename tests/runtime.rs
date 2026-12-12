@@ -1848,6 +1848,7 @@ fn zlib_async_info_callback_can_observe_engine_close() {
                 if (error) return reject(error);
                 assert.strictEqual(engine.closed, true);
                 assert.strictEqual(engine.destroyed, true);
+                assert.strictEqual(engine.writableFinished, true);
                 const events = ['callback'];
                 engine.on('close', () => events.push('close'));
                 setImmediate(() => {
@@ -1863,6 +1864,56 @@ fn zlib_async_info_callback_can_observe_engine_close() {
     "#,
     );
     assert_eq!(stdout(&output), "zlib close ordering ok\n");
+}
+
+#[test]
+fn zlib_async_info_reports_destroy_errors_before_close() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const z = require('node:zlib');
+      (async () => {
+        for (const delayed of [false, true]) {
+          const failure = new Error('destroy failed');
+          const events = [];
+          await new Promise(resolve => {
+            z.brotliCompress('destroy hook', {
+              info: true,
+              destroy(error, done) {
+                if (delayed) setImmediate(() => done(failure));
+                else done(failure);
+              },
+            }, (error, result) => {
+              if (error) {
+                assert.strictEqual(error, failure);
+                assert.strictEqual(result, undefined);
+                events.push('error');
+                return;
+              }
+              events.push('success');
+              assert.strictEqual(result.engine.writableFinished, true);
+              result.engine.once('close', () => {
+                events.push('close');
+                resolve();
+              });
+            });
+          });
+          assert.deepStrictEqual(events, ['success', 'error', 'close']);
+        }
+        const compressed = Buffer.concat([z.brotliCompressSync('trailing'), Buffer.of(1)]);
+        await new Promise((resolve, reject) => {
+          z.brotliDecompress(compressed, { info: true }, (error, result) => {
+            if (error) return reject(error);
+            assert.strictEqual(result.buffer.toString(), 'trailing');
+            assert.strictEqual(result.engine.writableFinished, false);
+            result.engine.once('close', resolve);
+          });
+        });
+        console.log('zlib destroy ordering ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "zlib destroy ordering ok\n");
 }
 
 #[test]

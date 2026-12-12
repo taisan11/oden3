@@ -300,42 +300,57 @@
     Object.defineProperty(Constructor, 'name', { value: type });
     zlib[type] = Constructor;
     zlib['create' + type] = options => new Constructor(options);
-    const run = (data, options, async) => zlibCall('run', kind, brotli ? -1 : level(options),
-      outputLimit(options), bytes(data, 'buffer'), async, brotliOptions(kind, options));
+    const run = (data, options, async) => {
+      const compressionLevel = brotli ? -1 : level(options);
+      const limit = outputLimit(options);
+      const input = bytes(data, 'buffer');
+      const result = zlibCall('run', kind, compressionLevel, limit, input, async, brotliOptions(kind, options));
+      return [result, input.byteLength];
+    };
     const convert = ([output, consumed], options) => {
       const buffer = Buffer.from(output);
       if (!options?.info) return buffer;
       const engine = Reflect.construct(Zlib, [kind, options, consumed], Constructor);
       return { buffer, engine };
     };
-    const complete = (value, options, callback) => {
+    const complete = (value, options, inputLength, callback) => {
       const result = convert(value, options);
       const engine = result.engine;
       if (!engine || engine.destroyed) return callback(null, result);
-      engine.once('error', callback);
-      engine.once('end', () => {
-        engine.removeListener('error', callback);
+      const earlyEnd = engine.bytesWritten < inputLength;
+      const onDone = () => {
+        if (!engine.readableEnded || (!earlyEnd && !engine.writableFinished)) return;
         engine.destroy();
         callback(null, result);
+      };
+      engine.once('error', error => {
+        engine.removeListener('end', onDone);
+        engine.removeListener('finish', onDone);
+        callback(error);
       });
+      engine.once('end', onDone);
+      if (!earlyEnd) engine.once('finish', onDone);
       engine.resume();
       engine.end();
     };
-    zlib[name + 'Sync'] = (data, options) => convert(run(data, options, false), options);
+    zlib[name + 'Sync'] = (data, options) => {
+      const [result] = run(data, options, false);
+      return convert(result, options);
+    };
     zlib[name] = (data, options, callback) => {
       if (typeof options === 'function') [options, callback] = [undefined, options];
       if (!brotli || callback !== undefined) validateCallback(callback);
-      const result = run(data, options, true);
+      const [result, inputLength] = run(data, options, true);
       if (callback === undefined) {
         return result.then(value => new Promise((resolve, reject) => {
-          complete(value, options, (error, output) => error ? reject(error) : resolve(output));
+          complete(value, options, inputLength, (error, output) => error ? reject(error) : resolve(output));
         }));
       }
       const report = (...args) => {
         try { callback(...args); }
         catch (error) { builtins.process.nextTick(() => { throw error; }); }
       };
-      result.then(value => complete(value, options, report)).catch(report);
+      result.then(value => complete(value, options, inputLength, report)).catch(report);
     };
   }
   Object.assign(zlib, zlib.constants);
