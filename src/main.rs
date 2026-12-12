@@ -1,3 +1,4 @@
+mod builtins;
 mod esm;
 mod host;
 mod subprocess;
@@ -10,6 +11,7 @@ use v8::{Global, Local, PinScope, Value};
 
 struct Runtime {
     start: Instant,
+    timers: builtins::timers::Deadlines,
     rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
     io: host::AsyncIo,
     modules: esm::Modules,
@@ -49,6 +51,7 @@ fn main() -> ExitCode {
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
     isolate.set_slot(Runtime {
         start: Instant::now(),
+        timers: Default::default(),
         rejections: Vec::new(),
         io: host::AsyncIo::default(),
         modules: esm::Modules::default(),

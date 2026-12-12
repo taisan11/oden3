@@ -81,6 +81,8 @@ fn timer_handles_control_liveness_and_immediate_batches() {
       const seen = [];
       const canceled = setTimeout(() => assert.fail('cleared timer'), 1);
       clearTimeout(+canceled);
+      const late = setTimeout(() => assert.fail('cleared later timer'), 60000);
+      clearTimeout(String(+late));
       const disposed = setImmediate(() => assert.fail('disposed immediate'));
       disposed[Symbol.dispose]();
       assert.strictEqual(disposed.hasRef(), false);
@@ -140,6 +142,10 @@ fn child_process_commands_and_oden3_children() {
       assert.strictEqual(failed.error.code, 'ENOENT');
       assert.strictEqual(failed.status, null);
       assert.strictEqual(cp.execSync('echo shell', { encoding: 'utf8' }).trim(), 'shell');
+      if (process.platform !== 'win32') {
+        const result = cp.spawnSync('printf', ['%s', , 'custom-shell'], { shell: '/bin/sh', encoding: 'utf8' });
+        assert.strictEqual(result.stdout, 'custom-shell');
+      }
       assert.throws(() => cp.execSync('echo shell', { maxBuffer: 1 }), { code: 'ENOBUFS' });
       const seen = [];
       const child = cp.fork('child.js', ['fork'], { silent: true, env: { CHILD_TEST: 'custom' } });
@@ -359,6 +365,9 @@ fn module_builtin_create_require() {
       mod._initPaths();
       assert.strictEqual(req('shared'), 'shared');
       assert.strictEqual(mod.globalPaths[0], process.env.NODE_PATH);
+      process.env.NODE_PATH = path.join('missing') + path.sep + '..' + path.sep + 'extra';
+      mod._initPaths();
+      assert.strictEqual(req.resolve('shared'), path.join(__dirname, 'extra', 'shared', 'index.js'));
     "#,
     );
 }
@@ -376,14 +385,28 @@ fn small_node_builtins() {
       assert.strictEqual(path.win32.normalize('C:/one/../two'), 'C:\\two');
       assert.strictEqual(path.win32.relative('C:/one', 'c:/two'), '..\\two');
       assert.strictEqual(path.win32.join('\\\\server\\share', 'one', '..', 'two'), '\\\\server\\share\\two');
+      assert.strictEqual(path.posix.normalize('a//\ud800/./name'), 'a/\ud800/name');
+      assert.strictEqual(path.posix.basename('/x/\ud800.ext', '.ext'), '\ud800');
+      assert.strictEqual(path.win32.win32, path.win32);
+      assert.deepStrictEqual(path.win32.parse('C:/a/\ud800.txt'),
+        { root: 'C:/', dir: 'C:/a', base: '\ud800.txt', name: '\ud800', ext: '.txt' });
       const parsed = qs.parse('__proto__=safe&a=one+two&a=%ff');
       assert.strictEqual(Object.getPrototypeOf(parsed), null);
       assert.deepStrictEqual(parsed.a, ['one two', '�']);
       assert.strictEqual(qs.stringify(parsed), '__proto__=safe&a=one%20two&a=%EF%BF%BD');
+      assert.strictEqual(qs.parse('name==+\ud800||last==ignored', '||', '==', { maxKeys: 1 }).name, ' \ud800');
+      assert.strictEqual(qs.parse('name=a+b', '&', '=', {
+        decodeURIComponent: (part) => part.toUpperCase(),
+      }).NAME, 'A%20B');
+      assert.strictEqual(qs.escape('é &'), '%C3%A9%20%26');
+      assert.throws(() => qs.escape('\ud800'), URIError);
       assert.strictEqual(new URL('../x?q=1#top', 'https://example.org/a/b').href, 'https://example.org/x?q=1#top');
       assert.strictEqual(URL.canParse('not a URL'), false);
       const file = url.pathToFileURL(__filename);
       assert.strictEqual(url.fileURLToPath(file), __filename);
+      assert.strictEqual(url.pathToFileURL('/é #?%/').href, 'file:///%C3%A9%20%23%3F%25/');
+      assert.throws(() => url.fileURLToPath('file:///a%2Fb'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+      assert.throws(() => url.fileURLToPath('file:///%ff'), URIError);
       assert.strictEqual(fs.existsSync(file), true);
       let calls = 0;
       fs.exists(file, (value) => { assert.strictEqual(value, true); ++calls; });
@@ -516,6 +539,7 @@ fn process_builtins_and_event_loop() {
         process.env.TEST_SET = 123;
         check(process.env.TEST_SET === '123', 'env string coercion');
         check(process.platform === os.platform() && process.arch === os.arch(), 'os identity');
+        if (process.platform === 'linux') check(os.type() === 'Linux' && os.EOL === '\n', 'os type');
         check(os.homedir() && os.hostname() && os.tmpdir() && os.availableParallelism() >= 1, 'os basics');
         check(util.format('%s %d %j %%', 'a', 2, { b: 3 }) === 'a 2 {"b":3} %', 'format');
         const circular = { name: 'a' };
@@ -754,6 +778,7 @@ fn package_exports_and_scoped_module_types() {
             ".": { "node": { "import": "./entry.js", "require": "./entry.cjs" }, "default": "./private.cjs" },
             "./features/*": "./lib/*.js",
             "./features/private": null,
+            "./ordered": { "default": "./private.cjs", "require": "./entry.cjs" },
             "./invalid": "../outside.js",
             "./missing": "./entry"
         }
@@ -784,6 +809,14 @@ fn package_exports_and_scoped_module_types() {
     f.write("app/legacy/package.json", r#"{"type":"commonjs"}"#);
     f.write("app/legacy/index.js", "module.exports = 'nested';");
     f.write(
+        "node_modules/deep/package.json",
+        &format!(
+            r#"{{"exports":{}"./index.js"{}}}"#,
+            "[".repeat(80_000),
+            "]".repeat(80_000)
+        ),
+    );
+    f.write(
         "app/main.js",
         r#"
         import assert from 'node:assert/strict';
@@ -806,11 +839,13 @@ fn package_exports_and_scoped_module_types() {
         r#"
         const assert = require('node:assert/strict');
         assert.equal(require('pkg'), 'require');
+        assert.equal(require('pkg/ordered'), 'private');
         assert.equal(require('shorthand'), 'root');
         assert.throws(() => require('pkg/private.cjs'), {code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'});
         assert.throws(() => require('pkg/features/sum'), {code: 'ERR_REQUIRE_ESM'});
         assert.throws(() => require('pkg/invalid'), {code: 'ERR_INVALID_PACKAGE_TARGET'});
         assert.throws(() => require('pkg/missing'), {code: 'MODULE_NOT_FOUND'});
+        assert.throws(() => require('deep'), RangeError);
         assert.throws(() => require('./app/main.js'), {code: 'ERR_REQUIRE_ESM'});
         import('pkg').then((ns) => {
             assert.equal(ns.default, 42);
@@ -865,6 +900,14 @@ fn buffer_writes_searches_and_swaps() {
       assert.strictEqual(buf.write('øa', 2, 3, 'ucs2'), 2);
       assert.strictEqual(buf.toString('hex'), '61fff800ffffff');
       assert.strictEqual(buf.toString('utf-16le', 2, 5), 'ø');
+      assert.strictEqual(Buffer.from('\ud800', 'utf16le').toString('ucs2'), '\ud800');
+      assert.strictEqual(Buffer.from(' YW-J_ g=ignored', 'base64').toString('base64url'), 'YW-J_g');
+      class Packet extends Buffer {}
+      for (const [input, encoding] of [['hello', 'utf8'], ['68656c6c6f', 'hex'], ['aGVsbG8=', 'base64']]) {
+        const packet = Packet.from(input, encoding);
+        assert.strictEqual(Object.getPrototypeOf(packet), Packet.prototype);
+        assert.strictEqual(packet.toString(), 'hello');
+      }
       const word = Buffer.from('abba', 'ucs2');
       assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
       assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);
@@ -875,6 +918,25 @@ fn buffer_writes_searches_and_swaps() {
       const storage = new SharedArrayBuffer(2);
       Buffer.from(storage).write('xy');
       assert.deepStrictEqual([...new Uint8Array(storage)], [120, 121]);
+      assert.strictEqual(Buffer.from(storage).lastIndexOf('y', 1), 1);
+      const shared = new SharedArrayBuffer(4 * 1024 * 1024);
+      const whole = Buffer.from(shared);
+      const view = Buffer.from(shared, 2, whole.length - 4);
+      whole.write('ab');
+      whole.write('ab', whole.length - 2);
+      assert.strictEqual(view.indexOf('ab'), -1);
+      assert.strictEqual(view.lastIndexOf('ab'), -1);
+      view.write('ab', view.length - 2);
+      assert.strictEqual(view.indexOf('ab'), view.length - 2);
+      assert.strictEqual(view.lastIndexOf('ab', view.length - 3), -1);
+      const haystack = Buffer.alloc(4 * 1024 * 1024, 44).subarray(1);
+      const tail = haystack.length - 512;
+      haystack[tail - 1] = 0;
+      for (let i = tail; i < haystack.length; i++) {
+        assert.strictEqual(haystack.indexOf(',', i), i);
+        assert.strictEqual(haystack.lastIndexOf(',', i), i);
+      }
+      assert.strictEqual(haystack.indexOf('\0', tail), -1);
     "#,
     );
 }
@@ -954,6 +1016,10 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.strictEqual(inspect([, 1,,]), '[ <1 empty item>, 1, <1 empty item> ]');
         assert.strictEqual(inspect({ get value() { throw Error('getter'); } }), '{ value: [Getter] }');
         assert.strictEqual(inspect({ a: { b: 1 } }, { depth: 0 }), '{ a: [Object] }');
+        assert.strictEqual(inspect(new Map([['a', new Set([1, 2])]]), { maxArrayLength: 1 }),
+          "Map(1) { 'a' => Set(2) { 1, ... 1 more item } }");
+        assert.strictEqual(inspect({ 'odd key': '\ud800' }, { breakLength: 8 }),
+          "{\n  'odd key': '\ud800'\n}");
         console.log({ "1st": 'a', nested: [1, 2] }, new Map([[1, new Set([2])]]));
     "#);
     assert_eq!(

@@ -5,200 +5,53 @@
     if (typeof value !== 'string') throw new TypeError('Expected a string');
     return value;
   }
-  function normalizeParts(value, allowAboveRoot) {
-    const parts = [];
-    for (const part of value.split('/')) {
-      if (part === '' || part === '.') continue;
-      if (part === '..') {
-        if (parts.length && parts.at(-1) !== '..') parts.pop();
-        else if (allowAboveRoot) parts.push('..');
-      } else parts.push(part);
-    }
-    return parts.join('/');
+  function makePath(windows) {
+    const call = (op, value, extra) => host('path', windows, op, value, extra);
+    const sep = windows ? '\\' : '/';
+    return {
+      sep, delimiter: windows ? ';' : ':',
+      normalize: (value) => call('normalize', value),
+      resolve: (...values) => call('resolve', values),
+      dirname: (value) => call('dirname', value),
+      basename: (value, suffix) => call('basename', value, suffix),
+      extname: (value) => call('extname', value),
+      isAbsolute: (value) => call('isAbsolute', value),
+      join: (...values) => call('join', values),
+      relative: (from, to) => call('relative', from, to),
+      parse: (value) => call('parse', value),
+      format({ root = '', dir = '', base, name = '', ext = '' }) {
+        const folder = dir || root;
+        const file = base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext;
+        return windows ? folder + (folder && folder !== root ? sep : '') + file :
+          folder ? folder + (folder === root ? '' : sep) + file : file;
+      },
+      toNamespacedPath: (value) => windows && typeof value === 'string' && value ? call('namespace', value) : value,
+    };
   }
-  function normalize(value) {
-    str(value);
-    const absolute = value.startsWith('/');
-    let normalized = normalizeParts(value, !absolute);
-    if (!normalized && !absolute) normalized = '.';
-    if (normalized && value.endsWith('/')) normalized += '/';
-    return (absolute ? '/' : '') + normalized;
-  }
-  function resolve(...values) {
-    let joined = '';
-    for (let i = values.length - 1; i >= -1; i--) {
-      const value = i < 0 ? host('cwd') : str(values[i]);
-      if (!value) continue;
-      joined = value + '/' + joined;
-      if (value.startsWith('/')) break;
-    }
-    return '/' + normalizeParts(joined, false);
-  }
-  function dirname(value) {
-    str(value);
-    let end = value.length;
-    while (end > 0 && value[end - 1] === '/') end--;
-    const sep = end ? value.lastIndexOf('/', end - 1) : -1;
-    if (sep === 1 && value.startsWith('//')) return '//';
-    if (sep <= 0) return value.startsWith('/') ? '/' : '.';
-    return value.slice(0, sep);
-  }
-  function basename(value, suffix) {
-    str(value);
-    const base = /[^/]+(?=\/*$)/.exec(value)?.[0] ?? '';
-    if (suffix === undefined) return base;
-    str(suffix);
-    if (value === suffix) return '';
-    return suffix && suffix !== base && base.endsWith(suffix) ? base.slice(0, -suffix.length) : base;
-  }
-  function extname(value) {
-    const base = basename(value);
-    const dot = base.lastIndexOf('.');
-    return dot <= 0 || base === '..' ? '' : base.slice(dot);
-  }
-  const path = {
-    sep: '/', delimiter: ':', normalize, resolve, dirname, basename, extname,
-    isAbsolute: (value) => str(value).startsWith('/'),
-    join: (...values) => normalize(values.map(str).filter(Boolean).join('/')),
-    relative(from, to) {
-      const a = resolve(from).slice(1).split('/').filter(Boolean);
-      const b = resolve(to).slice(1).split('/').filter(Boolean);
-      let i = 0;
-      while (i < a.length && i < b.length && a[i] === b[i]) i++;
-      return a.slice(i).map(() => '..').concat(b.slice(i)).join('/');
-    },
-    parse(value) {
-      str(value);
-      const base = basename(value);
-      const root = value.startsWith('/') ? '/' : '';
-      const end = value.lastIndexOf(base) - 1;
-      const dir = end > 0 ? value.slice(0, end) : root;
-      const ext = value === '/..' ? '.' : extname(base);
-      return { root, dir, base, ext, name: base.slice(0, base.length - ext.length) };
-    },
-    format({ root = '', dir = '', base, name = '', ext = '' }) {
-      const folder = dir || root;
-      const file = base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext;
-      return folder ? folder + (folder === root ? '' : '/') + file : file;
-    },
-  };
-  path.posix = path;
-  path.toNamespacedPath = (value) => value;
-
-  function windowsParts(value) {
-    value = str(value).replaceAll('/', '\\');
-    const unc = /^\\\\[^\\]+\\+[^\\]+/.exec(value);
-    const drive = /^[A-Za-z]:/.exec(value);
-    const device = (unc?.[0] || drive?.[0] || '').replace(/\\{2,}/g, (slashes, offset) => offset === 0 ? '\\\\' : '\\');
-    const rest = value.slice((unc || drive)?.[0].length ?? 0);
-    const absolute = unc !== null || rest.startsWith('\\');
-    return { device, absolute, root: device + (absolute ? '\\' : ''), rest };
-  }
-  const win32 = {
-    sep: '\\', delimiter: ';', posix: path,
-    isAbsolute: (value) => windowsParts(value).absolute,
-    normalize(value) {
-      const { device, absolute, root, rest } = windowsParts(value);
-      let body = normalizeParts(rest.replaceAll('\\', '/'), !absolute).replaceAll('/', '\\');
-      if (!body && !absolute) body = '.';
-      if (body && /[\\/]$/.test(value)) body += '\\';
-      if (!device && !absolute && /^[A-Za-z]:/.test(body)) body = '.\\' + body;
-      return root + body;
-    },
-    join(...values) {
-      const parts = values.map(str).filter(Boolean);
-      const joined = parts.join('\\');
-      return win32.normalize(/^[\\/]{2}[^\\/]/.test(parts[0]) ? joined : joined.replace(/^[\\/]{2,}/, '\\'));
-    },
-    resolve(...values) {
-      let device = '';
-      let absolute = false;
-      let rest = '';
-      for (let i = values.length - 1; i >= -1; i--) {
-        const { device: candidate, absolute: rooted, rest: tail } = windowsParts(i < 0 ? host('cwd') : values[i]);
-        if (candidate && device && candidate.toLowerCase() !== device.toLowerCase()) continue;
-        if (candidate && !device) device = candidate;
-        if (!absolute) {
-          rest = tail + '\\' + rest;
-          absolute = rooted;
-        }
-        if (absolute && device) break;
-      }
-      return device + (absolute || device ? '\\' : '') +
-        normalizeParts(rest.replaceAll('\\', '/'), !(absolute || device)).replaceAll('/', '\\');
-    },
-    basename(value, suffix) {
-      return basename(windowsParts(value).rest.replaceAll('\\', '/'), suffix);
-    },
-    extname(value) { return extname(win32.basename(value)); },
-    dirname(value) {
-      const parsed = win32.parse(value);
-      return parsed.dir || '.';
-    },
-    parse(value) {
-      const { root, rest } = windowsParts(value);
-      const body = rest.replace(/^\\/, '').replace(/\\+$/, '');
-      const index = body.lastIndexOf('\\');
-      const base = body.slice(index + 1);
-      const ext = extname(base);
-      const pathStart = value.slice(0, value.length - rest.length + (rest.startsWith('\\') ? 1 : 0));
-      const dir = index < 0 ? root : pathStart + value.slice(pathStart.length, pathStart.length + index);
-      return { root: root && (pathStart || root), dir, base, ext, name: base.slice(0, base.length - ext.length) };
-    },
-    format({ root = '', dir = '', base, name = '', ext = '' }) {
-      const folder = dir || root;
-      return folder + (folder && folder !== root ? '\\' : '') +
-        (base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext);
-    },
-    relative(from, to) {
-      const a = win32.resolve(from).split('\\');
-      const b = win32.resolve(to).split('\\');
-      let i = 0;
-      while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++;
-      return i === 0 ? b.join('\\') : a.slice(i).filter(Boolean).map(() => '..').concat(b.slice(i).filter(Boolean)).join('\\');
-    },
-    toNamespacedPath(value) {
-      if (typeof value !== 'string' || !value) return value;
-      const resolved = win32.resolve(value);
-      if (/^\\\\[^?.]/.test(resolved)) return '\\\\?\\UNC\\' + resolved.slice(2);
-      if (/^[A-Za-z]:\\/.test(resolved)) return '\\\\?\\' + resolved;
-      return value;
-    },
-  };
+  const path = makePath(false);
+  const win32 = makePath(true);
+  path.posix = win32.posix = path;
   path.win32 = win32.win32 = win32;
 
   function unescapeQuery(value) {
-    try { return decodeURIComponent(value); } catch {
-      const bytes = [];
-      for (const part of value.match(/%[0-9a-f]{2}|[^%]+|%/gi) || []) {
-        if (/^%[0-9a-f]{2}$/i.test(part)) bytes.push(parseInt(part.slice(1), 16));
-        else for (const byte of host('encode', part)) bytes.push(byte);
-      }
-      return host('decode', Uint8Array.from(bytes));
-    }
+    return host('querystring', 1, value);
+  }
+  function escapeQuery(value) {
+    const encoded = host('querystring', 2, value);
+    if (encoded === null) throw new URIError('URI malformed');
+    return encoded;
   }
   function parseQuery(value, separator = '&', equals = '=', options) {
-    const result = Object.create(null);
-    if (typeof value !== 'string' || !value) return result;
-    separator = separator || '&';
-    equals = equals || '=';
+    if (typeof value !== 'string' || !value) return Object.create(null);
+    separator = String(separator || '&') || '&';
+    equals = String(equals || '=') || '=';
     const max = typeof options?.maxKeys === 'number' ? options.maxKeys : 1000;
     const decode = options?.decodeURIComponent || querystring.unescape;
-    const decodePart = (encoded) => {
-      encoded = encoded.replaceAll('+', '%20');
+    const decodePart = decode === unescapeQuery ? undefined : (encoded) => {
       try { return decode(encoded); } catch { return unescapeQuery(encoded); }
     };
-    const limit = Number.isFinite(max) && max > 0 && max < 0xffffffff ? Math.ceil(max) : undefined;
-    for (const part of value.split(separator, limit)) {
-      if (!part) continue;
-      const index = part.indexOf(equals);
-      const key = decodePart(index < 0 ? part : part.slice(0, index));
-      const decoded = decodePart(index < 0 ? '' : part.slice(index + equals.length));
-      if (!Object.hasOwn(result, key)) result[key] = decoded;
-      else if (Array.isArray(result[key])) result[key].push(decoded);
-      else result[key] = [result[key], decoded];
-    }
-    return result;
+    const limit = Number.isFinite(max) && max > 0 && max < 0xffffffff ? Math.ceil(max) : Infinity;
+    return host('querystring', 0, value, separator, equals, limit, decodePart);
   }
   function stringifyQuery(object, separator = '&', equals = '=', options) {
     if (object === null || typeof object !== 'object') return '';
@@ -215,20 +68,20 @@
   }
   const querystring = {
     parse: parseQuery, decode: parseQuery, stringify: stringifyQuery, encode: stringifyQuery,
-    escape: encodeURIComponent, unescape: unescapeQuery,
+    escape: escapeQuery, unescape: unescapeQuery,
   };
 
   class URL {
     #parts;
     constructor(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      const parts = host('url', String(input), base === undefined ? undefined : String(base));
+      const parts = host('url', 0, String(input), base === undefined ? undefined : String(base));
       if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: String(input) });
       this.#parts = parts;
     }
     static canParse(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      return host('url', String(input), base === undefined ? undefined : String(base)) !== null;
+      return host('url', 0, String(input), base === undefined ? undefined : String(base)) !== null;
     }
     static parse(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
@@ -253,15 +106,20 @@
   function fileURLToPath(input) {
     const url = typeof input === 'string' ? new URL(input) : input;
     if (!(url instanceof URL)) throw invalidArgument('path', 'a string or URL', typeof url);
-    if (url.protocol !== 'file:') throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
-    if (url.hostname) throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
-    if (/%2f/i.test(url.pathname)) throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
-    return decodeURIComponent(url.pathname);
+    const result = host('url', 2, url.pathname, Boolean(url.hostname), url.protocol === 'file:');
+    switch (result) {
+      case 1: throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
+      case 2: throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
+      case 3: throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+      case 4: throw new URIError('URI malformed');
+      default: return result;
+    }
   }
   function pathToFileURL(filename) {
     const resolved = path.resolve(filename);
-    return new URL('file://' + resolved.split('/').map(encodeURIComponent).join('/') +
-      (filename.endsWith('/') && resolved !== '/' ? '/' : ''));
+    const href = host('url', 1, resolved, filename.endsWith('/'));
+    if (href === null) throw new URIError('URI malformed');
+    return new URL(href);
   }
   const url = { URL, fileURLToPath, pathToFileURL };
 
@@ -278,14 +136,6 @@
       default:
         if (strict) throw Object.assign(new TypeError('Unknown encoding: ' + name), { code: 'ERR_UNKNOWN_ENCODING' });
     }
-  }
-  const base64 = Uint8Array.prototype.toBase64;
-  const fromBase64 = Uint8Array.fromBase64;
-  function decodeBase64(value) {
-    let clean = value.split('=', 1)[0].replace(/[^A-Za-z0-9+/_-]/g, '')
-      .replace(/-/g, '+').replace(/_/g, '/');
-    if (clean.length % 4 === 1) clean = clean.slice(0, -1);
-    return fromBase64(clean);
   }
   function invalidArgument(name, expectation, received) {
     return Object.assign(new TypeError('The "' + name + '" argument must be ' + expectation +
@@ -396,39 +246,14 @@
     }
     if (needle.length === 0) return Math.min(Math.max(0, offset), buffer.length);
     const width = kind === 'utf16le' ? 2 : 1;
-    const size = needle.length - needle.length % width;
-    if (size === 0) return -1;
-    const end = buffer.length - buffer.length % width - size;
-    const start = forward ? Math.max(0, offset) : Math.min(offset, end);
-    if (start < 0) return -1;
-    for (let i = start - start % width; i >= 0 && i <= end; i += forward ? width : -width) {
-      let j = 0;
-      while (j < size && buffer[i + j] === needle[j]) j++;
-      if (j === size) return i;
-    }
-    return -1;
+    return host('buffer', 'search', buffer, needle, offset, width, forward);
   }
   class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
       if (typeof value === 'string') {
         const encoding = encodingName(typeof encodingOrOffset === 'string' && encodingOrOffset ? encodingOrOffset : 'utf8');
-        if (encoding === 'hex') {
-          const pairs = /^(?:[0-9a-f]{2})*/i.exec(value)[0].match(/../g) || [];
-          return super.from(pairs.map((pair) => parseInt(pair, 16)));
-        }
-        if (encoding === 'base64' || encoding === 'base64url') return super.from(decodeBase64(value));
-        if (encoding === 'latin1' || encoding === 'ascii') {
-          const bytes = new Buffer(value.length);
-          for (let i = 0; i < value.length; i++) bytes[i] = value.charCodeAt(i);
-          return bytes;
-        }
-        if (encoding === 'utf16le') {
-          const bytes = new Buffer(2 * value.length);
-          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-          for (let i = 0; i < value.length; i++) view.setUint16(i * 2, value.charCodeAt(i), true);
-          return bytes;
-        }
-        return super.from(host('encode', value));
+        const bytes = host('buffer', 'encode', value, encoding);
+        return new this(bytes.buffer);
       }
       if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Buffer(value, encodingOrOffset, length);
       if (value === null || typeof value !== 'object') throw new TypeError('Invalid Buffer input');
@@ -476,10 +301,8 @@
     static compare(a, b) {
       if (!(a instanceof Uint8Array)) throw invalidArgumentValue('buf1', 'an instance of Buffer or Uint8Array', a);
       if (!(b instanceof Uint8Array)) throw invalidArgumentValue('buf2', 'an instance of Buffer or Uint8Array', b);
-      for (let i = 0; i < Math.min(a.length, b.length); i++) {
-        if (a[i] !== b[i]) return Math.sign(a[i] - b[i]);
-      }
-      return Math.sign(a.length - b.length);
+      if (!ArrayBuffer.isView(a) || !ArrayBuffer.isView(b)) throw new TypeError('Expected Uint8Array inputs');
+      return host('buffer', 'compare', a, b);
     }
     equals(other) {
       if (!(other instanceof Uint8Array)) throw invalidArgumentValue('otherBuffer', 'an instance of Buffer or Uint8Array', other);
@@ -547,24 +370,7 @@
     toString(encoding, start = 0, end = this.length) {
       const bytes = this.subarray(Math.max(0, start), Math.max(0, end));
       if (bytes.length === 0) return '';
-      const kind = encodingName(encoding);
-      if (kind === 'hex') {
-        return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-      }
-      if (kind === 'base64' || kind === 'base64url') {
-        return base64.call(bytes, kind === 'base64url' ? { alphabet: 'base64url', omitPadding: true } : undefined);
-      }
-      if (kind === 'latin1' || kind === 'ascii') {
-        const mask = kind === 'ascii' ? 127 : 255;
-        return Array.from(bytes, (byte) => String.fromCharCode(byte & mask)).join('');
-      }
-      if (kind === 'utf16le') {
-        const words = new Uint16Array(Math.floor(bytes.length / 2));
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        for (let i = 0; i < words.length; i++) words[i] = view.getUint16(i * 2, true);
-        return Array.from(words, (word) => String.fromCharCode(word)).join('');
-      }
-      return host('decode', bytes);
+      return host('buffer', 'decode', bytes, encodingName(encoding));
     }
     slice(start, end) { return this.subarray(start, end); }
     toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
@@ -585,25 +391,31 @@
     });
   }
   function SlowBuffer(size) { return allocateBuffer(size); }
+  function readBufferNumber(buffer, offset, width, type, signed, little) {
+    const bytes = new Uint8Array(buffer.buffer, buffer.byteOffset + offset, width);
+    return host('buffer', 'readNumber', bytes, undefined, type, signed, little);
+  }
+  function writeBufferNumber(buffer, value, offset, width, type, little) {
+    const bytes = host('buffer', 'writeNumber', value, width, type, false, little);
+    new Uint8Array(buffer.buffer, buffer.byteOffset + offset, width).set(bytes);
+    return offset + width;
+  }
   function addNumericPair(suffix, method, width, little, type, alias) {
-    const view = (buffer) => new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
-    const get = DataView.prototype['get' + method];
-    const set = DataView.prototype['set' + method];
+    const signed = method.startsWith('Int') || method === 'BigInt64';
     const read = function (offset = 0) {
       bufferBounds(this, offset, width);
-      return get.call(view(this), offset, little);
+      return readBufferNumber(this, offset, width, type, signed, little);
     };
     const write = function (value, offset = 0) {
       if (type === 'bigint') {
         if (typeof value !== 'bigint') throw invalidArgumentValue('value', 'of type bigint', value);
-        bufferValue(value, width, method === 'BigInt64', true);
+        bufferValue(value, width, signed, true);
       } else {
         value = +value;
-        if (type === 'integer') bufferValue(value, width, method.startsWith('Int'));
+        if (type === 'integer') bufferValue(value, width, signed);
       }
       bufferBounds(this, offset, width);
-      set.call(view(this), offset, value, little);
-      return offset + width;
+      return writeBufferNumber(this, value, offset, width, type, little);
     };
     defineBufferMethod('read' + suffix, read, alias && 'read' + alias);
     defineBufferMethod('write' + suffix, write, alias && 'write' + alias);
@@ -629,27 +441,17 @@
     addNumericPair('BigInt64' + endian, 'BigInt64', 8, little, 'bigint');
     for (const signed of [false, true]) {
       const suffix = (signed ? 'Int' : 'UInt') + endian;
-      const byte = (i, width) => little ? i : width - 1 - i;
       defineBufferMethod('read' + suffix, function (offset, width) {
         bufferWidth(width);
         bufferBounds(this, offset, width);
-        let value = 0;
-        for (let i = width - 1; i >= 0; i--) value = value * 256 + this[offset + byte(i, width)];
-        const limit = 2 ** (width * 8);
-        return signed && value >= limit / 2 ? value - limit : value;
+        return readBufferNumber(this, offset, width, 'integer', signed, little);
       }, !signed && 'readUint' + endian);
       defineBufferMethod('write' + suffix, function (value, offset, width) {
         value = +value;
         bufferWidth(width);
         bufferValue(value, width, signed);
         bufferBounds(this, offset, width);
-        value = Math.trunc(value);
-        if (value < 0) value += 2 ** (width * 8);
-        for (let i = 0; i < width; i++) {
-          this[offset + byte(i, width)] = value % 256;
-          value = Math.floor(value / 256);
-        }
-        return offset + width;
+        return writeBufferNumber(this, value, offset, width, 'integer', little);
       }, !signed && 'writeUint' + endian);
     }
   }
@@ -859,30 +661,8 @@
     },
   });
 
-  function inspect(value, options = {}) {
-    const seen = new Set();
-    const refs = new Map();
-    const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
-    const limit = options?.maxArrayLength === null ? Infinity : Math.max(0, options?.maxArrayLength ?? 100);
-    const breakLength = options?.breakLength ?? 80;
-    function collection(open, close, entries, level) {
-      if (!entries.length) return open + close;
-      const single = open + ' ' + entries.join(', ') + ' ' + close;
-      if (!single.includes('\n') && single.length + level * 2 <= breakLength) return single;
-      return open + '\n' + entries.map((entry) => '  '.repeat(level + 1) + entry).join(',\n') +
-        '\n' + '  '.repeat(level) + close;
-    }
-    function repr(item, level) {
-      if (typeof item === 'string') {
-        const backtick = String.fromCharCode(96);
-        const quote = !item.includes("'") ? "'" : !item.includes('"') ? '"' :
-          !item.includes(backtick) && !item.includes('$' + '{') ? backtick : "'";
-        return quote + item.replace(/[\x00-\x1f\x60\x7f\\'"]/g, (char) =>
-          char === quote || char === '\\' ? '\\' + char : ({
-            '\b': '\\b', '\f': '\\f', '\n': '\\n', '\r': '\\r', '\t': '\\t', '\v': '\\v',
-          })[char] ?? (char.charCodeAt(0) < 32 || char === '\x7f'
-            ? '\\x' + char.charCodeAt(0).toString(16).padStart(2, '0') : char)) + quote;
-      }
+  function inspectAdapter(op, item, limit) {
+    if (op === 0) {
       if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
       if (typeof item === 'bigint') return String(item) + 'n';
       if (typeof item === 'number' && Object.is(item, -0)) return '-0';
@@ -890,82 +670,89 @@
       if (item instanceof Error) return item.stack || String(item);
       if (item instanceof RegExp) return String(item);
       if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
-      if (seen.has(item)) {
-        if (!refs.has(item)) refs.set(item, refs.size + 1);
-        return '[Circular *' + refs.get(item) + ']';
-      }
-      const array = Array.isArray(item);
-      const map = item instanceof Map;
-      const set = item instanceof Set;
-      if (level > depth) return array ? '[Array]' : map ? '[Map]' : set ? '[Set]' : '[Object]';
+      return;
+    }
+    if (op === 1) {
+      return Array.isArray(item) ? '[Array]' : item instanceof Map ? '[Map]' :
+        item instanceof Set ? '[Set]' : '[Object]';
+    }
+    if (op === 2) {
       if (Buffer.isBuffer(item)) return '<Buffer' + (item.length ? ' ' + Array.from(item.subarray(0, 50), (b) => b.toString(16).padStart(2, '0')).join(' ') : '') + (item.length > 50 ? ' ...' : '') + '>';
-      seen.add(item);
-      const entries = [];
-      const keys = Reflect.ownKeys(item).filter((key) => Object.prototype.propertyIsEnumerable.call(item, key));
-      const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
-      const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
-      const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
-      function property(key) {
-        const descriptor = Object.getOwnPropertyDescriptor(item, key);
-        return descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
-          descriptor?.set ? '[Setter]' : repr(descriptor?.value, level + 1);
-      }
+      return;
+    }
+    const array = Array.isArray(item);
+    const map = item instanceof Map;
+    const set = item instanceof Set;
+    const keys = Reflect.ownKeys(item).filter((key) => Object.prototype.propertyIsEnumerable.call(item, key));
+    const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
+    const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
+    const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
+    function property(key, label) {
+      const descriptor = Object.getOwnPropertyDescriptor(item, key);
+      const accessor = descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
+        descriptor?.set ? '[Setter]' : null;
+      if (label === undefined) return accessor ? [0, accessor] : [1, descriptor?.value];
+      const tag = typeof key === 'symbol' || /^[a-z_$][\w$]*$/i.test(key) ? 3 : 4;
+      return accessor ? [tag, label, accessor, true] : [tag, label, descriptor?.value];
+    }
+    function* entries() {
       if (array) {
         let next = 0;
-        for (const key of keys) {
-          if (!indexKey(key) || entries.length >= limit) break;
+        let count = 0;
+        for (let i = 0; i < keys.length; i++) {
+          const key = keys[i];
+          if (!indexKey(key) || count >= limit) break;
           const index = Number(key);
           if (next < index) {
-            entries.push(holes(index - next));
+            yield [0, holes(index - next)];
             next = index;
-            if (entries.length >= limit) break;
+            if (++count >= limit) break;
           }
-          entries.push(property(key));
+          yield property(key);
+          count++;
           next++;
         }
-        if (next < item.length) entries.push((entries.length >= limit ? remaining : holes)(item.length - next));
+        if (next < item.length) yield [0, (count >= limit ? remaining : holes)(item.length - next)];
       } else if (map || set) {
+        let count = 0;
         for (const member of item) {
-          if (entries.length >= limit) {
-            entries.push(remaining(item.size - entries.length));
+          if (count >= limit) {
+            yield [0, remaining(item.size - count)];
             break;
           }
-          entries.push(map ? repr(member[0], level + 1) + ' => ' + repr(member[1], level + 1) : repr(member, level + 1));
+          yield map ? [2, member[0], member[1]] : [1, member];
+          count++;
         }
       }
-      for (const key of keys) {
-        if (array && indexKey(key)) continue;
-        const label = typeof key === 'symbol' ? String(key) : /^[a-z_$][\w$]*$/i.test(key) ? key : repr(key, 0);
-        entries.push(label + ': ' + property(key));
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        if (!array || !indexKey(key)) yield property(key, String(key));
       }
-      seen.delete(item);
-      const prefix = refs.has(item) ? '<ref *' + refs.get(item) + '> ' : '';
-      const open = array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' : '{';
-      return collection(prefix + open, array ? ']' : '}', entries, level);
     }
-    return repr(value, 0);
+    const iterator = entries();
+    return [() => iterator.next().value,
+      () => array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' : '{', array];
+  }
+  function inspect(value, options = {}) {
+    const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
+    const limit = options?.maxArrayLength === null ? Infinity : Math.max(0, options?.maxArrayLength ?? 100);
+    return host('util', true, value, inspectAdapter, depth, limit, options?.breakLength ?? 80);
+  }
+  function formatValue(token, value) {
+    switch (token) {
+      case undefined: return typeof value === 'string' ? value : inspect(value);
+      case 's': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0 }) : String(value);
+      case 'd': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value));
+      case 'i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10));
+      case 'f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value));
+      case 'j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
+      case 'c': return '';
+      case 'o': return inspect(value, { depth: 4 });
+      default: return inspect(value);
+    }
   }
   function format(...args) {
-    if (!args.length) return '';
-    const display = (value) => typeof value === 'string' ? value : inspect(value);
-    if (typeof args[0] !== 'string' || args.length === 1) return args.map(display).join(' ');
-    let index = 1;
-    const first = args[0].replace(/%[sdifjoOc%]/g, (token) => {
-      if (token === '%%') return '%';
-      if (index >= args.length) return token;
-      const value = args[index++];
-      switch (token) {
-        case '%s': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0 }) : String(value);
-        case '%d': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value));
-        case '%i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10));
-        case '%f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value));
-        case '%j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
-        case '%c': return '';
-        case '%o': return inspect(value, { depth: 4 });
-        default: return inspect(value);
-      }
-    });
-    return [first, ...args.slice(index).map(display)].join(' ');
+    return host('util', false, args, formatValue);
   }
   function promisify(fn) {
     if (typeof fn !== 'function') throw new TypeError('Expected a function');
@@ -1259,20 +1046,14 @@
   }
   Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
   function hrtime(time) {
-    const now = hrtime.bigint();
-    let sec = Number(now / 1000000000n);
-    let nsec = Number(now % 1000000000n);
     if (time !== undefined) {
       if (!Array.isArray(time)) throw invalidArgumentValue('time', 'an instance of Array', time);
       if (time.length !== 2) {
         throw Object.assign(new RangeError('The value of "time" is out of range. It must be 2. Received ' + time.length),
           { code: 'ERR_OUT_OF_RANGE' });
       }
-      sec -= time[0];
-      nsec -= time[1];
-      if (nsec < 0) { sec--; nsec += 1000000000; }
     }
-    return [sec, nsec];
+    return host('hrtime', time);
   }
   hrtime.bigint = () => host('clockNs');
   function changeReference(target, method) {
@@ -1283,7 +1064,7 @@
     argv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
     cwd: () => host('cwd'),
-    hrtime, uptime: () => host('clock') / 1000,
+    hrtime, uptime: () => host('uptime'),
     ref: (target) => changeReference(target, 'ref'),
     unref: (target) => changeReference(target, 'unref'),
     stdout: stream('stdout'), stderr: stream('stderr'),
@@ -1334,9 +1115,9 @@
   const os = {
     platform: () => platform, arch: () => process.arch,
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
-    type: () => ({ linux: 'Linux', darwin: 'Darwin', win32: 'Windows_NT' })[platform] || platform,
+    type: () => host('osType'),
     availableParallelism: () => host('parallelism'),
-    EOL: platform === 'win32' ? '\r\n' : '\n',
+    EOL: host('osEol'),
   };
   const builtins = {
     console, process, path, 'path/posix': path, 'path/win32': win32, fs, 'fs/promises': promises, timers,

@@ -123,9 +123,31 @@ fn invoke<'s>(
     let op = string(scope, args.get(0))?;
     let value = args.get(1);
     let result = match op.as_str() {
-        "clock" => {
-            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();
-            v8::Number::new(scope, elapsed * 1000.0).into()
+        "buffer" => return crate::builtins::buffer::dispatch(scope, args),
+        "path" => return crate::builtins::path::dispatch(scope, args),
+        "querystring" => return crate::builtins::querystring::dispatch(scope, args),
+        "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
+        "timer" => return crate::builtins::timers::dispatch(scope, args),
+        "url" => return crate::builtins::url::dispatch(scope, args),
+        "util" => return crate::builtins::util::dispatch(scope, args),
+        "uptime" => {
+            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
+            v8::Number::new(scope, elapsed.as_secs_f64()).into()
+        }
+        "hrtime" => {
+            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
+            let mut seconds = elapsed.as_secs() as f64;
+            let mut nanos = f64::from(elapsed.subsec_nanos());
+            if let Ok(time) = Local::<v8::Object>::try_from(value) {
+                seconds -= time.get_index(scope, 0)?.number_value(scope)?;
+                nanos -= time.get_index(scope, 1)?.number_value(scope)?;
+                if nanos < 0.0 {
+                    seconds -= 1.0;
+                    nanos += 1_000_000_000.0;
+                }
+            }
+            let parts = [seconds, nanos].map(|part| v8::Number::new(scope, part).into());
+            v8::Array::new_with_elements(scope, &parts).into()
         }
         "clockNs" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_nanos();
@@ -149,6 +171,27 @@ fn invoke<'s>(
             }
         }
         "argv0" => js_string(scope, &std::env::args_os().next()?.to_string_lossy()),
+        "childShell" => {
+            let mut command = crate::builtins::code_units(scope, value.try_into().ok()?);
+            let argv = Local::<v8::Array>::try_from(args.get(2)).ok()?;
+            for i in 0..argv.length() {
+                command.push(u16::from(b' '));
+                let arg = argv.get_index(scope, i)?;
+                if !arg.is_undefined() {
+                    let arg = arg.to_string(scope)?;
+                    command.extend(crate::builtins::code_units(scope, arg));
+                }
+            }
+            let prefix: &[_] = if args.get(4).is_true() {
+                &["/d", "/s", "/c"]
+            } else {
+                &["-c"]
+            };
+            let mut argv: Vec<_> = prefix.iter().map(|arg| js_string(scope, arg)).collect();
+            argv.push(crate::builtins::js_units(scope, &command)?);
+            let argv = v8::Array::new_with_elements(scope, &argv).into();
+            v8::Array::new_with_elements(scope, &[args.get(3), argv]).into()
+        }
         "childStart" | "childSync" => {
             let options = child_options(scope, value)?;
             let mut child = match subprocess::Process::start(&options) {
@@ -220,6 +263,16 @@ fn invoke<'s>(
                 other => other,
             },
         ),
+        "osType" => js_string(
+            scope,
+            match std::env::consts::OS {
+                "linux" => "Linux",
+                "macos" => "Darwin",
+                "windows" => "Windows_NT",
+                other => other,
+            },
+        ),
+        "osEol" => js_string(scope, if cfg!(windows) { "\r\n" } else { "\n" }),
         "arch" => js_string(
             scope,
             match std::env::consts::ARCH {
@@ -265,10 +318,6 @@ fn invoke<'s>(
                 Err(error) => throw_error(scope, &error.to_string()),
             }
         }
-        "encode" => {
-            let data = string(scope, value)?.into_bytes();
-            byte_array(scope, data)?
-        }
         "decode" => {
             let data = bytes(scope, value)?;
             js_string(scope, &String::from_utf8_lossy(&data))
@@ -295,39 +344,7 @@ fn invoke<'s>(
             let path = string(scope, value)?;
             v8::Boolean::new(scope, Path::new(&path).exists()).into()
         }
-        "url" => {
-            let input = string(scope, value)?;
-            let base = args.get(2);
-            let parsed = if base.is_undefined() {
-                url::Url::parse(&input)
-            } else {
-                url::Url::parse(&string(scope, base)?).and_then(|base| base.join(&input))
-            };
-            match parsed {
-                Ok(url) => {
-                    let parts = [
-                        url.as_str(),
-                        url.origin().ascii_serialization().as_str(),
-                        url.scheme(),
-                        url.username(),
-                        url.password().unwrap_or_default(),
-                        url.host_str().unwrap_or_default(),
-                        url.port()
-                            .map(|port| port.to_string())
-                            .as_deref()
-                            .unwrap_or_default(),
-                        url.path(),
-                        url.query().unwrap_or_default(),
-                        url.fragment().unwrap_or_default(),
-                    ]
-                    .map(|part| js_string(scope, part));
-                    v8::Array::new_with_elements(scope, &parts).into()
-                }
-                Err(_) => v8::null(scope).into(),
-            }
-        }
-        "realpath" | "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir"
-        | "stat" => {
+        "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir" | "stat" => {
             let path = string(scope, value)?;
             if matches!(op.as_str(), "readAsync" | "writeAsync") {
                 let file_op = if op == "readAsync" {
@@ -344,8 +361,6 @@ fn invoke<'s>(
                 return Some(resolver.get_promise(scope).into());
             }
             let result = match op.as_str() {
-                "realpath" => fs::canonicalize(&path)
-                    .map(|path| Some(js_string(scope, &path.to_string_lossy()))),
                 "read" => fs::read(&path).map(|bytes| byte_array(scope, bytes)),
                 "write" => fs::write(&path, bytes(scope, args.get(2))?).map(|()| None),
                 "mkdir" => {
@@ -534,7 +549,10 @@ fn bytes(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<u8>> {
     }
 }
 
-fn byte_array<'s>(scope: &mut PinScope<'s, '_>, bytes: Vec<u8>) -> Option<Local<'s, Value>> {
+pub(crate) fn byte_array<'s>(
+    scope: &mut PinScope<'s, '_>,
+    bytes: Vec<u8>,
+) -> Option<Local<'s, Value>> {
     let len = bytes.len();
     let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
@@ -551,7 +569,11 @@ fn result_value<'s>(
     }
 }
 
-fn file_error<'s>(scope: &mut PinScope<'s, '_>, path: &str, error: io::Error) -> Local<'s, Value> {
+pub(crate) fn file_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    path: &str,
+    error: io::Error,
+) -> Local<'s, Value> {
     let code = match error.kind() {
         io::ErrorKind::NotFound => "ENOENT",
         io::ErrorKind::PermissionDenied => "EACCES",

@@ -21,11 +21,10 @@
     });
     if (Array.isArray(modes) && modes.length > 3) throw new TypeError('Extra file descriptors are not supported');
     if (forceShell || options.shell) {
-      const command = [file, ...args].join(' ');
       const windows = process.platform === 'win32';
-      file = typeof options.shell === 'string' ? options.shell :
+      const shell = typeof options.shell === 'string' ? options.shell :
         windows ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
-      args = windows ? ['/d', '/s', '/c', command] : ['-c', command];
+      [file, args] = host('childShell', file, args, shell, windows);
     }
     const argv0 = options.argv0 == null ? null : String(options.argv0);
     return { request: [file, args, cwd, env, stdio, argv0], options, stdio };
@@ -79,12 +78,7 @@
         if (pipe.destroyed) return;
         if (encoding === 'utf8' || encoding === 'utf-8') {
           if (pending.length) chunk = Buffer.concat([pending, chunk]);
-          let start = chunk.length - 1;
-          while (start >= 0 && start >= chunk.length - 3 && (chunk[start] & 0xc0) === 0x80) start--;
-          const first = chunk[start];
-          const expected = first >= 0xf0 && first < 0xf5 ? 4 : first >= 0xe0 && first < 0xf0 ? 3 :
-            first >= 0xc2 && first < 0xe0 ? 2 : 1;
-          const split = start >= 0 && chunk.length - start < expected ? start : chunk.length;
+          const split = chunk.length - host('buffer', 'utf8Tail', chunk.subarray(-4));
           pending = chunk.subarray(split);
           chunk = chunk.subarray(0, split);
         }
