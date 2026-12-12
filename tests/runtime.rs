@@ -247,6 +247,32 @@ setTimeout(async () => {
 }
 
 #[test]
+fn watch_file_reports_current_and_previous_stats() {
+    let fixture = Fixture::new();
+    fixture.check(
+        r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const filename = 'watched';
+fs.writeFileSync(filename, 'a');
+const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
+const discarded = () => { throw new Error('removed listener was called'); };
+const watcher = fs.watchFile(filename, { interval: 20 }, discarded);
+assert.equal(fs.watchFile(path.resolve(filename), (current, previous) => {
+  assert.ok(current instanceof fs.Stats);
+  assert.equal(current.size, 6);
+  assert.equal(previous.size, 1);
+  fs.unwatchFile(filename);
+  clearTimeout(watchdog);
+}), watcher);
+fs.unwatchFile(filename, discarded);
+fs.writeFileSync(filename, 'longer');
+"#,
+    );
+}
+
+#[test]
 fn async_hooks_tracks_resources_and_propagates_local_storage() {
     let fixture = Fixture::new();
     fixture.write(

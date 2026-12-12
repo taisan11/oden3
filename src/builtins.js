@@ -919,6 +919,56 @@
     else if (signal) abortCleanup = webEvents.onAbort(signal, watcher.close);
     return watcher;
   };
+  const statWatchers = new Map();
+  const statWatchPath = (name) => path.resolve(filePath(name).toString());
+  function watchedStat(filename) {
+    try {
+      return fs.statSync(filename);
+    } catch {
+      return new Stats(Array(15).fill(0));
+    }
+  }
+  fs.watchFile = (name, options, listener) => {
+    if (typeof options === 'function') [listener, options] = [options, undefined];
+    const filename = statWatchPath(name);
+    checkFileCallback(listener);
+    const { persistent = true, interval = 5007 } = options ?? {};
+    fileNumber('interval', interval);
+    let entry = statWatchers.get(filename);
+    if (entry === undefined) {
+      const watcher = new EventEmitter();
+      let previous = watchedStat(filename);
+      const timer = timers.setInterval(() => {
+        const current = watchedStat(filename);
+        if (['dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'blksize', 'blocks', 'mtimeMs', 'ctimeMs']
+          .some((key) => current[key] !== previous[key])) {
+          const old = previous;
+          previous = current;
+          watcher.emit('change', current, old);
+        }
+      }, interval);
+      watcher.ref = () => { timer.ref(); return watcher; };
+      watcher.unref = () => { timer.unref(); return watcher; };
+      if (!persistent) watcher.unref();
+      if (previous.mode === 0) nextTick(() => watcher.emit('change', previous, previous));
+      entry = { watcher, timer };
+      statWatchers.set(filename, entry);
+    }
+    entry.watcher.on('change', listener);
+    return entry.watcher;
+  };
+  fs.unwatchFile = (name, listener) => {
+    const filename = statWatchPath(name);
+    const entry = statWatchers.get(filename);
+    if (entry === undefined) return;
+    const { watcher, timer } = entry;
+    if (typeof listener === 'function') watcher.removeListener('change', listener);
+    else watcher.removeAllListeners('change');
+    if (!watcher.listenerCount('change')) {
+      timers.clearInterval(timer);
+      statWatchers.delete(filename);
+    }
+  };
   fs.realpath.native = fs.realpath;
   fs.realpathSync.native = fs.realpathSync;
 
