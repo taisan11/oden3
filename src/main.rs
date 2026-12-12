@@ -271,7 +271,10 @@ fn main() -> ExitCode {
     };
     if let Some(name) = opts.package_run {
         initialize_v8();
-        return ExitCode::from(cli::run_package_script(name.as_deref(), opts.rest.into_iter()));
+        return ExitCode::from(cli::run_package_script(
+            name.as_deref(),
+            opts.rest.into_iter(),
+        ));
     }
     let exec_path = std::env::current_exe().unwrap_or_else(|_| executable.into());
     let mut argv = vec![exec_path.to_string_lossy().into_owned()];
@@ -312,7 +315,6 @@ fn main() -> ExitCode {
     );
     ExitCode::from(code)
 }
-
 
 fn initialize_v8() {
     v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
