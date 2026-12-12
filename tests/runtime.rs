@@ -1836,6 +1836,40 @@ fn esm_named_imports_follow_commonjs_reexports() {
 }
 
 #[test]
+fn esm_commonjs_reexports_reuse_hook_source() {
+    let f = Fixture::new();
+    f.write("entry.cjs", "module.exports = require('./impl.cjs');");
+    f.write("other.cjs", "module.exports = require('./impl.cjs');");
+    f.write("impl.cjs", "throw new Error('load hook did not run');");
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import { registerHooks } from 'node:module';
+        const url = new URL('./impl.cjs', import.meta.url).href;
+        let loads = 0;
+        registerHooks({
+            resolve(name, context, next) {
+                const result = next(name, context);
+                return result.url === url ? { ...result, format: 'commonjs' } : result;
+            },
+            load(name, context, next) {
+                if (name !== url) return next(name, context);
+                const source = ++loads === 1 ? 'exports.answer = 42;' : 'exports.changed = true;';
+                return { format: 'commonjs', source, shortCircuit: true };
+            }
+        });
+        const { answer } = await import('./entry.cjs');
+        assert.equal(answer, 42);
+        assert.equal((await import('./other.cjs')).answer, 42);
+        assert.equal(loads, 1);
+        "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn esm_load_cache_distinguishes_import_types_for_one_url() {
     let f = Fixture::new();
     f.write(
