@@ -51,6 +51,20 @@ impl Default for Files {
 }
 
 impl Files {
+    pub(crate) fn is_terminal(&self, fd: u32) -> bool {
+        use std::io::IsTerminal;
+        match fd {
+            0 => io::stdin().is_terminal(),
+            1 => io::stdout().is_terminal(),
+            2 => io::stderr().is_terminal(),
+            _ => self
+                .handles
+                .get(&fd)
+                .and_then(|file| file.lock().ok())
+                .is_some_and(|file| file.is_terminal()),
+        }
+    }
+
     fn insert(&mut self, file: File) -> u32 {
         let fd = self.next;
         self.next += 1;

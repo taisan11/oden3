@@ -859,6 +859,66 @@
       promises[name] = async (...args) => method(true, ...args);
     }
   }
+  fs.watch = (name, options, listener) => {
+    if (typeof options === 'function') [listener, options] = [options, undefined];
+    if (typeof options === 'string') options = { encoding: options };
+    const filename = filePath(name);
+    const { encoding = 'utf8', persistent = true, recursive = false, signal } = options ?? {};
+    const watcher = new EventEmitter();
+    if (listener !== undefined) watcher.on('change', listener);
+    function snapshot(target, info = fs.statSync(target)) {
+      if (!info.isDirectory()) return new Map([[path.basename(target), info]]);
+      const result = new Map();
+      function scan(directory, prefix) {
+        for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+          const name = prefix + entry.name;
+          const child = path.join(directory, entry.name);
+          try {
+            result.set(name, fs.lstatSync(child));
+            if (recursive && entry.isDirectory()) scan(child, name + path.sep);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          }
+        }
+      }
+      scan(target, '');
+      return result;
+    }
+    let previous = snapshot(filename);
+    let closed = false;
+    let abortCleanup;
+    const timer = timers.setInterval(() => {
+      let current;
+      try { current = snapshot(filename); }
+      catch (error) {
+        if (error.code === 'ENOENT') current = new Map();
+        else { watcher.emit('error', error); return; }
+      }
+      function emit(event, name) {
+        if (!closed) watcher.emit('change', event, encoding === 'buffer' ? Buffer.from(name) : Buffer.from(name).toString(encoding));
+      }
+      for (const [name, info] of current) {
+        const old = previous.get(name);
+        if (!old || old.ino !== info.ino) emit('rename', name);
+        else if (old.mtimeMs !== info.mtimeMs || old.size !== info.size || old.mode !== info.mode) emit('change', name);
+      }
+      for (const name of previous.keys()) if (!current.has(name)) emit('rename', name);
+      previous = current;
+    }, 100);
+    watcher.ref = () => { timer.ref(); return watcher; };
+    watcher.unref = () => { timer.unref(); return watcher; };
+    watcher.close = () => {
+      if (closed) return;
+      closed = true;
+      timers.clearInterval(timer);
+      abortCleanup?.();
+      nextTick(() => watcher.emit('close'));
+    };
+    if (!persistent) watcher.unref();
+    if (signal?.aborted) watcher.close();
+    else if (signal) abortCleanup = webEvents.onAbort(signal, watcher.close);
+    return watcher;
+  };
   fs.realpath.native = fs.realpath;
   fs.realpathSync.native = fs.realpathSync;
 
@@ -1323,21 +1383,29 @@
   inspect.styles = { string: 'green', number: 'yellow', bigint: 'yellow',
     boolean: 'yellow', undefined: 'grey', null: 'bold', symbol: 'green' };
   inspect.colors = { bold: [1, 22], grey: [90, 39], green: [32, 39], yellow: [33, 39] };
-  function formatValue(token, value) {
+  function formatValue(token, value, options) {
     switch (token) {
-      case undefined: return typeof value === 'string' ? value : inspect(value);
-      case 's': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0 }) : String(value);
-      case 'd': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value));
-      case 'i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10));
-      case 'f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value));
+      case undefined: return typeof value === 'string' ? value : inspect(value, options);
+      case 's': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0, ...options }) : String(value);
+      case 'd': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value), options);
+      case 'i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10), options);
+      case 'f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value), options);
       case 'j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
       case 'c': return '';
-      case 'o': return inspect(value, { depth: 4 });
-      default: return inspect(value);
+      case 'o': return inspect(value, { depth: 4, ...options });
+      default: return inspect(value, options);
     }
   }
   function format(...args) {
     return host('util', false, args, formatValue);
+  }
+  function formatWithOptions(options, ...args) {
+    if (options === null || typeof options !== 'object') throw invalidArgumentValue('inspectOptions', 'of type object', options);
+    return host('util', false, args, (token, value) => formatValue(token, value, options));
+  }
+  function stripVTControlCharacters(text) {
+    if (typeof text !== 'string') throw invalidArgumentValue('str', 'of type string', text);
+    return text.replace(/[\x1b\x9b][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\x07)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g, '');
   }
   function promisify(fn) {
     if (typeof fn !== 'function') throw new TypeError('Expected a function');
@@ -1352,7 +1420,46 @@
     };
   }
   promisify.custom = Symbol.for('nodejs.util.promisify.custom');
-  const util = { format, inspect, promisify };
+  const styleColors = {
+    ...inspect.colors, reset: [0, 0], dim: [2, 22], italic: [3, 23], underline: [4, 24],
+    blink: [5, 25], inverse: [7, 27], hidden: [8, 28], strikethrough: [9, 29],
+    doubleunderline: [21, 24], framed: [51, 54], overlined: [53, 55],
+  };
+  for (const [index, color] of ['Black', 'Red', 'Green', 'Yellow', 'Blue', 'Magenta', 'Cyan', 'White'].entries()) {
+    const lower = color.toLowerCase();
+    styleColors[lower] = [30 + index, 39];
+    styleColors[lower + 'Bright'] = [90 + index, 39];
+    styleColors['bg' + color] = [40 + index, 49];
+    styleColors['bg' + color + 'Bright'] = [100 + index, 49];
+  }
+  styleColors.gray = styleColors.grey;
+  styleColors.bgGray = styleColors.bgGrey = styleColors.bgBlackBright;
+  function styleText(styles, text, { validateStream = true, stream = process.stdout } = {}) {
+    if (typeof text !== 'string') throw invalidArgumentValue('text', 'of type string', text);
+    const colors = (Array.isArray(styles) ? styles : [styles]).map((style) => {
+      if (!Object.hasOwn(styleColors, style)) throw Object.assign(new TypeError('Unknown style: ' + style),
+        { code: 'ERR_INVALID_ARG_VALUE' });
+      return styleColors[style];
+    });
+    if (validateStream && (process.env.FORCE_COLOR === '0' ||
+        (!process.env.FORCE_COLOR && (!stream.isTTY || process.env.NO_COLOR !== undefined ||
+          process.env.NODE_DISABLE_COLORS !== undefined || process.env.TERM === 'dumb')))) return text;
+    for (const [open, close] of colors.reverse()) {
+      const prefix = '\x1b[' + open + 'm';
+      const suffix = '\x1b[' + close + 'm';
+      text = prefix + text.replaceAll(suffix, prefix) + suffix;
+    }
+    return text;
+  }
+  const util = {
+    format, formatWithOptions, inspect, isDeepStrictEqual: (a, b) => deepStrict(a, b),
+    types: { isAnyArrayBuffer: (value) => host('isAnyArrayBuffer', value) },
+    parseEnv(text) {
+      if (typeof text !== 'string') throw invalidArgumentValue('content', 'of type string', text);
+      return host('parseEnv', text);
+    },
+    promisify, stripVTControlCharacters, styleText,
+  };
 
   function deepStrict(a, b, active = new Map()) {
     if (Object.is(a, b)) return true;
@@ -1609,8 +1716,10 @@
   assert.strict = assertStrict;
   assertStrict.strict = assertStrict;
 
-  function stream(kind) {
+  function stream(kind, fd) {
     return {
+      fd,
+      ...(tty.isatty(fd) ? { isTTY: true } : {}),
       write(data, encoding, callback) {
         if (typeof encoding === 'function') [callback, encoding] = [encoding, undefined];
         const result = host(kind, fileBytes(data, encoding));
@@ -1619,6 +1728,48 @@
       },
     };
   }
+  const tty = {
+    isatty(fd) {
+      return Number.isInteger(fd) && fd >= 0 && fd <= 0x7fffffff && host('isatty', fd);
+    },
+  };
+  const readline = {
+    createInterface(input) {
+      const options = input?.input ? input : { input };
+      const source = options.input;
+      if (!source || typeof source.on !== 'function') throw invalidArgumentValue('input', 'an event emitter', source);
+      const result = new EventEmitter();
+      result.line = '';
+      function data(chunk) {
+        const lines = (result.line + chunk).split(/\r\n|\n|\r/);
+        result.line = lines.pop();
+        for (const line of lines) result.emit('line', line);
+      }
+      function ended() {
+        if (result.line) result.emit('line', result.line);
+        result.close();
+      }
+      result.close = () => {
+        source.off('data', data);
+        source.off('end', ended);
+        if (!result.closed) { result.closed = true; result.emit('close'); }
+      };
+      result.prompt = () => { options.output?.write(options.prompt ?? '> '); };
+      result.write = data;
+      source.on('data', data);
+      source.on('end', ended);
+      return result;
+    },
+    cursorTo(stream, x, y, callback) {
+      if (typeof y === 'function') [callback, y] = [y, undefined];
+      return stream.write(y === undefined ? '\x1b[' + (x + 1) + 'G' : '\x1b[' + (y + 1) + ';' + (x + 1) + 'H', callback);
+    },
+    clearScreenDown(stream, callback) { return stream.write('\x1b[0J', callback); },
+  };
+  const performance = {
+    timeOrigin: host('timeOrigin'),
+    now() { return host('uptime') * 1000; },
+  };
   const platform = host('platform');
   const env = new Proxy(Object.assign(Object.create(null), Object.fromEntries(host('env'))), {
     set(object, key, value) {
@@ -1648,6 +1799,18 @@
   const process = Object.assign(new Process(), {
     argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
+    version: 'v' + host('processVersion'), versions: { node: host('processVersion') },
+    kill(pid, signal) {
+      if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) {
+        throw invalidArgumentValue('pid', 'a positive process ID', pid);
+      }
+      if (signal !== 0 || platform === 'win32') {
+        throw Object.assign(new Error('Only process existence checks are supported on Unix'), { code: 'ERR_NOT_IMPLEMENTED' });
+      }
+      const code = host('checkProcess', pid);
+      if (code) throw Object.assign(new Error('kill ' + code), { code, syscall: 'kill' });
+      return true;
+    },
     cwd: () => host('cwd'),
     chdir(directory) {
       if (typeof directory !== 'string') throw invalidArgumentValue('directory', 'of type string', directory);
@@ -1659,7 +1822,8 @@
     hrtime, uptime: () => host('uptime'),
     ref: (target) => changeReference(target, 'ref'),
     unref: (target) => changeReference(target, 'unref'),
-    stdout: stream('stdout'), stderr: stream('stderr'),
+    stdin: Object.assign(new EventEmitter(), { fd: 0, ...(tty.isatty(0) ? { isTTY: true } : {}) }),
+    stdout: stream('stdout', 1), stderr: stream('stderr', 2),
     _exiting: false,
     ...(host('workerThreads', 'isMainThread') ? {
       abort() {
@@ -1719,6 +1883,7 @@
   const os = {
     platform: () => platform, arch: () => process.arch,
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
+    release: () => host('osRelease'),
     type: () => host('osType'),
     availableParallelism: () => host('parallelism'),
     networkInterfaces: () => host('networkInterfaces'),
@@ -1729,7 +1894,8 @@
   const bufferConstants = Object.freeze({ MAX_LENGTH: kMaxLength, MAX_STRING_LENGTH: kStringMaxLength });
   const builtins = {
     console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
-    querystring, url,
+    querystring, url, tty, readline, perf_hooks: { performance },
+    v8: { startupSnapshot: { isBuildingSnapshot: () => false } },
     events: EventEmitter, util, os, buffer: {
       Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,
       isAscii: input => checkBufferEncoding('isAscii', input),

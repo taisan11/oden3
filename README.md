@@ -7,6 +7,7 @@ A small experimental Node.js-compatible runtime in Rust, using V8 directly. Node
 
 Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64 and Windows x86-64).
 The first build downloads the prebuilt rusty_v8 static library from GitHub Releases.
+Building the Node-API dependencies also requires C/C++ build tools, CMake, and libclang with its matching headers.
 
 ```sh
 cargo build --release --locked
@@ -104,9 +105,12 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 - CommonJS: `require`, `module.exports`, `exports`, `__filename`, `__dirname`, `require.resolve`, `require.main`, and module caching (including circular imports). Resolves relative and absolute paths, `.js`/`.json`, directory indexes, and ancestor `node_modules` with `package.json` `main` and index fallback.
 - ES modules: `.mjs` and `.js` in a package with `"type": "module"` support static `import`/`export`, re-exports, and top-level `await`. Import file paths with their extensions (for example, `./lib.mjs`). Builtins accept bare and `node:` names with default and named exports. CommonJS files expose `module.exports` as their default export. Dynamic `import()` also works from CommonJS. An entry point stuck in top-level `await` with no work left exits with code 13.
   - [`import.meta`](https://html.spec.whatwg.org/multipage/webappapis.html#hostgetimportmetaproperties) provides the module's `url` and a synchronous `resolve(specifier)`. Resolution returns URLs without loading modules and also recognizes supported Node-style builtins and packages. File modules expose `filename`, `dirname`, and `main` (whether the module is the entry point). Local `file:` URLs without a query or fragment can be imported; resolving other URLs does not enable loading them.
-- Packages: CommonJS and ESM honor `package.json` `exports` for package names, including exact and wildcard subpaths, package self-reference, and the `node`, `require`, `import`, and `default` conditions. Without `exports`, package roots use `main` or an index file. `.cjs` always loads as CommonJS.
+- Packages: CommonJS and ESM honor `package.json` `exports` for package names, including exact and wildcard subpaths, package self-reference, and the `node`, `require`, `import`, and `default` conditions. Package-local `imports` support exact and wildcard aliases to files in the package. Without `exports`, package roots use `main` or an index file. `.cjs` always loads as CommonJS.
+- CommonJS `require()` and `process.dlopen()` load native Node-API `.node` addons. Addons execute native code with the runtime's privileges. Verified with Rolldown on Linux x86-64; legacy Node/V8 C++ addons and direct ESM addon imports are not supported.
 - Builtins accept bare and `node:` names:
   - `console`: `log`, `info`, `warn`, `error`.
+  - `perf_hooks`: monotonic `performance.now()` and epoch-based `performance.timeOrigin`, also available on the global `performance`.
+  - `tty`: `isatty(fd)` and standard stream descriptor/TTY detection.
   - `module`: `createRequire` from absolute paths and file URLs, `isBuiltin`, and the list of builtins implemented by oden3. CommonJS also exposes `require.resolve.paths` and searches `NODE_PATH` after local `node_modules`.
   - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `chdir`, Unix `umask`, `platform`, `arch`, `execPath`, `nextTick`, `hrtime`, `uptime`, `ref` / `unref`, and `stdout.write` / `stderr.write`. `getActiveResourcesInfo()` tracks referenced timers, immediates, and pending `fs.promises` requests. Supports `beforeExit`, `exit`, and asynchronous warnings. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
   - `child_process`: `spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, and `fork` for oden3 scripts. Supports pipe, inherit, and ignore for standard I/O. Piped output uses `Readable` with backpressure; piped input uses `Writable`, but its native queue acknowledges writes before the child reads them. `fork` does not provide IPC or support Node CLI flags. Explicit child termination only supports `SIGKILL` (the default for this subset); timeout and output-limit cancellation terminate only the direct child. `exec` and `execSync` run through a shell.

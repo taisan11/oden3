@@ -122,6 +122,10 @@
   }
   builtins.crypto = {
     createHash: (name, options) => new Hash(name, options),
+    hash(name, data, outputEncoding = 'hex') {
+      if (typeof outputEncoding !== 'string') throw invalidArgumentValue('outputEncoding', 'of type string', outputEncoding);
+      return new Hash(name).update(data).digest(outputEncoding);
+    },
     createHmac: (name, key, options) => new Hash(name, options, bytes(key, 'key', options?.encoding)),
     getHashes: () => algorithms.slice(),
     randomBytes, randomInt,

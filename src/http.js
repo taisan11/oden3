@@ -598,6 +598,9 @@
     createServer: (options, listener) => new Server(typeof options === 'function' ? options : listener),
     setGlobalProxyFromEnv,
   };
+  builtins.http2 = {
+    createSecureServer() { throw error('ERR_NOT_IMPLEMENTED', 'HTTP/2 servers are not supported'); },
+  };
   let useProxy = process.env.NODE_USE_ENV_PROXY === '1';
   for (let i = 0; i < process.execArgv.length; i++) {
     const flag = process.execArgv[i];

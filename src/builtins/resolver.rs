@@ -301,6 +301,74 @@ fn exports<'s>(
     )
 }
 
+fn imports(
+    scope: &mut PinScope<'_, '_>,
+    request: &str,
+    dir: &Path,
+    mode: &str,
+    conditions: &[String],
+) -> Option<Resolution> {
+    let missing = || {
+        Err((
+            "ERR_PACKAGE_IMPORT_NOT_DEFINED",
+            format!(
+                "Package import specifier '{request}' is not defined from {}",
+                dir.display()
+            ),
+        ))
+    };
+    if request == "#" || request.starts_with("#/") {
+        return Some(Err((
+            "ERR_INVALID_MODULE_SPECIFIER",
+            format!("Invalid module specifier '{request}'"),
+        )));
+    }
+    let Some((root, pkg)) = package_scope(scope, dir)? else {
+        return Some(missing());
+    };
+    let aliases = property(scope, pkg, "imports")?;
+    let Ok(object) = Local::<v8::Object>::try_from(aliases) else {
+        return Some(missing());
+    };
+    let keys = keys(scope, object)?;
+    let (key, wildcard) = if !request.contains('*') && keys.iter().any(|key| key == request) {
+        (request, None)
+    } else {
+        let selected = keys
+            .iter()
+            .filter_map(|key| {
+                let (prefix, suffix) = key.split_once('*')?;
+                if suffix.contains('*') {
+                    return None;
+                }
+                let middle = request.strip_prefix(prefix)?.strip_suffix(suffix)?;
+                (!middle.is_empty()).then_some((
+                    key.as_str(),
+                    middle,
+                    prefix.encode_utf16().count(),
+                    key.encode_utf16().count(),
+                ))
+            })
+            .max_by_key(|(_, _, prefix, total)| (*prefix, *total));
+        let Some((key, middle, _, _)) = selected else {
+            return Some(missing());
+        };
+        (key, Some(middle))
+    };
+    let selected = property(scope, aliases, key)?;
+    Some(
+        match target(scope, selected, root, conditions, wildcard, 0)? {
+            Target::Path(path) if path.is_file() => Ok(Some(path)),
+            Target::Path(path) => Err((
+                not_found(mode),
+                format!("Cannot find imported module {}", path.display()),
+            )),
+            Target::Invalid(message) => Err(("ERR_INVALID_PACKAGE_TARGET", message)),
+            Target::Null | Target::Unmatched => missing(),
+        },
+    )
+}
+
 fn module_paths(dir: &Path) -> impl Iterator<Item = PathBuf> + '_ {
     dir.ancestors()
         .filter(|dir| !dir.ends_with("node_modules"))
@@ -458,7 +526,11 @@ pub fn dispatch<'s>(
             } else {
                 vec!["node".into(), mode.clone()]
             };
-            package(scope, &input, dir, &mode, &conditions, globals)?
+            if input.starts_with('#') {
+                imports(scope, &input, dir, &mode, &conditions)?
+            } else {
+                package(scope, &input, dir, &mode, &conditions, globals)?
+            }
         };
     let (code, message) = match resolved {
         Ok(Some(path)) => {
