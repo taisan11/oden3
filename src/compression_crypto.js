@@ -154,20 +154,56 @@
   function outputLimit(options) {
     return integer(options?.maxOutputLength ?? sizeLimit, 'maxOutputLength', 1, sizeLimit);
   }
+  function brotliOptions(kind, options) {
+    if (kind < 6) return;
+    for (const [name, fallback] of [['flush', 0], ['finishFlush', 2]]) {
+      const value = options?.[name] ?? fallback;
+      if (typeof value !== 'number') throw invalidArgumentValue('options.' + name, 'of type number', value);
+      if (!Number.isInteger(value) || value < 0 || value > 3) {
+        throw codeError(RangeError, 'ERR_OUT_OF_RANGE',
+          'The value of "options.' + name + '" is out of range. It must be >= 0 and <= 3. Received ' + value);
+      }
+      if (value !== fallback && !(name === 'flush' && value === 1)) {
+        throw codeError(Error, 'ERR_INVALID_ARG_VALUE', 'Unsupported Brotli ' + name + ' operation: ' + value);
+      }
+    }
+    const values = [0, 11, 22, 0, 0, 0];
+    const bounds = [[0, 2], [0, 11], [10, 24], [0, 24], [0, 1], [0, 0xffffffff]];
+    for (const [key, value] of Object.entries(options?.params ?? {})) {
+      const id = Number(key);
+      if (kind !== 6 || !Number.isInteger(id) || String(id) !== key || id < 0 || id >= bounds.length) {
+        throw codeError(RangeError, 'ERR_BROTLI_INVALID_PARAM', key + ' is not a valid Brotli parameter');
+      }
+      if (typeof value !== 'number' && typeof value !== 'boolean') {
+        throw invalidArgumentValue('options.params[' + key + ']', 'of type number or boolean', value);
+      }
+      const [min, max] = bounds[id];
+      const n = Number(value);
+      if (!Number.isInteger(n) || n < min || n > max || (id === 3 && n !== 0 && n < 16)) {
+        throw codeError(Error, 'ERR_ZLIB_INITIALIZATION_FAILED', 'Initialization failed');
+      }
+      values[id] = n;
+    }
+    return values;
+  }
   const flushChunk = Symbol('zlib flush');
   class Zlib extends Transform {
     #id;
     #ended = false;
+    #brotli;
+    #flushWrites;
     constructor(kind, options) {
       super(options);
       if (this.destroyed) return;
-      this.#id = zlibCall('new', kind, level(options), outputLimit(options));
+      this.#brotli = kind >= 6;
+      this.#flushWrites = this.#brotli && options?.flush === 1;
+      this.#id = zlibCall('new', kind, this.#brotli ? -1 : level(options), outputLimit(options), brotliOptions(kind, options));
       zlibCleanup.register(this, this.#id, this);
     }
     #process(chunk, finish, callback) {
       let output;
       try {
-        const flush = chunk[flushChunk] === true;
+        const flush = chunk[flushChunk] ?? this.#flushWrites;
         const [bytes, ended] = zlibCall('process', this.#id, chunk, finish, flush);
         output = Buffer.from(bytes);
         this.#ended = ended;
@@ -197,9 +233,12 @@
       callback(error);
     }
     flush(kind, callback) {
-      if (typeof kind === 'function') callback = kind;
+      if (typeof kind === 'function') [kind, callback] = [undefined, kind];
+      if (this.#brotli && kind !== undefined && kind !== 0 && kind !== 1) {
+        throw codeError(Error, 'ERR_INVALID_ARG_VALUE', 'Unsupported Brotli flush operation: ' + kind);
+      }
       const chunk = Buffer.alloc(0);
-      chunk[flushChunk] = true;
+      chunk[flushChunk] = !this.#brotli || kind !== 0;
       this.write(chunk, callback);
     }
   }
@@ -207,18 +246,55 @@
     Z_NO_FLUSH: 0, Z_PARTIAL_FLUSH: 1, Z_SYNC_FLUSH: 2, Z_FULL_FLUSH: 3,
     Z_FINISH: 4, Z_BLOCK: 5, Z_DEFAULT_COMPRESSION: -1, Z_NO_COMPRESSION: 0,
     Z_BEST_SPEED: 1, Z_BEST_COMPRESSION: 9, Z_OK: 0, Z_STREAM_END: 1, Z_DATA_ERROR: -3, Z_BUF_ERROR: -5,
+    BROTLI_DECODE: 8, BROTLI_ENCODE: 9,
+    BROTLI_OPERATION_PROCESS: 0, BROTLI_OPERATION_FLUSH: 1, BROTLI_OPERATION_FINISH: 2, BROTLI_OPERATION_EMIT_METADATA: 3,
+    BROTLI_PARAM_MODE: 0, BROTLI_PARAM_QUALITY: 1, BROTLI_PARAM_LGWIN: 2, BROTLI_PARAM_LGBLOCK: 3,
+    BROTLI_PARAM_DISABLE_LITERAL_CONTEXT_MODELING: 4, BROTLI_PARAM_SIZE_HINT: 5,
+    BROTLI_PARAM_LARGE_WINDOW: 6, BROTLI_PARAM_NPOSTFIX: 7, BROTLI_PARAM_NDIRECT: 8,
+    BROTLI_MODE_GENERIC: 0, BROTLI_MODE_TEXT: 1, BROTLI_MODE_FONT: 2, BROTLI_DEFAULT_MODE: 0,
+    BROTLI_MIN_QUALITY: 0, BROTLI_MAX_QUALITY: 11, BROTLI_DEFAULT_QUALITY: 11,
+    BROTLI_MIN_WINDOW_BITS: 10, BROTLI_MAX_WINDOW_BITS: 24, BROTLI_LARGE_MAX_WINDOW_BITS: 30, BROTLI_DEFAULT_WINDOW: 22,
+    BROTLI_MIN_INPUT_BLOCK_BITS: 16, BROTLI_MAX_INPUT_BLOCK_BITS: 24,
+    BROTLI_DECODER_PARAM_DISABLE_RING_BUFFER_REALLOCATION: 0, BROTLI_DECODER_PARAM_LARGE_WINDOW: 1,
+    BROTLI_DECODER_RESULT_ERROR: 0, BROTLI_DECODER_RESULT_SUCCESS: 1,
+    BROTLI_DECODER_RESULT_NEEDS_MORE_INPUT: 2, BROTLI_DECODER_RESULT_NEEDS_MORE_OUTPUT: 3,
+    BROTLI_DECODER_NO_ERROR: 0, BROTLI_DECODER_SUCCESS: 1,
+    BROTLI_DECODER_NEEDS_MORE_INPUT: 2, BROTLI_DECODER_NEEDS_MORE_OUTPUT: 3,
+    ...Object.fromEntries(Object.entries({
+      FORMAT_EXUBERANT_NIBBLE: -1, FORMAT_RESERVED: -2, FORMAT_EXUBERANT_META_NIBBLE: -3,
+      FORMAT_SIMPLE_HUFFMAN_ALPHABET: -4, FORMAT_SIMPLE_HUFFMAN_SAME: -5, FORMAT_CL_SPACE: -6,
+      FORMAT_HUFFMAN_SPACE: -7, FORMAT_CONTEXT_MAP_REPEAT: -8, FORMAT_BLOCK_LENGTH_1: -9,
+      FORMAT_BLOCK_LENGTH_2: -10, FORMAT_TRANSFORM: -11, FORMAT_DICTIONARY: -12,
+      FORMAT_WINDOW_BITS: -13, FORMAT_PADDING_1: -14, FORMAT_PADDING_2: -15,
+      FORMAT_DISTANCE: -16, FORMAT_BLOCK_SWITCH: -17, COMPOUND_DICTIONARY: -18,
+      DICTIONARY_NOT_SET: -19, INVALID_ARGUMENTS: -20, ALLOC_CONTEXT_MODES: -21,
+      ALLOC_TREE_GROUPS: -22, ALLOC_CONTEXT_MAP: -25, ALLOC_RING_BUFFER_1: -26,
+      ALLOC_RING_BUFFER_2: -27, ALLOC_BLOCK_TYPE_TREES: -30, UNREACHABLE: -31,
+    }).map(([name, value]) => ['BROTLI_DECODER_ERROR_' + name, value])),
   }) };
-  for (const [kind, type] of ['Deflate', 'Inflate', 'Gzip', 'Gunzip', 'DeflateRaw', 'InflateRaw'].entries()) {
+  for (const [kind, type] of ['Deflate', 'Inflate', 'Gzip', 'Gunzip', 'DeflateRaw', 'InflateRaw', 'BrotliCompress', 'BrotliDecompress'].entries()) {
     const name = type[0].toLowerCase() + type.slice(1);
     const Codec = class extends Zlib { constructor(options) { super(kind, options); } };
-    Object.defineProperty(Codec, 'name', { value: type });
-    zlib[type] = Codec;
-    zlib['create' + type] = options => new Codec(options);
-    zlib[name + 'Sync'] = (data, options) => Buffer.from(zlibCall('run', kind, level(options), outputLimit(options), bytes(data, 'buffer'), false));
+    const brotli = kind >= 6;
+    const Constructor = brotli ? function (options) {
+      return Reflect.construct(Codec, [options], new.target || Constructor);
+    } : Codec;
+    if (brotli) {
+      Object.setPrototypeOf(Constructor, Zlib);
+      Constructor.prototype = Codec.prototype;
+      Object.defineProperty(Constructor.prototype, 'constructor', { value: Constructor });
+    }
+    Object.defineProperty(Constructor, 'name', { value: type });
+    zlib[type] = Constructor;
+    zlib['create' + type] = options => new Constructor(options);
+    const run = (data, options, async) => zlibCall('run', kind, brotli ? -1 : level(options),
+      outputLimit(options), bytes(data, 'buffer'), async, brotliOptions(kind, options));
+    zlib[name + 'Sync'] = (data, options) => Buffer.from(run(data, options, false));
     zlib[name] = (data, options, callback) => {
       if (typeof options === 'function') [options, callback] = [undefined, options];
+      if (brotli && callback === undefined) return run(data, options, true).then(value => Buffer.from(value));
       validateCallback(callback);
-      deliver(zlibCall('run', kind, level(options), outputLimit(options), bytes(data, 'buffer'), true), callback);
+      deliver(run(data, options, true), callback);
     };
   }
   Object.assign(zlib, zlib.constants);

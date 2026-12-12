@@ -1,4 +1,7 @@
 # runner	path	category	expected diagnostic or status
+node	node/parallel/test-zlib-brotli-kmaxlength-rangeerror.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
+bun	bun/async_hooks/async-context/async-context-zlib-brotliCompress.cjs	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
+bun	bun/async_hooks/async-context/async-context-zlib-brotliDecompress.cjs	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>

@@ -23,6 +23,8 @@ tests use ESM imports instead of Bun's require-in-ESM. Assertions are unchanged.
 process-nexttick.mjs is test/js/node/process/process-nexttick.js renamed
 for ESM; its contents are unchanged. Bun's zero-length-strings test
 credits https://github.com/nodejs/node/pull/2106.
+The Brotli async-context fixtures from Bun's async_hooks/async-context
+directory are unchanged apart from the .cjs extension.
 
 Bun fixtures are MIT-licensed; see tests/node_compat/bun/LICENSE.
 

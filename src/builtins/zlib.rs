@@ -3,6 +3,8 @@ use crate::{
     Runtime,
     host::{bytes, string},
 };
+use brotli::enc::backward_references::BrotliEncoderMode;
+use brotli::{CompressorWriter, DecompressorWriter, enc::BrotliEncoderParams};
 use flate2::{Compression, write::*};
 use std::{
     collections::HashMap,
@@ -40,6 +42,27 @@ struct Gunzip {
 
 type Decoded = (Vec<u8>, bool);
 
+fn brotli_params<'s>(
+    scope: &mut PinScope<'s, '_>,
+    value: Local<'s, Value>,
+) -> Option<BrotliEncoderParams> {
+    let values = Local::<v8::Array>::try_from(value).ok()?;
+    let get = |index| values.get_index(scope, index)?.uint32_value(scope);
+    Some(BrotliEncoderParams {
+        mode: match get(0)? {
+            1 => BrotliEncoderMode::BROTLI_MODE_TEXT,
+            2 => BrotliEncoderMode::BROTLI_MODE_FONT,
+            _ => BrotliEncoderMode::BROTLI_MODE_GENERIC,
+        },
+        quality: get(1)? as i32,
+        lgwin: get(2)? as i32,
+        lgblock: get(3)? as i32,
+        disable_literal_context_modeling: get(4)? as i32,
+        size_hint: get(5)? as usize,
+        ..Default::default()
+    })
+}
+
 impl Gunzip {
     fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Decoded> {
         let has_data = !data.is_empty();
@@ -71,11 +94,36 @@ impl Gunzip {
 
 macro_rules! codecs {
     ($($name:ident: $decoder:literal),+ $(,)?) => {
-        enum Codec { Gunzip(Gunzip), $($name($name<Output>)),+ }
+        enum Codec {
+            Gunzip(Gunzip),
+            BrotliCompress(Option<Box<CompressorWriter<Output>>>),
+            BrotliDecompress(Box<DecompressorWriter<Output>>),
+            $($name($name<Output>)),+
+        }
         impl Codec {
             fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Decoded> {
                 match self {
                     Self::Gunzip(codec) => codec.process(data, finish, flush),
+                    Self::BrotliCompress(codec) => {
+                        let writer = codec.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+                        writer.write_all(data)?;
+                        if finish {
+                            return Ok((codec.take().unwrap().finish()?.data, false));
+                        }
+                        if flush { writer.flush()?; }
+                        Ok((mem::take(&mut writer.get_mut().data), false))
+                    }
+                    Self::BrotliDecompress(codec) => {
+                        let length = if data.is_empty() { 0 } else { codec.write(data)? };
+                        if finish {
+                            codec.close().map_err(|error| {
+                                if error.kind() == io::ErrorKind::InvalidData {
+                                    io::Error::new(io::ErrorKind::UnexpectedEof, error)
+                                } else { error }
+                            })?;
+                        }
+                        Ok((mem::take(&mut codec.get_mut().data), length < data.len()))
+                    }
                     $(Self::$name(codec) => {
                         let has_data = !data.is_empty();
                         if $decoder {
@@ -106,7 +154,7 @@ codecs!(
 );
 
 impl Codec {
-    fn new(kind: u32, level: i32, remaining: usize) -> Self {
+    fn new(kind: u32, level: i32, remaining: usize, params: Option<BrotliEncoderParams>) -> Self {
         let output = Output {
             data: Vec::new(),
             remaining,
@@ -125,6 +173,12 @@ impl Codec {
                 padded: false,
             }),
             4 => Self::DeflateEncoder(DeflateEncoder::new(output, level)),
+            6 => Self::BrotliCompress(Some(Box::new(CompressorWriter::with_params(
+                output,
+                0,
+                &params.unwrap_or_default(),
+            )))),
+            7 => Self::BrotliDecompress(Box::new(DecompressorWriter::new(output, 0))),
             _ => Self::DeflateDecoder(DeflateDecoder::new(output)),
         }
     }
@@ -158,6 +212,11 @@ pub fn dispatch<'s>(
             let level = args.get(3).int32_value(scope)?;
             let limit = args.get(4).uint32_value(scope)? as usize;
             let data = bytes(scope, args.get(5))?;
+            let params = if id == 6 {
+                Some(brotli_params(scope, args.get(7))?)
+            } else {
+                None
+            };
             byte_job(scope, args.get(6).is_true(), move || {
                 if id == 3 {
                     let mut output = Output {
@@ -177,7 +236,7 @@ pub fn dispatch<'s>(
                     })());
                 }
                 result(
-                    Codec::new(id, level, limit)
+                    Codec::new(id, level, limit, params)
                         .process(&data, true, false)
                         .map(|(data, _)| data),
                 )
@@ -186,10 +245,16 @@ pub fn dispatch<'s>(
         "new" => {
             let level = args.get(3).int32_value(scope)?;
             let limit = args.get(4).uint32_value(scope)? as usize;
+            let params = if id == 6 {
+                Some(brotli_params(scope, args.get(5))?)
+            } else {
+                None
+            };
             let zlib = &mut scope.get_slot_mut::<Runtime>()?.zlib;
             let next = zlib.next;
             zlib.next = next.checked_add(1)?;
-            zlib.codecs.insert(next, Codec::new(id, level, limit));
+            zlib.codecs
+                .insert(next, Codec::new(id, level, limit, params));
             Some(v8::Integer::new_from_unsigned(scope, next).into())
         }
         "process" => {
