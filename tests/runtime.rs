@@ -73,6 +73,98 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        process::Stdio,
+        thread,
+        time::Duration,
+    };
+
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+      const refs = [];
+      for (let i = 0; i < 12; i++) {
+        const response = await fetch('http://' + process.argv[2]);
+        if (response.status !== 200) throw new Error('bad status');
+        refs.push(new WeakRef(response.body));
+      }
+      for (let i = 0; i < 8; i++) {
+        const pressure = Array.from({ length: 16 }, () => new Array(200000).fill(i));
+        await new Promise(resolve => setTimeout(resolve, 5));
+      }
+      console.log(refs.filter(ref => ref.deref()).length);
+      setTimeout(() => {}, 5000);
+    "#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .args(["main.mjs", &address])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = thread::scope(|scope| {
+        let server = scope.spawn(|| {
+            let mut sockets = Vec::new();
+            for _ in 0..12 {
+                let (socket, _) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(1)))
+                    .unwrap();
+                let mut socket = BufReader::new(socket);
+                loop {
+                    let mut line = String::new();
+                    assert_ne!(socket.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                let mut socket = socket.into_inner();
+                socket
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\nConnection: close\r\n\r\nx",
+                    )
+                    .unwrap();
+                sockets.push(socket);
+            }
+            sockets
+        });
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let mut sockets = server.join().unwrap();
+        let live: usize = line.trim().parse().unwrap();
+        assert!(live < sockets.len() / 2, "garbage collection did not run");
+        let mut closed = 0;
+        for socket in &mut sockets {
+            socket.set_nonblocking(true).unwrap();
+            if matches!(socket.read(&mut [0]), Ok(0)) {
+                closed += 1;
+            }
+        }
+        (closed, sockets.len() - live)
+    });
+    assert!(
+        child.try_wait().unwrap().is_none(),
+        "runtime already exited"
+    );
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        result.0 >= result.1,
+        "only {} of {} collected bodies released their connections",
+        result.0,
+        result.1
+    );
+}
+
+#[test]
 fn wintertc_fetch_streams_http_and_cancels_requests() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

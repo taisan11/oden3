@@ -70,12 +70,16 @@ impl Jobs {
         !self.promises.is_empty()
     }
 
+    pub fn poll(&mut self) {
+        self.runtime.block_on(tokio::task::yield_now());
+    }
+
     pub fn ready(&mut self) -> Option<Completion> {
         if !self.is_pending() {
             return None;
         }
         if self.receiver.is_empty() {
-            self.runtime.block_on(tokio::task::yield_now());
+            self.poll();
         }
         let (id, settle) = self.receiver.try_recv().ok()?;
         Some(Completion(self.promises.remove(&id)?, settle))

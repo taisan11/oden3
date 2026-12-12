@@ -157,13 +157,18 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
     let rejection = js_string(scope, "rejection");
+    let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
     loop {
         v8::scope!(let scope, scope);
         loop {
+            let ran_task = v8::Platform::pump_message_loop(&platform, scope, false);
+            if ran_task {
+                scope.get_slot_mut::<Runtime>().unwrap().io.poll();
+            }
             step.call(scope, nil, &[ticks])?;
             scope.perform_microtask_checkpoint();
-            if !step.call(scope, nil, &[])?.is_true() {
+            if !step.call(scope, nil, &[])?.is_true() && !ran_task {
                 break;
             }
         }
