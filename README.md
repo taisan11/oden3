@@ -1,2 +1,53 @@
 # oden3
-Node.js-compatible JavaScript runtime built on rusty_v8
+
+`rusty_v8` (Rust の `v8` クレート) を使った、小さな Node.js 互換ランタイムの試作です。
+A small experimental Node.js-compatible runtime in Rust, using V8 directly. Node.js is not required to build or run it.
+
+## ビルドと実行 / Build and run
+
+Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64).
+The first build downloads the prebuilt rusty_v8 static library from GitHub Releases.
+
+```sh
+cargo build --release --locked
+./target/release/oden3 examples/hello.js Rust
+cargo test --locked
+```
+
+```text
+Hello, Rust!
+hello.js: …
+```
+
+General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The script path and arguments are available as `process.argv[1]` and `process.argv.slice(2)`.
+
+## 互換性テスト / Upstream compatibility tests
+
+`cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
+
+Baseline: **176/486 fixtures pass** (154/388 Node.js, 22/98 Bun). The remaining 310 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+
+## 対応範囲 / Supported subset
+
+- CommonJS: `require`, `module.exports`, `exports`, `__filename`, `__dirname`, `require.resolve`, `require.main`, and module caching (including circular imports). Resolves relative and absolute paths, `.js`/`.json`, directory indexes, and ancestor `node_modules` with `package.json` `main` and index fallback.
+- ES modules: `.mjs` and `.js` in a package with `"type": "module"` support static `import`/`export`, re-exports, and top-level `await`. Import file paths with their extensions (for example, `./lib.mjs`). Builtins accept bare and `node:` names with default and named exports. CommonJS files expose `module.exports` as their default export. Dynamic `import()` also works from CommonJS. An entry point stuck in top-level `await` with no work left exits with code 13.
+- Packages: CommonJS and ESM honor `package.json` `exports` for package names, including exact and wildcard subpaths, package self-reference, and the `node`, `require`, `import`, and `default` conditions. Without `exports`, package roots use `main` or an index file. `.cjs` always loads as CommonJS.
+- Builtins accept bare and `node:` names:
+  - `console`: `log`, `info`, `warn`, `error`.
+  - `module`: `createRequire` from absolute paths and file URLs, `isBuiltin`, and the list of builtins implemented by oden3. CommonJS also exposes `require.resolve.paths` and searches `NODE_PATH` after local `node_modules`.
+  - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, `hrtime`, `uptime`, `ref` / `unref`, and `stdout.write` / `stderr.write`. `getActiveResourcesInfo()` tracks referenced timers, immediates, and pending `fs.promises` requests. Supports `beforeExit`, `exit`, and asynchronous warnings. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
+  - `child_process`: `spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, and `fork` for oden3 scripts. Supports pipe, inherit, and ignore for standard I/O; pipes expose basic event and write APIs, not full Node streams. `fork` does not provide IPC or support Node CLI flags. Explicit child termination only supports `SIGKILL` (the default for this subset); timeout and output-limit cancellation terminate only the direct child. `exec` and `execSync` run through a shell.
+  - `path` (`path/posix`): POSIX path operations, with a basic `path.win32` / `path/win32` for Windows-style strings.
+  - `fs`: `readFileSync`, `writeFileSync`, `existsSync`, callback-style `exists`, `readdirSync`, `mkdirSync`, and `statSync`. The existence checks also accept file URLs. `fs.promises` / `fs/promises` provide `readFile` and `writeFile` using a background worker. Other operations use string paths; options are limited.
+  - `querystring`: parse and stringify query strings, including repeated keys and custom delimiters.
+  - `url`: global and builtin `URL` support parsing, read-only properties, and serialization; `pathToFileURL` and `fileURLToPath` support POSIX paths. URL setters, `URLSearchParams`, and the legacy URL API are not implemented.
+  - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles support `ref()`, `unref()`, `hasRef()`, and disposal; timeout handles also support `refresh()` and numeric coercion. Ordering across timers, immediates, and I/O does not reproduce all Node.js event-loop phases.
+  - `events`: `EventEmitter` subscription and emission, listener lifecycle events, listener limits and warnings, and `errorMonitor`. The browser-style `EventTarget` and promise-based `events.once` are not supported.
+  - `node:test`: serial execution of synchronous, promise-based, and callback-based tests, suites, and subtests. Includes skip/todo and test timeouts; does not provide the Node CLI test runner, hooks, mocks, concurrency, or TAP reporting.
+  - `util`: basic `format`, `inspect`, and `promisify`. Inspection handles objects, sparse arrays, Maps, Sets, and circular references.
+  - `os`: `platform`, `arch`, `hostname`, `homedir`, `tmpdir`, `type`, `availableParallelism`, and `EOL`.
+  - `buffer`: `Buffer` over `Uint8Array` with UTF-8, UTF-16LE (also `ucs2`), hex, Base64, Base64url, Latin-1 (also `binary`), and ASCII. Includes encoding-aware `write`, `toString`, and searches, ranged comparisons, in-place byte swaps, shared array-buffer views, and endian-aware integer, floating-point, and 64-bit BigInt reads and writes. `allocUnsafe`, `allocUnsafeSlow`, and `SlowBuffer` still return zero-initialized memory.
+  - `assert` / `assert/strict`: callable assertions, equality checks, `throws`, `rejects`, `doesNotReject`, `ifError`, `match`, `doesNotMatch`, `fail`, `AssertionError`, and `CallTracker`.
+- Timers, `queueMicrotask`, `process.nextTick`, and Promise reactions run until idle. Uncaught exceptions in CommonJS entry code and scheduled callbacks can be handled with `uncaughtException` or a capture callback, and observed with `uncaughtExceptionMonitor`. Unhandled exceptions, ESM entry evaluation failures, and unhandled Promise rejections report errors and exit with status 1.
+
+Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, network APIs, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables and launch commands with the permissions of the launching process. Run only trusted scripts.

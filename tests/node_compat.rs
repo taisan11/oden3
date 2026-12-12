@@ -1,0 +1,131 @@
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Workspace(PathBuf);
+
+impl Workspace {
+    fn new(source: &Path) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "oden3-compat-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&path).unwrap();
+        let workspace = Self(path);
+        copy_tree(source, &workspace.0).unwrap();
+        workspace
+    }
+}
+
+impl Drop for Workspace {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn copy_tree(source: &Path, destination: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let target = destination.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            fs::create_dir(&target)?;
+            copy_tree(&entry.path(), &target)?;
+        } else {
+            fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_oden3"));
+    let stderr = root.join("stderr.log");
+    command
+        .current_dir(root)
+        .env_clear()
+        .env("HOME", root)
+        .env("TMPDIR", root)
+        .env("PWD", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(File::create(&stderr).unwrap());
+    match runner {
+        "node" => command.arg("run-node.cjs"),
+        "bun" => command.arg("run-bun.cjs"),
+        "bun-esm" => command.arg("run-bun.mjs"),
+        "direct" => &mut command,
+        _ => panic!("unknown runner: {runner}"),
+    };
+    let mut child = command.arg(fixture).spawn().expect("run oden3");
+    let start = Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return (!status.success()).then(|| {
+                let stderr = fs::read(&stderr).unwrap();
+                format!("{status}:\n{}", String::from_utf8_lossy(&stderr))
+            });
+        }
+        if start.elapsed() >= Duration::from_secs(5) {
+            let _ = child.kill();
+            child.wait().unwrap();
+            return Some("fixture timed out".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn upstream_compatibility() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
+    let mut passed = 0;
+    let mut expected_failures = 0;
+    let mut regressions = Vec::new();
+    let mut fixtures = BTreeSet::new();
+
+    for (manifest, expected_failure) in [
+        (include_str!("node_compat/enabled.tsv"), false),
+        (include_str!("node_compat/known-failures.tsv"), true),
+    ] {
+        for line in manifest
+            .lines()
+            .filter(|line| !line.starts_with('#') && !line.is_empty())
+        {
+            let fields: Vec<_> = line.split('\t').collect();
+            assert_eq!(fields.len(), if expected_failure { 4 } else { 2 }, "{line}");
+            let (runner, fixture) = (fields[0], fields[1]);
+            assert!(fixtures.insert(fixture), "duplicate fixture: {fixture}");
+            assert!(root.join(fixture).is_file(), "missing fixture: {fixture}");
+
+            let workspace = Workspace::new(&root);
+            match run(&workspace.0, runner, fixture) {
+                None if !expected_failure => {
+                    println!("PASS  {fixture}");
+                    passed += 1;
+                }
+                Some(failure) if expected_failure && failure.contains(fields[3]) => {
+                    println!("XFAIL {fixture}: {}", fields[2]);
+                    expected_failures += 1;
+                }
+                None => regressions.push(format!(
+                    "{fixture}: unexpectedly passed; move to enabled.tsv"
+                )),
+                Some(failure) => regressions.push(format!("{fixture}: {failure}")),
+            }
+        }
+    }
+    println!(
+        "{passed}/{} passed, {expected_failures} expected failures",
+        fixtures.len()
+    );
+    assert!(regressions.is_empty(), "{}", regressions.join("\n"));
+}

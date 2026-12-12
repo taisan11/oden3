@@ -1,0 +1,963 @@
+use std::{
+    fs,
+    path::PathBuf,
+    process::{Command, Output},
+    sync::atomic::{AtomicUsize, Ordering},
+};
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+struct Fixture(PathBuf);
+
+impl Fixture {
+    fn new() -> Self {
+        let prefix = std::env::temp_dir();
+        loop {
+            let path = prefix.join(format!(
+                "oden3-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => panic!("{error}"),
+            }
+        }
+    }
+
+    fn write(&self, name: &str, contents: &str) {
+        let path = self.0.join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_oden3"))
+            .current_dir(&self.0)
+            .env("ODEN3_TEST", "found")
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn check(&self, body: &str) -> Output {
+        self.write(
+            "main.js",
+            &format!(
+                "function check(value, label) {{ if (!value) throw new Error(label); }}\n{body}"
+            ),
+        );
+        let output = self.run(&["main.js", "argument"]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn stdout(output: &Output) -> &str {
+    std::str::from_utf8(&output.stdout).unwrap()
+}
+
+fn stderr(output: &Output) -> &str {
+    std::str::from_utf8(&output.stderr).unwrap()
+}
+
+#[test]
+fn timer_handles_control_liveness_and_immediate_batches() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const seen = [];
+      const canceled = setTimeout(() => assert.fail('cleared timer'), 1);
+      clearTimeout(+canceled);
+      const disposed = setImmediate(() => assert.fail('disposed immediate'));
+      disposed[Symbol.dispose]();
+      assert.strictEqual(disposed.hasRef(), false);
+      setTimeout(() => assert.fail('unreferenced timer'), 60000).unref();
+      let repeats = 0;
+      const renewed = setTimeout(function() {
+        assert.strictEqual(this, renewed);
+        if (++repeats === 1) this.refresh();
+      }, 1);
+      assert.strictEqual(renewed.unref().hasRef(), false);
+      assert.strictEqual(renewed.ref(), renewed);
+      setImmediate(function() {
+        seen.push('first');
+        setImmediate(() => seen.push('nested'));
+        setTimeout(() => seen.push('timer'), 1);
+        const until = Date.now() + 3;
+        while (Date.now() < until) {}
+      });
+      setImmediate(() => seen.push('second'));
+      process.on('beforeExit', () => {
+        setImmediate(() => assert.fail('unreferenced immediate')).unref();
+      });
+      process.on('exit', () => {
+        assert.strictEqual(repeats, 2);
+        assert.deepStrictEqual(seen, ['first', 'second', 'timer', 'nested']);
+      });
+    "#,
+    );
+}
+
+#[test]
+fn child_process_commands_and_oden3_children() {
+    let f = Fixture::new();
+    f.write(
+        "child.js",
+        "process.stdout.write(process.env.CHILD_TEST + ':' + process.argv[2]);\n\
+         process.stderr.write('child stderr');\n\
+         process.exitCode = Number(process.argv[3] || 0);",
+    );
+    f.write("parent.js", "process.stdout.write(String(process.ppid));");
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const cp = require('node:child_process');
+      process.env.CHILD_TEST = 'parent env';
+      const result = cp.spawnSync(process.execPath, ['child.js', 'sync', '7']);
+      assert.strictEqual(result.status, 7);
+      assert.strictEqual(result.signal, null);
+      assert.strictEqual(result.stdout.toString(), 'parent env:sync');
+      assert.strictEqual(result.stderr.toString(), 'child stderr');
+      if (process.platform === 'linux') {
+        const { stdout, status } = cp.spawnSync(process.execPath, ['parent.js'], { encoding: 'utf8' });
+        assert.strictEqual(status, 0);
+        assert.strictEqual(Number(stdout), process.pid);
+      }
+      const failed = cp.spawnSync('./missing-command');
+      assert.strictEqual(failed.error.code, 'ENOENT');
+      assert.strictEqual(failed.status, null);
+      assert.strictEqual(cp.execSync('echo shell', { encoding: 'utf8' }).trim(), 'shell');
+      assert.throws(() => cp.execSync('echo shell', { maxBuffer: 1 }), { code: 'ENOBUFS' });
+      const seen = [];
+      const child = cp.fork('child.js', ['fork'], { silent: true, env: { CHILD_TEST: 'custom' } });
+      assert(child.pid > 0);
+      let stdout = '', stderr = '';
+      child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+      child.stderr.on('data', data => { stderr += data.toString(); });
+      child.on('exit', (status, signal) => {
+        assert.strictEqual(status, 0);
+        assert.strictEqual(signal, null);
+        seen.push('exit');
+      });
+      child.on('close', () => {
+        assert.strictEqual(stdout, 'custom:fork');
+        assert.strictEqual(stderr, 'child stderr');
+        seen.push('close');
+      });
+      cp.exec('echo async', (error, stdout, stderr) => {
+        assert.strictEqual(error, null);
+        assert.strictEqual(stdout.trim(), 'async');
+        assert.strictEqual(stderr, '');
+        seen.push('exec');
+      });
+      cp.spawn('./missing-command').on('error', error => {
+        assert.strictEqual(error.code, 'ENOENT');
+        seen.push('error');
+      });
+      process.on('exit', () => {
+        assert(seen.indexOf('exit') < seen.indexOf('close'));
+        assert.deepStrictEqual(seen.sort(), ['close', 'error', 'exec', 'exit']);
+      });
+    "#,
+    );
+}
+
+#[test]
+fn node_test_runs_async_cases_and_propagates_failures() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { test, describe, it } = require('node:test');
+      assert.strictEqual(require('node:module').isBuiltin('test'), false);
+      assert.strictEqual(require('node:module').isBuiltin('node:test'), true);
+      const seen = [];
+      describe('group', () => {
+        it('promise case', async t => {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          await t.test('nested', () => seen.push('nested'));
+        });
+        it('callback case', (_, done) => setImmediate(() => { seen.push('callback'); done(); }));
+        it.skip('skipped', () => assert.fail());
+      });
+      test('sequence', () => assert.deepStrictEqual(seen, ['nested', 'callback']));
+      process.on('exit', () => assert.deepStrictEqual(seen, ['nested', 'callback']));
+    "#,
+    );
+    assert!(stderr(&output).is_empty());
+    f.write(
+        "fail.mjs",
+        r#"
+      import test, { it } from 'node:test';
+      if (test !== it) throw Error('different exports');
+      test('async failure', async () => { throw Error('case failed'); });
+      it('unfinished', () => new Promise(() => {}));
+    "#,
+    );
+    let output = f.run(&["fail.mjs"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("not ok - async failure\nError: case failed"));
+    assert!(stderr(&output).contains("Test did not finish before the event loop became idle"));
+}
+
+#[test]
+fn event_emitter_listener_lifecycle() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const EventEmitter = require('node:events');
+      const emitter = new EventEmitter().setMaxListeners(1);
+      const name = Symbol('work');
+      const first = () => {};
+      const second = () => {};
+      const changes = [];
+      process.once('warning', warning => {
+        assert.strictEqual(warning.name, 'MaxListenersExceededWarning');
+        assert.strictEqual(warning.emitter, emitter);
+        assert.strictEqual(warning.type, name);
+        assert.strictEqual(warning.count, 2);
+        changes.push('warned');
+      });
+      emitter.on('newListener', (event, listener) => {
+        if (event === name) changes.push(listener);
+      });
+      emitter.on('removeListener', (event, listener) => {
+        if (event === name) changes.push(listener);
+      });
+      emitter.once(name, first).on(name, second);
+      assert.deepStrictEqual(emitter.listeners(name), [first, second]);
+      assert.strictEqual(EventEmitter.listenerCount(emitter, name), 2);
+      emitter.removeAllListeners(name);
+      assert.deepStrictEqual(changes, [first, second, second, first]);
+      assert.deepStrictEqual(emitter.listeners(name), []);
+      const error = new Error('failed');
+      const errorOrder = [];
+      emitter.once(EventEmitter.errorMonitor, value => errorOrder.push(value));
+      emitter.once('error', () => errorOrder.push('handled'));
+      emitter.emit('error', error);
+      assert.deepStrictEqual(errorOrder, [error, 'handled']);
+      process.on('exit', () => assert.deepStrictEqual(changes, [first, second, second, first, 'warned']));
+    "#,
+    );
+}
+
+#[test]
+fn process_exit_events_and_warnings() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const seen = [];
+      process.on('warning', (warning) => {
+        assert.strictEqual(warning.name, 'CustomWarning');
+        assert.strictEqual(warning.code, 'TEST');
+        seen.push(warning.message);
+      });
+      process.on('beforeExit', (code) => {
+        assert.strictEqual(code, 0);
+        seen.push('beforeExit');
+        if (seen.length === 2) setImmediate(() => seen.push('immediate'));
+        else process.nextTick(() => seen.push('tick'));
+      });
+      process.on('exit', (code) => {
+        assert.strictEqual(code, 0);
+        assert.deepStrictEqual(seen, ['warning', 'beforeExit', 'immediate', 'beforeExit', 'tick']);
+        console.log('exit once');
+        process.exit(0);
+      });
+      process.emitWarning('warning', { type: 'CustomWarning', code: 'TEST' });
+      assert.deepStrictEqual(seen, []);
+    "#,
+    );
+    assert_eq!(stdout(&output), "exit once\n");
+}
+
+#[test]
+fn process_timing_resources_and_uncaught_callbacks() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const start = process.hrtime();
+      const ns = process.hrtime.bigint();
+      const uptime = process.uptime();
+      const seen = [];
+      const types = () => process.getActiveResourcesInfo();
+      process.on('uncaughtExceptionMonitor', (e, origin) => {
+        assert.strictEqual(origin, 'uncaughtException');
+        seen.push('monitor:' + e.message);
+      });
+      process.on('uncaughtException', (e) => seen.push('event:' + e.message));
+      process.setUncaughtExceptionCaptureCallback((e) => {
+        seen.push('capture:' + e.message);
+        process.setUncaughtExceptionCaptureCallback(null);
+      });
+      assert.strictEqual(process.hasUncaughtExceptionCaptureCallback(), true);
+      process.nextTick(() => { throw Error('tick'); });
+      queueMicrotask(() => { throw Error('microtask'); });
+      queueMicrotask(() => seen.push('microtask continued'));
+      let count = 0;
+      const timer = setInterval(() => {
+        assert(types().includes('Timeout'));
+        if (++count === 1) throw Error('interval');
+        clearInterval(+timer);
+        assert(!types().includes('Timeout'));
+        assert(process.hrtime.bigint() >= ns);
+        assert(process.hrtime(start)[1] >= 0);
+        assert(process.uptime() >= uptime);
+        assert.deepStrictEqual(seen, [
+          'monitor:entry', 'capture:entry', 'monitor:tick', 'event:tick',
+          'monitor:microtask', 'event:microtask', 'microtask continued',
+          'monitor:interval', 'event:interval',
+        ]);
+      }, 1);
+      process.unref(timer);
+      assert(!types().includes('Timeout'));
+      process.ref(timer);
+      assert(types().includes('Timeout'));
+      throw Error('entry');
+    "#,
+    );
+}
+
+#[test]
+fn module_builtin_create_require() {
+    let f = Fixture::new();
+    f.write("peer/value.js", "module.exports = { id: 42 };");
+    f.write("extra/shared/index.js", "module.exports = 'shared';");
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const mod = require('node:module');
+      const { pathToFileURL } = require('node:url');
+      const path = require('node:path');
+      const target = path.join(__dirname, 'peer', '日本語.js');
+      const req = mod.createRequire(pathToFileURL(target));
+      assert.strictEqual(req('./value'), require('./peer/value'));
+      assert.strictEqual(req.cache, require.cache);
+      assert.strictEqual(req.main, require.main);
+      assert.deepStrictEqual(req.resolve.paths('./value'), [path.dirname(target)]);
+      assert.strictEqual(req.resolve.paths('node:fs'), null);
+      assert.strictEqual(mod.isBuiltin('node:module'), true);
+      assert.strictEqual(mod.isBuiltin('node:nonexistent'), false);
+      assert.throws(() => mod.createRequire('./relative.js'), { code: 'ERR_INVALID_ARG_VALUE' });
+      process.env.NODE_PATH = path.join(__dirname, 'extra');
+      mod._initPaths();
+      assert.strictEqual(req('shared'), 'shared');
+      assert.strictEqual(mod.globalPaths[0], process.env.NODE_PATH);
+    "#,
+    );
+}
+
+#[test]
+fn small_node_builtins() {
+    let f = Fixture::new();
+    f.check(r#"
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const qs = require('node:querystring');
+      const url = require('node:url');
+      assert.strictEqual(path.win32, require('node:path/win32'));
+      assert.strictEqual(path.win32.normalize('C:/one/../two'), 'C:\\two');
+      assert.strictEqual(path.win32.relative('C:/one', 'c:/two'), '..\\two');
+      assert.strictEqual(path.win32.join('\\\\server\\share', 'one', '..', 'two'), '\\\\server\\share\\two');
+      const parsed = qs.parse('__proto__=safe&a=one+two&a=%ff');
+      assert.strictEqual(Object.getPrototypeOf(parsed), null);
+      assert.deepStrictEqual(parsed.a, ['one two', '�']);
+      assert.strictEqual(qs.stringify(parsed), '__proto__=safe&a=one%20two&a=%EF%BF%BD');
+      assert.strictEqual(new URL('../x?q=1#top', 'https://example.org/a/b').href, 'https://example.org/x?q=1#top');
+      assert.strictEqual(URL.canParse('not a URL'), false);
+      const file = url.pathToFileURL(__filename);
+      assert.strictEqual(url.fileURLToPath(file), __filename);
+      assert.strictEqual(fs.existsSync(file), true);
+      let calls = 0;
+      fs.exists(file, (value) => { assert.strictEqual(value, true); ++calls; });
+      fs.exists(new URL('https://example.org'), (value) => { assert.strictEqual(value, false); ++calls; });
+      assert.strictEqual(calls, 0);
+      setImmediate(() => assert.strictEqual(calls, 2));
+    "#);
+}
+
+#[test]
+fn commonjs_resolution_and_cache() {
+    let f = Fixture::new();
+    f.write(
+        "x.js",
+        "exports.value = 42; exports.fromPeer = require('./peer').value;",
+    );
+    f.write("peer.js", "exports.value = require('./x').value + 1;");
+    f.write("dir/index.js", "module.exports = __dirname;");
+    f.write("data.json", "\u{feff}{\"ok\":true}");
+    f.write("node_modules/@some/pkg/package.json", r#"{"main":"./lib"}"#);
+    f.write(
+        "node_modules/@some/pkg/lib/index.js",
+        "module.exports = 'main';",
+    );
+    f.write(
+        "node_modules/@some/pkg/extra.js",
+        "module.exports = 'subpath';",
+    );
+    f.write(
+        "node_modules/fallback/package.json",
+        r#"{"main":"missing.js"}"#,
+    );
+    f.write("node_modules/fallback/index.json", r#"{"found":true}"#);
+    f.write(
+        "child/wrapper",
+        "#!/usr/bin/env oden3\nmodule.exports = require('@some/pkg');",
+    );
+    f.write(
+        "invalid.js",
+        "global.attempts = (global.attempts || 0) + 1; throw Error('retry');",
+    );
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("x.js", f.0.join("alias.js")).unwrap();
+
+    let output = f.check(r#"
+        const path = require('node:path');
+        const x = require('./x');
+        check(x.value === 42 && x.fromPeer === 43, 'circular require');
+        check(x === require('./x.js'), 'cache equality');
+        if (require('fs').existsSync('./alias.js')) check(x === require('./alias'), 'realpath cache');
+        check(require.resolve('./x') === path.join(__dirname, 'x.js'), 'require.resolve');
+        check(require.cache[require.resolve('./x')].loaded, 'cache entry');
+        check(require('./dir') === path.join(__dirname, 'dir'), 'directory index');
+        check(require('./data').ok, 'JSON BOM');
+        check(require('./child/wrapper') === 'main', 'ancestor package main and shebang');
+        check(require('@some/pkg/extra') === 'subpath', 'package subpath');
+        check(require('fallback').found, 'package index fallback');
+        check(require(__filename) === exports && module === require.main, 'main module');
+        check(this === exports && module.filename === __filename, 'wrapper bindings');
+        check(path === require('path') && path === require('node:path/posix'), 'builtin alias');
+        for (let n = 0; n < 2; n++) {
+            try { require('./invalid'); throw Error('bad'); }
+            catch (error) { check(error.message === 'retry', 'failed require'); }
+        }
+        check(global.attempts === 2, 'failed modules not cached');
+        for (const [request, code] of [['missing', 'MODULE_NOT_FOUND'], ['node:not-real', 'ERR_UNKNOWN_BUILTIN_MODULE']]) {
+            try { require(request); throw Error('bad'); }
+            catch (error) { check(error.code === code, request); }
+        }
+        console.log('commonjs ok');
+    "#);
+    assert_eq!(stdout(&output), "commonjs ok\n");
+}
+
+#[test]
+fn filesystem_path_and_buffers() {
+    let f = Fixture::new();
+    let output = f.check(r#"
+        const fs = require('fs');
+        const path = require('path');
+        const { Buffer: B } = require('node:buffer');
+        check(B === Buffer, 'Buffer global');
+        check(path.join('a', 'b', '..', 'c/') === 'a/c/', 'join');
+        check(path.resolve('.', 'data') === __dirname + '/data', 'resolve');
+        check(path.relative('/a/b/c', '/a/d') === '../../d', 'relative');
+        check(path.normalize('a/../') === './' && path.isAbsolute('/a'), 'normalize');
+        check(path.dirname('foo//bar//') === 'foo/' && path.basename('/a/b.txt', '.txt') === 'b', 'dirname and basename');
+        check(path.extname('.env') === '' && path.parse('/a/b.txt').name === 'b', 'extname and parse');
+        check(path.format({ dir: '/a', name: 'b', ext: 'txt' }) === '/a/b.txt', 'format');
+        check(fs.mkdirSync('data/nested', {recursive: true}) === 'data', 'mkdir');
+        check(fs.existsSync('data/nested') && fs.statSync('data').isDirectory(), 'dir stat');
+        const file = 'data/a';
+        fs.writeFileSync(file, 'こんにちは');
+        const text = fs.readFileSync(file);
+        check(Buffer.isBuffer(text) && text.toString() === 'こんにちは', 'read buffer');
+        check(fs.readFileSync(file, {encoding: 'utf8'}) === 'こんにちは', 'read encoding');
+        const stat = fs.statSync(file);
+        check(stat.isFile() && stat.size === 15 && stat.mtime instanceof Date, 'file stat');
+        check(fs.readdirSync('data').join(',') === 'a,nested', 'readdir');
+        check(!fs.existsSync('missing'), 'exists missing');
+        const b = Buffer.concat([Buffer.from('00ff', 'hex'), Buffer.alloc(2, 'A')]);
+        check(b.slice(1).toString('hex') === 'ff4141', 'binary buffer operations');
+        fs.writeFileSync(file, b.subarray(1, 3));
+        check(fs.readFileSync(file, 'hex') === 'ff41', 'binary subarray offset');
+        fs.writeFileSync('empty', '');
+        check(fs.readFileSync('empty').length === 0, 'empty file');
+        check(fs.promises === require('node:fs/promises'), 'promises alias');
+        (async () => {
+            await fs.promises.writeFile('data/b', b);
+            check((await fs.promises.readFile('data/b', 'hex')) === '00ff4141', 'async binary I/O');
+            try { await fs.promises.readFile('missing'); throw Error('bad'); }
+            catch (error) { check(error.code === 'ENOENT' && error.path === 'missing', 'I/O rejection'); }
+            console.log('fs ok');
+        })();
+    "#);
+    assert_eq!(stdout(&output), "fs ok\n");
+}
+
+#[test]
+fn process_builtins_and_event_loop() {
+    let f = Fixture::new();
+    let output = f.check(r#"
+        const util = require('node:util');
+        const os = require('os');
+        const timers = require('node:timers');
+        const { EventEmitter } = require('events');
+        check(process === require('node:process') && console === require('console'), 'globals');
+        check(process.argv[1] === __filename && process.argv[2] === 'argument', 'argv');
+        check(process.cwd() === __dirname && process.env.ODEN3_TEST === 'found', 'cwd and env');
+        process.env.TEST_SET = 123;
+        check(process.env.TEST_SET === '123', 'env string coercion');
+        check(process.platform === os.platform() && process.arch === os.arch(), 'os identity');
+        check(os.homedir() && os.hostname() && os.tmpdir() && os.availableParallelism() >= 1, 'os basics');
+        check(util.format('%s %d %j %%', 'a', 2, { b: 3 }) === 'a 2 {"b":3} %', 'format');
+        const circular = { name: 'a' };
+        circular.self = circular;
+        check(util.inspect(circular).includes('[Circular *1]'), 'inspect');
+        const e = new EventEmitter();
+        const fired = [];
+        const listener = (value) => fired.push('on' + value);
+        e.on('x', listener).prependOnceListener('x', (value) => fired.push('once' + value));
+        check(e.listenerCount('x') === 2 && e.emit('x', 1), 'event listeners');
+        e.emit('x', 2);
+        e.off('x', listener);
+        check(!e.emit('x', 3) && fired.join(',') === 'once1,on1,on2', 'events order and removal');
+        process.stdout.write(Buffer.from('stdout\n'));
+        process.stderr.write('stderr\n');
+        console.log('log %d', 1);
+        console.info('info');
+        console.error('error');
+        console.warn('warn');
+
+        const order = [];
+        Promise.resolve().then(() => {
+            order.push('promise');
+            process.nextTick(() => order.push('nested tick'));
+        });
+        process.nextTick(() => order.push('tick'));
+        queueMicrotask(() => order.push('microtask'));
+        const resolved = util.promisify((x, cb) => process.nextTick(cb, null, x + 1));
+        resolved(3).then((result) => check(result === 4, 'promisify'));
+        timers.clearTimeout(setTimeout(() => { throw Error('cleared timeout fired'); }, 1));
+        timers.clearImmediate(setImmediate(() => { throw Error('cleared immediate fired'); }));
+        let count = 0;
+        const id = setInterval(() => { if (++count === 2) clearInterval(id); }, 1);
+        const immediate = new Promise((done) => setImmediate(done, 'immediate'));
+        const timer = new Promise((done) => setTimeout(done, 10, 'timer'));
+        Promise.all([immediate, timer]).then((values) => {
+            check(values.join(',') === 'immediate,timer', 'timer callback args');
+            check(order.join(',') === 'tick,promise,microtask,nested tick', 'checkpoint order');
+            console.log('loop ok');
+        });
+        process.onNeverUsed = new Promise(() => {});
+    "#);
+    assert_eq!(stdout(&output), "stdout\nlog 1\ninfo\nloop ok\n");
+    assert_eq!(stderr(&output), "stderr\nerror\nwarn\n");
+}
+
+#[test]
+fn error_stacks_and_exit_status() {
+    let f = Fixture::new();
+    let errors = [
+        ("throw Error('boom');", "Error: boom"),
+        (
+            "setTimeout(() => { throw Error('boom'); }, 1);",
+            "Error: boom",
+        ),
+        (
+            "queueMicrotask(() => { throw Error('boom'); });",
+            "Error: boom",
+        ),
+        (
+            "process.nextTick(() => { throw Error('boom'); });",
+            "Error: boom",
+        ),
+        (
+            "Promise.reject(Error('boom'));",
+            "Unhandled promise rejection: Error: boom",
+        ),
+        ("\n#broken", "SyntaxError:"),
+    ];
+    for (script, expected) in errors {
+        f.write("main.js", script);
+        let output = f.run(&["main.js"]);
+        assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
+        assert!(stderr(&output).contains("main.js:"), "{}", stderr(&output));
+    }
+
+    f.write("main.js", "const p = Promise.reject('handled'); queueMicrotask(() => p.catch(() => console.log('handled'))); process.exitCode = 7;");
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "handled\n");
+
+    f.write(
+        "main.js",
+        "setTimeout(() => console.log('unexpected'), 1); process.exit(9);",
+    );
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(9));
+    assert!(stdout(&output).is_empty());
+
+    let output = f.run(&[]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("Usage: oden3"));
+}
+
+#[test]
+fn esm_static_imports_and_top_level_await() {
+    let f = Fixture::new();
+    f.write("pkg/legacy.cjs", "globalThis.legacyLoads = (globalThis.legacyLoads ?? 0) + 1; module.exports = { value: require('./number') };");
+    f.write("pkg/number.js", "module.exports = 40;");
+    f.write(
+        "pkg/peer.mjs",
+        "import { readCount } from './dep.mjs'; export const readThroughCycle = () => readCount();",
+    );
+    f.write(
+        "pkg/dep.mjs",
+        r#"
+        import { readThroughCycle } from './peer.mjs';
+        import legacy from './legacy.cjs';
+        import { setTimeout } from 'node:timers';
+        await new Promise((resolve) => setTimeout(resolve, 3));
+        export let count = legacy.value;
+        export const readCount = () => count;
+        export const increment = () => ++count;
+        export { readThroughCycle };
+        export default legacy;
+    "#,
+    );
+    f.write(
+        "forward.mjs",
+        "export { default as legacy, count, increment, readThroughCycle } from './pkg/dep.mjs';",
+    );
+    f.write("message.txt", "ready");
+    f.write("main.mjs", r#"
+        import { legacy, count, increment, readThroughCycle } from './forward.mjs';
+        import path, { join } from 'path';
+        import * as prefixedPath from 'node:path';
+        import { readFile } from 'node:fs/promises';
+        import { EventEmitter } from 'events';
+        import { Buffer as B } from 'node:buffer';
+        if (count !== 40 || increment() !== 41 || count !== 41 || readThroughCycle() !== 41) throw Error('live bindings');
+        if (typeof require !== 'undefined' || typeof module !== 'undefined') throw Error('ESM bindings');
+        if (path !== prefixedPath.default || join !== path.join || new EventEmitter().emit('missing')) throw Error('builtins');
+        if (B !== Buffer || legacy.value !== 40 || globalThis.legacyLoads !== 1) throw Error('commonjs bridge');
+        const message = await readFile(join(process.cwd(), 'message.txt'), 'utf8');
+        console.log(message, count, process.argv[2]);
+    "#);
+    let output = f.run(&["main.mjs", "arg"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "ready 41 arg\n");
+}
+
+#[test]
+fn esm_dynamic_imports_and_shared_cache() {
+    let f = Fixture::new();
+    f.write(
+        "dir/legacy.js",
+        "globalThis.loads = (globalThis.loads ?? 0) + 1; module.exports = { key: 7 };",
+    );
+    f.write(
+        "dir/eager.mjs",
+        r#"
+        export const self = import('./eager.mjs');
+        await new Promise((resolve) => setImmediate(resolve));
+        export const answer = 42;
+    "#,
+    );
+    f.write(
+        "dir/failing.mjs",
+        "await Promise.resolve(); throw Error('rejected evaluation');",
+    );
+    f.write("dir/bad.mjs", "export const = 1;");
+    f.write("dir/start.cjs", r#"
+        const legacy = require('./legacy');
+        module.exports = async () => {
+            const a = import('./eager.mjs');
+            const b = import('./eager.mjs');
+            const [one, two] = await Promise.all([a, b]);
+            if (one !== two || await one.self !== one || one.answer !== 42) throw Error('dynamic TLA/cache');
+            if ((await import('./legacy.js')).default !== legacy || globalThis.loads !== 1) throw Error('shared CJS cache');
+            if (await import('path') !== await import('node:path')) throw Error('builtin namespace cache');
+            try { await import('./missing.mjs'); throw Error('not rejected'); }
+            catch (error) { if (error.code !== 'ERR_MODULE_NOT_FOUND') throw error; }
+            for (let i = 0; i < 2; i++) {
+                try { await import('./failing.mjs'); throw Error('not rejected'); }
+                catch (error) { if (error.message !== 'rejected evaluation') throw error; }
+            }
+            try { await import('./bad.mjs'); throw Error('not rejected'); }
+            catch (error) { if (!(error instanceof SyntaxError)) throw error; }
+            console.log('dynamic ok');
+        };
+    "#);
+    f.write("main.js", "require('./dir/start.cjs')();");
+    f.write(
+        "main.mjs",
+        "const { default: start } = await import('./dir/start.cjs'); await start();",
+    );
+    for entry in ["main.js", "main.mjs"] {
+        let output = f.run(&[entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "dynamic ok\n");
+    }
+}
+
+#[test]
+fn esm_errors_and_idle_top_level_await() {
+    let f = Fixture::new();
+    f.write("legacy.cjs", "throw Error('CJS evaluation failed');");
+    f.write("dep.mjs", "export const present = 1;");
+    for (source, expected, code) in [
+        ("import './missing.mjs';", "Cannot import module", 1),
+        (
+            "import { missing } from './dep.mjs';",
+            "does not provide an export",
+            1,
+        ),
+        ("import './legacy.cjs';", "CJS evaluation failed", 1),
+        (
+            "await Promise.reject(Error('top-level error'));",
+            "Error: top-level error",
+            1,
+        ),
+        (
+            "await new Promise(() => {});",
+            "Unsettled top-level await",
+            13,
+        ),
+    ] {
+        f.write("main.mjs", source);
+        let output = f.run(&["main.mjs"]);
+        assert_eq!(output.status.code(), Some(code), "{}", stderr(&output));
+        assert!(stderr(&output).contains(expected), "{}", stderr(&output));
+    }
+    f.write("main.js", "require('./dep.mjs');");
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("Unsupported module type"));
+}
+
+#[test]
+fn package_exports_and_scoped_module_types() {
+    let f = Fixture::new();
+    f.write("node_modules/pkg/package.json", r#"{
+        "name": "pkg", "type": "module", "main": "./private.cjs",
+        "exports": {
+            ".": { "node": { "import": "./entry.js", "require": "./entry.cjs" }, "default": "./private.cjs" },
+            "./features/*": "./lib/*.js",
+            "./features/private": null,
+            "./invalid": "../outside.js",
+            "./missing": "./entry"
+        }
+    }"#);
+    f.write(
+        "node_modules/pkg/entry.js",
+        "export { value as default } from 'pkg/features/sum';",
+    );
+    f.write("node_modules/pkg/lib/sum.js", "export const value = 42;");
+    f.write("node_modules/pkg/entry.cjs", "module.exports = 'require';");
+    f.write(
+        "node_modules/pkg/private.cjs",
+        "module.exports = 'private';",
+    );
+    f.write(
+        "node_modules/pkg/lib/private.js",
+        "export const value = 'private';",
+    );
+    f.write(
+        "node_modules/shorthand/package.json",
+        r#"{"exports":"./index.js"}"#,
+    );
+    f.write(
+        "node_modules/shorthand/index.js",
+        "module.exports = 'root';",
+    );
+    f.write("app/package.json", r#"{"type":"module"}"#);
+    f.write("app/legacy/package.json", r#"{"type":"commonjs"}"#);
+    f.write("app/legacy/index.js", "module.exports = 'nested';");
+    f.write(
+        "app/main.js",
+        r#"
+        import assert from 'node:assert/strict';
+        import pkg from 'pkg';
+        import { value } from 'pkg/features/sum';
+        import legacy from './legacy/index.js';
+        import shorthand from 'shorthand';
+        assert.deepEqual([pkg, value, legacy, shorthand], [42, 42, 'nested', 'root']);
+        assert.equal((await import('pkg')).default, 42);
+        try { await import('pkg/features/private'); assert.fail(); }
+        catch (error) { assert.equal(error.code, 'ERR_PACKAGE_PATH_NOT_EXPORTED'); }
+        console.log('package esm ok');
+    "#,
+    );
+    let output = f.run(&["app/main.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "package esm ok\n");
+
+    let output = f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        assert.equal(require('pkg'), 'require');
+        assert.equal(require('shorthand'), 'root');
+        assert.throws(() => require('pkg/private.cjs'), {code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'});
+        assert.throws(() => require('pkg/features/sum'), {code: 'ERR_REQUIRE_ESM'});
+        assert.throws(() => require('pkg/invalid'), {code: 'ERR_INVALID_PACKAGE_TARGET'});
+        assert.throws(() => require('pkg/missing'), {code: 'MODULE_NOT_FOUND'});
+        assert.throws(() => require('./app/main.js'), {code: 'ERR_REQUIRE_ESM'});
+        import('pkg').then((ns) => {
+            assert.equal(ns.default, 42);
+            console.log('package cjs ok');
+        });
+    "#,
+    );
+    assert_eq!(stdout(&output), "package cjs ok\n");
+}
+
+#[test]
+fn buffer_numeric_methods_and_copy() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { Buffer, SlowBuffer } = require('node:buffer');
+      const storage = SlowBuffer(24);
+      const buffer = storage.subarray(2);
+      assert.strictEqual(buffer.writeUint16LE(0x1234), 2);
+      assert.strictEqual(buffer.readUInt16BE(), 0x3412);
+      assert.strictEqual(storage[2], 0x34);
+      assert.strictEqual(buffer.writeIntBE(-0x123456789a, 2, 5), 7);
+      assert.strictEqual(buffer.readIntBE(2, 5), -0x123456789a);
+      buffer.writeFloatBE(1.5, 7);
+      assert.strictEqual(buffer.readFloatBE(7), 1.5);
+      buffer.writeBigInt64LE(-0x123456789abcdefn, 11);
+      assert.strictEqual(buffer.readBigInt64LE(11), -0x123456789abcdefn);
+      assert.strictEqual(buffer.readBigUint64LE(11), 2n ** 64n - 0x123456789abcdefn);
+      assert.throws(() => buffer.writeUInt8(256), { code: 'ERR_OUT_OF_RANGE' });
+      assert.throws(() => buffer.readDoubleBE(20), { code: 'ERR_OUT_OF_RANGE' });
+      assert.throws(() => Buffer.alloc(1).readUInt32BE(), { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
+      const copied = Buffer.from([1, 2, 3, 4]);
+      assert.strictEqual(copied.copy(copied, 1, 0, 3), 3);
+      assert.deepStrictEqual([...copied], [1, 1, 2, 3]);
+      assert.strictEqual(copied.fill('cafe', 'hex').toString('hex'), 'cafecafe');
+      assert.strictEqual(copied.fill(copied.subarray(1, 3)).toString('hex'), 'fecafeca');
+      assert.strictEqual(Buffer.allocUnsafeSlow(2).length, 2);
+    "#,
+    );
+}
+
+#[test]
+fn buffer_writes_searches_and_swaps() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const { Buffer } = require('node:buffer');
+      const assert = require('node:assert/strict');
+      const buf = Buffer.alloc(7, 0xff);
+      assert.strictEqual(buf.write('a€', 0, 3), 1);
+      assert.strictEqual(buf.write('øa', 2, 3, 'ucs2'), 2);
+      assert.strictEqual(buf.toString('hex'), '61fff800ffffff');
+      assert.strictEqual(buf.toString('utf-16le', 2, 5), 'ø');
+      const word = Buffer.from('abba', 'ucs2');
+      assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
+      assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);
+      assert(word.includes(Buffer.from('bb', 'ucs2'), 0, 'ucs2'));
+      assert.strictEqual(word.compare(Buffer.from('bb', 'ucs2'), 0, 4, 2, 6), 0);
+      assert.strictEqual(word.subarray(0, 4).swap32().toString('hex'), '00620061');
+      assert.strictEqual(word.subarray(0, 4).parent, word.buffer);
+      const storage = new SharedArrayBuffer(2);
+      Buffer.from(storage).write('xy');
+      assert.deepStrictEqual([...new Uint8Array(storage)], [120, 121]);
+    "#,
+    );
+}
+
+#[test]
+fn assert_async_errors_and_call_tracking() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const tracker = new assert.CallTracker();
+      const obj = { f: tracker.calls(function f(n) { return n * 2; }, 1) };
+      assert.throws(() => tracker.verify(), /Expected the f function/);
+      assert.strictEqual(obj.f(4), 8);
+      const calls = tracker.getCalls(obj.f);
+      assert.strictEqual(calls[0].thisArg, obj);
+      assert.deepStrictEqual(calls[0].arguments, [4]);
+      assert(Object.isFrozen(calls[0].arguments));
+      tracker.verify();
+      tracker.reset();
+      assert.strictEqual(tracker.getCalls(obj.f).length, 0);
+      const original = new Error('no good');
+      assert.throws(() => assert.ifError(original), { actual: original, operator: 'ifError' });
+      assert.ifError(undefined);
+      let finished = false;
+      (async () => {
+        await assert.rejects(() => Promise.reject(original), { message: /good$/ });
+        await assert.rejects(assert.rejects(Promise.resolve()), { operator: 'rejects' });
+        await assert.rejects(assert.doesNotReject(Promise.reject(original), /different/), (err) => err === original);
+        await assert.doesNotReject(async () => {});
+        finished = true;
+      })();
+      process.on('exit', () => assert(finished));
+    "#,
+    );
+}
+
+#[test]
+fn buffer_inspect_and_assert_compatibility() {
+    let f = Fixture::new();
+    let output = f.check(r#"
+        const assert = require('assert');
+        const strict = require('node:assert/strict');
+        const { inspect } = require('node:util');
+        assert.equal('1', 1);
+        strict.throws(() => strict.equal('1', 1), strict.AssertionError);
+        assert.throws(() => strict.strictEqual(0, -0), { code: 'ERR_ASSERTION', operator: 'strictEqual' });
+        assert.throws(() => assert.fail('example'), /example/);
+        assert.strictEqual(assert.strict, strict);
+        assert.deepStrictEqual(new Map([[{ id: 1 }, new Set([2, 3])]]), new Map([[{ id: 1 }, new Set([3, 2])]]));
+        const a = {}, b = {};
+        a.self = a;
+        b.self = b;
+        assert.deepStrictEqual(a, b);
+        assert.notDeepStrictEqual([,], [undefined]);
+
+        const bytes = Buffer.from([0, 251, 255]);
+        assert.strictEqual(bytes.toString('base64'), 'APv/');
+        assert.strictEqual(bytes.toString('base64url', 1), '-_8');
+        assert(Buffer.from(' -_8 \n', 'base64').equals(bytes.subarray(1)));
+        assert.strictEqual(Buffer.from('Zg==stuff', 'base64').toString(), 'f');
+        assert.strictEqual(Buffer.from('éÿ', 'latin1').toString('hex'), 'e9ff');
+        assert.strictEqual(Buffer.from('e9ff', 'hex').toString('binary'), 'éÿ');
+        assert.strictEqual(Buffer.from([0xe9]).toString('ascii'), 'i');
+        assert.strictEqual(Buffer.byteLength(bytes.buffer), 3);
+        assert(Buffer.isEncoding('BASE64URL'));
+        assert(!Buffer.isEncoding('other'));
+        const slice = bytes.slice(1);
+        slice[0] = 1;
+        assert.strictEqual(bytes[1], 1);
+        assert(Buffer.concat([slice, Uint8Array.of(2)], 4).equals(Uint8Array.of(1, 255, 2, 0)));
+        assert.strictEqual(Buffer.compare(slice, Uint8Array.of(1)), 1);
+        assert.strictEqual(require('fs').writeFileSync('bytes', '-_8', 'base64url'), undefined);
+        assert.strictEqual(require('fs').readFileSync('bytes', 'hex'), 'fbff');
+
+        assert.strictEqual(inspect(a), '<ref *1> { self: [Circular *1] }');
+        assert.strictEqual(inspect([, 1,,]), '[ <1 empty item>, 1, <1 empty item> ]');
+        assert.strictEqual(inspect({ get value() { throw Error('getter'); } }), '{ value: [Getter] }');
+        assert.strictEqual(inspect({ a: { b: 1 } }, { depth: 0 }), '{ a: [Object] }');
+        console.log({ "1st": 'a', nested: [1, 2] }, new Map([[1, new Set([2])]]));
+    "#);
+    assert_eq!(
+        stdout(&output),
+        "{ '1st': 'a', nested: [ 1, 2 ] } Map(1) { 1 => Set(1) { 2 } }\n"
+    );
+}

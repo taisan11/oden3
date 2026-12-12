@@ -1,0 +1,258 @@
+mod esm;
+mod host;
+mod subprocess;
+
+use std::{
+    process::ExitCode,
+    time::{Duration, Instant},
+};
+use v8::{Global, Local, PinScope, Value};
+
+struct Runtime {
+    start: Instant,
+    rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
+    io: host::AsyncIo,
+    modules: esm::Modules,
+    children: std::collections::HashMap<u32, subprocess::Process>,
+    next_child_id: u32,
+}
+
+fn main() -> ExitCode {
+    let mut args = std::env::args_os();
+    let executable = args.next().unwrap_or_default();
+    let Some(script) = args.next() else {
+        eprintln!("Usage: oden3 <script.js> [args...]");
+        return ExitCode::from(1);
+    };
+    let script = std::path::absolute(script).and_then(|path| path.canonicalize());
+    let script = match script {
+        Ok(script) => script,
+        Err(error) => {
+            eprintln!("oden3: {error}");
+            return ExitCode::from(1);
+        }
+    };
+    let argv = [
+        std::env::current_exe().unwrap_or_else(|_| executable.into()),
+        script,
+    ]
+    .into_iter()
+    .map(|arg| arg.to_string_lossy().into_owned())
+    .chain(args.map(|arg| arg.to_string_lossy().into_owned()))
+    .collect::<Vec<_>>();
+
+    v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
+    v8::V8::initialize();
+    let mut isolate = v8::Isolate::new(Default::default());
+    isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    isolate.set_promise_reject_callback(on_rejection);
+    isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
+    isolate.set_slot(Runtime {
+        start: Instant::now(),
+        rejections: Vec::new(),
+        io: host::AsyncIo::default(),
+        modules: esm::Modules::default(),
+        children: Default::default(),
+        next_child_id: 0,
+    });
+
+    v8::scope!(let scope, &mut isolate);
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    v8::tc_scope!(let scope, scope);
+    match run(scope, &argv) {
+        Some(code) => ExitCode::from(code),
+        None => {
+            if let Some(message) = scope.message()
+                && let Some(line) = message.get_line_number(scope)
+                && let Some(file) = message.get_script_resource_name(scope)
+            {
+                eprintln!("{}:{line}", file.to_rust_string_lossy(scope));
+            }
+            if let Some(error) = scope.exception() {
+                report_error(scope, error);
+            }
+            ExitCode::from(1)
+        }
+    }
+}
+
+fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
+    let entry = &argv[1];
+    let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
+    let origin = origin(scope, "oden3:bootstrap", false)?;
+    let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let init = Local::<v8::Function>::try_from(init).ok()?;
+    let source = v8::String::new(scope, include_str!("builtins.js"))?;
+    let origin = crate::origin(scope, "oden3:builtins", false)?;
+    let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("test_builtin.js"))?;
+    let origin = crate::origin(scope, "oden3:test", false)?;
+    let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("child_process.js"))?;
+    let origin = crate::origin(scope, "oden3:child_process", false)?;
+    let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let host = v8::Function::new(scope, host::dispatch)?;
+    let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
+    let js_argv = v8::Array::new_with_elements(scope, &argv);
+    let nil = v8::undefined(scope).into();
+    let step = Local::<v8::Function>::try_from(init.call(
+        scope,
+        nil,
+        &[
+            host.into(),
+            js_argv.into(),
+            builtins,
+            test_builtin,
+            child_process,
+        ],
+    )?)
+    .ok()?;
+    esm::install(scope, step);
+    let entry_promise = if esm::is_module(scope, entry)? {
+        Some(esm::run_entry(scope, entry)?)
+    } else {
+        let entry = js_string(scope, "entry");
+        step.call(scope, nil, &[entry])?;
+        None
+    };
+    let ticks = js_string(scope, "ticks");
+    let timers = js_string(scope, "timers");
+    let before_exit = js_string(scope, "beforeExit");
+    let exit = js_string(scope, "exit");
+    let mut emitted_before_exit = false;
+    loop {
+        v8::scope!(let scope, scope);
+        loop {
+            step.call(scope, nil, &[ticks])?;
+            scope.perform_microtask_checkpoint();
+            if !step.call(scope, nil, &[])?.is_true() {
+                break;
+            }
+        }
+        if let Some(promise) = entry_promise
+            && promise.state() == v8::PromiseState::Rejected
+        {
+            let error = promise.result(scope);
+            report_error(scope, error);
+            return Some(1);
+        }
+        if let Some((_, reason)) = scope.get_slot_mut::<Runtime>().unwrap().rejections.pop() {
+            let reason = Local::new(scope, reason);
+            eprint!("Unhandled promise rejection: ");
+            report_error(scope, reason);
+            return Some(1);
+        }
+
+        if let Some(completion) = scope.get_slot_mut::<Runtime>().unwrap().io.ready() {
+            host::complete(scope, completion)?;
+            emitted_before_exit = false;
+            continue;
+        }
+        let has_io = scope.get_slot::<Runtime>().unwrap().io.is_pending();
+        let has_io = v8::Boolean::new(scope, has_io).into();
+        let delay = step
+            .call(scope, nil, &[timers, has_io])?
+            .integer_value(scope)?;
+        if delay == 0 {
+            emitted_before_exit = false;
+            continue;
+        }
+        let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
+        let io = &mut scope.get_slot_mut::<Runtime>().unwrap().io;
+        if io.is_pending() {
+            if let Some(completion) = io.wait(timeout) {
+                host::complete(scope, completion)?;
+                emitted_before_exit = false;
+            }
+        } else if let Some(timeout) = timeout {
+            std::thread::sleep(timeout);
+        } else {
+            if !emitted_before_exit {
+                step.call(scope, nil, &[before_exit])?;
+                emitted_before_exit = true;
+                continue;
+            }
+            if entry_promise.is_some_and(|promise| promise.state() == v8::PromiseState::Pending) {
+                eprintln!("Unsettled top-level await in {entry}");
+                return Some(13);
+            }
+            return Some(step.call(scope, nil, &[exit])?.uint32_value(scope)? as u8);
+        }
+    }
+}
+
+pub fn js_string<'s>(scope: &mut PinScope<'s, '_>, text: &str) -> Local<'s, Value> {
+    v8::String::new(scope, text)
+        .map(Into::into)
+        .unwrap_or_else(|| throw_error(scope, "String is too large"))
+}
+
+pub fn throw_error<'s>(scope: &mut PinScope<'s, '_>, text: &str) -> Local<'s, Value> {
+    let message = v8::String::new(scope, text).unwrap();
+    let error = v8::Exception::error(scope, message);
+    scope.throw_exception(error)
+}
+
+pub fn origin<'s>(
+    scope: &mut PinScope<'s, '_>,
+    filename: &str,
+    is_module: bool,
+) -> Option<v8::ScriptOrigin<'s>> {
+    let name = v8::String::new(scope, filename)?;
+    Some(v8::ScriptOrigin::new(
+        scope,
+        name.into(),
+        0,
+        0,
+        false,
+        0,
+        None,
+        false,
+        false,
+        is_module,
+        None,
+    ))
+}
+
+fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
+    v8::tc_scope!(let scope, scope);
+    let key = js_string(scope, "stack");
+    let display = Local::<v8::Object>::try_from(error)
+        .ok()
+        .and_then(|object| object.get(scope, key))
+        .filter(|stack| stack.is_string())
+        .unwrap_or(error);
+    let display = display
+        .to_string(scope)
+        .map(|text| text.to_rust_string_lossy(scope))
+        .unwrap_or_else(|| "<exception could not be displayed>".into());
+    eprintln!("{display}");
+}
+
+extern "C" fn on_rejection(message: v8::PromiseRejectMessage) {
+    v8::callback_scope!(unsafe scope, &message);
+    let promise = message.get_promise();
+    match message.get_event() {
+        v8::PromiseRejectEvent::PromiseRejectWithNoHandler => {
+            let promise = Global::new(scope, promise);
+            if let Some(value) = message.get_value() {
+                let value = Global::new(scope, value);
+                scope
+                    .get_slot_mut::<Runtime>()
+                    .unwrap()
+                    .rejections
+                    .push((promise, value));
+            }
+        }
+        v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
+            let promise = Global::new(scope, promise);
+            scope
+                .get_slot_mut::<Runtime>()
+                .unwrap()
+                .rejections
+                .retain(|(other, _)| *other != promise);
+        }
+        _ => {}
+    }
+}

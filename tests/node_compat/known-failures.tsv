@@ -1,0 +1,311 @@
+# runner	path	category	expected diagnostic or status
+node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
+node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
+node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>
+node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-api	TypeError: spawnPromisified is not a function
+node	node/parallel/test-assert-fail-deprecation.js	missing-api	TypeError: expectWarning is not a function
+node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed
+node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
+node	node/parallel/test-assert-partial-deep-equal.js	missing-builtin-or-dependency	Error: No such built-in module: node:vm
+node	node/parallel/test-assert-typedarray-deepequal.js	missing-api	TypeError: assert.deepEqual is not a function
+node	node/parallel/test-assert.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-buffer-alloc.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-buffer-arraybuffer.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
+node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-buffer-bytelength.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-buffer-constants.js	behavior-mismatch	TypeError: Cannot destructure property 'MAX_LENGTH' of 'require(...).constants' as it is undefined.
+node	node/parallel/test-buffer-constructor-deprecation-error.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '
+node	node/parallel/test-buffer-constructor-node-modules.js	missing-fixture	Error: Cannot find module '../common/child_process' from
+node	node/parallel/test-buffer-constructor-outside-node-modules.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-buffer-fill.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/errors' from
+node	node/parallel/test-buffer-from.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-buffer-inspect.js	behavior-mismatch	AssertionError: '<Buffer 31 32 33 34>' strictEqual '<Buffer 31 32 ... 2 more bytes>
+node	node/parallel/test-buffer-isascii.js	missing-api	TypeError: TextEncoder is not a constructor
+node	node/parallel/test-buffer-isutf8.js	missing-api	TypeError: TextEncoder is not a constructor
+node	node/parallel/test-buffer-new.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
+node	node/parallel/test-buffer-no-negative-allocation.js	behavior-mismatch	AssertionError: TypeError: Class constructor Buffer cannot be invoked without 'new
+node	node/parallel/test-buffer-over-max-length.js	behavior-mismatch	AssertionError: TypeError: Class constructor Buffer cannot be invoked without 'new
+node	node/parallel/test-buffer-pending-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-buffer-pool-untransferable.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-buffer-prototype-inspect.js	behavior-mismatch	AssertionError: '<Buffer>' strictEqual '<Buffer >
+node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
+node	node/parallel/test-buffer-slice.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
+node	node/parallel/test-buffer-tostring-4gb.js	resource-limit	Error: Upstream skipped: requires a buffer over 4 GiB
+node	node/parallel/test-buffer-tostring-rangeerror.js	platform-or-upstream-skip	Error: Upstream skipped: skipped due to memory requirements
+node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-buffer-zero-fill-cli.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
+node	node/parallel/test-buffer-zero-fill.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
+node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
+node	node/parallel/test-event-emitter-error-monitor.js	missing-api	TypeError: EventEmitter.once is not a function
+node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
+node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
+node	node/parallel/test-event-emitter-prepend.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
+node	node/parallel/test-event-target.js	missing-api	ReferenceError: Event is not defined
+node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+node	node/parallel/test-events-getmaxlisteners.js	missing-api	ReferenceError: EventTarget is not defined
+node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+node	node/parallel/test-events-once.js	behavior-mismatch	Error: kaboom
+node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+node	node/parallel/test-fs-append-file-sync.js	missing-api	TypeError: fs.appendFileSync is not a function
+node	node/parallel/test-fs-buffertype-writesync.js	behavior-mismatch	AssertionError: TypeError: fs.writeSync is not a function
+node	node/parallel/test-fs-existssync-false.js	upstream-harness	TypeError: common.mustSucceed is not a function
+node	node/parallel/test-fs-existssync-memleak-longpath.js	missing-fixture	Error: Cannot find module '../common/gc' from
+node	node/parallel/test-fs-fsync.js	missing-api	TypeError: fs.copyFileSync is not a function
+node	node/parallel/test-fs-promises-file-handle-sync.js	missing-api	Unhandled promise rejection: TypeError: copyFile is not a function
+node	node/parallel/test-fs-read-file-sync.js	behavior-mismatch	Error: ENOENT: No such file or directory (os error 2),
+node	node/parallel/test-fs-readfilesync-enoent.js	platform-or-upstream-skip	Error: Upstream skipped: Windows specific test.
+node	node/parallel/test-fs-readfilesync-pipe-large.js	upstream-harness	TypeError: common.escapePOSIXShell is not a function or its return value is not iterable
+node	node/parallel/test-fs-readv-sync.js	missing-api	TypeError: fs.openSync is not a function
+node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-fs-syncwritestream.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
+node	node/parallel/test-fs-truncate-sync.js	missing-api	TypeError: fs.openSync is not a function
+node	node/parallel/test-fs-watch-recursive-sync-write.js	upstream-harness	TypeError: common.platformTimeout is not a function
+node	node/parallel/test-fs-watch-stop-async.js	missing-api	TypeError: fs.watchFile is not a function
+node	node/parallel/test-fs-watch-stop-sync.js	missing-api	TypeError: fs.watchFile is not a function
+node	node/parallel/test-fs-write-file-sync.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-fs-write-sync-optional-params.js	upstream-harness	TypeError: common.mustNotMutateObjectDeep is not a function
+node	node/parallel/test-fs-write-sync.js	missing-api	TypeError: fs.openSync is not a function
+node	node/parallel/test-fs-writev-sync.js	missing-api	TypeError: fs.openSync is not a function
+node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
+node	node/parallel/test-module-children.js	missing-fixture	exit status: 1
+node	node/parallel/test-module-circular-dependency-warning.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-circular-symlinks.js	missing-api	TypeError: fs.symlinkSync is not a function
+node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	AssertionError: false == true
+node	node/parallel/test-module-loading-deprecated.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-loading-error.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/module-loading-error.node' from
+node	node/parallel/test-module-loading-globalpaths.js	behavior-mismatch	TypeError: Cannot destructure property 'COPYFILE_FICLONE' of 'fs.constants' as it is undefined.
+node	node/parallel/test-module-main-extension-lookup.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-main-fail.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-main-preserve-symlinks-fail.js	behavior-mismatch	AssertionError: null == true
+node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
+node	node/parallel/test-module-parent-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-parent-setter-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-prototype-mutation.js	missing-builtin-or-dependency	Error: Cannot find module 'diagnostics_channel' from
+node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
+node	node/parallel/test-module-run-main-monkey-patch.js	behavior-mismatch	AssertionError: 1 strictEqual 0
+node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
+node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
+node	node/parallel/test-module-symlinked-peer-modules.js	missing-api	TypeError: fs.symlinkSync is not a function
+node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
+node	node/parallel/test-module-wrap.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-wrapper.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-os-checked-function.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-os-eol.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
+node	node/parallel/test-os-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError: 1 strictEqual 0
+node	node/parallel/test-os-process-priority.js	missing-api	TypeError: Cannot read properties of undefined (reading 'priority')
+node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
+node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
+node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
+node	node/parallel/test-path-glob.js	missing-api	TypeError: path[platform].matchesGlob is not a function
+node	node/parallel/test-path-join.js	behavior-mismatch	AssertionError:
+node	node/parallel/test-path-makelong.js	behavior-mismatch	AssertionError: '\\\\?\\foo' strictEqual '\\\\?\\foo\\
+node	node/parallel/test-path-normalize.js	behavior-mismatch	AssertionError: '??\\D:\\Test' strictEqual '.\\??\\D:\\Test
+node	node/parallel/test-path-parse-format.js	behavior-mismatch	AssertionError: TypeError: Expected a string
+node	node/parallel/test-path-resolve.js	behavior-mismatch	AssertionError:
+node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
+node	node/parallel/test-path.js	behavior-mismatch	AssertionError: TypeError: Expected a string
+node	node/parallel/test-process-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-process-available-memory.js	missing-api	TypeError: process.availableMemory is not a function
+node	node/parallel/test-process-beforeexit-throw-exit.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-beforeexit.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	TypeError: process.binding is not a function
+node	node/parallel/test-process-binding-util.js	missing-api	TypeError: process.binding is not a function
+node	node/parallel/test-process-binding.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-process-chdir-errormessage.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-chdir.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
+node	node/parallel/test-process-constants-noatime.js	behavior-mismatch	TypeError: Cannot use 'in' operator to search for 'O_NOATIME' in undefined
+node	node/parallel/test-process-constrained-memory.js	missing-api	TypeError: process.constrainedMemory is not a function
+node	node/parallel/test-process-cpuUsage.js	missing-api	TypeError: process.cpuUsage is not a function
+node	node/parallel/test-process-dlopen-error-message-crash.js	behavior-mismatch	AssertionError: 'TypeError' strictEqual 'Error
+node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
+node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'inspector')
+node	node/parallel/test-process-env-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
+node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
+node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
+node	node/parallel/test-process-env-tz.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
+node	node/parallel/test-process-euid-egid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-builtin-or-dependency	Error: Cannot find module 'v8' from
+node	node/parallel/test-process-exec-argv.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execpath.js	missing-api	TypeError: fs.realpathSync is not a function
+node	node/parallel/test-process-execve-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execve-on-exit.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execve-permission-fail.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execve-permission-granted.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execve-socket.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-execve-validation.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execve-worker-threads.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execve.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-exit-code-validation.js	missing-api	TypeError: debuglog is not a function
+node	node/parallel/test-process-exit-code.js	missing-api	TypeError: require(...).debuglog is not a function
+node	node/parallel/test-process-exit-handler.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
+node	node/parallel/test-process-external-stdio-close.js	missing-api	TypeError: child.send is not a function
+node	node/parallel/test-process-features.js	behavior-mismatch	TypeError: Cannot convert undefined or null to object
+node	node/parallel/test-process-getactivehandles.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: fs.open is not a function
+node	node/parallel/test-process-getactiveresources-track-active-handles.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-getactiveresources-track-active-requests.js	missing-api	TypeError: fs.open is not a function
+node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
+node	node/parallel/test-process-initgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
+node	node/parallel/test-process-kill-pid.js	behavior-mismatch	AssertionError: TypeError: process.kill is not a function
+node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
+node	node/parallel/test-process-no-deprecation.js	behavior-mismatch	AssertionError: received unexpected warning
+node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
+node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
+node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
+node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
+node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'node')
+node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
+node	node/parallel/test-process-setgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
+node	node/parallel/test-process-title-cli.js	behavior-mismatch	AssertionError: undefined strictEqual 'foo
+node	node/parallel/test-process-uid-gid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-umask-mask.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-umask.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError: '' strictEqual 'Monitored: Shall exit\n
+node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
+node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
+node	node/parallel/test-querystring-escape.js	behavior-mismatch	URIError: URI malformed
+node	node/parallel/test-querystring.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-require-cache.js	missing-fixture	Error: Cannot find module '../fixtures/semicolon' from
+node	node/parallel/test-require-delete-array-iterator.js	behavior-mismatch	TypeError: values is not iterable
+node	node/parallel/test-require-enoent-dir.js	missing-api	TypeError: fs.rmSync is not a function
+node	node/parallel/test-require-exceptions.js	missing-fixture	AssertionError: Error: Cannot find module
+node	node/parallel/test-require-extension-over-directory.js	behavior-mismatch	AssertionError: test-require-extension-over-directory failed to import fixture requirements
+node	node/parallel/test-require-extensions-main.js	missing-fixture	exit status: 1
+node	node/parallel/test-require-extensions-same-filename-as-dir-trailing-slash.js	missing-fixture	exit status: 1
+node	node/parallel/test-require-extensions-same-filename-as-dir.js	missing-fixture	exit status: 1
+node	node/parallel/test-require-invalid-main-no-exports.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-require-json.js	missing-fixture	AssertionError: Error: Cannot find module
+node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
+node	node/parallel/test-require-mjs.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/es-modules/test-esm-ok.mjs' from
+node	node/parallel/test-require-node-prefix.js	behavior-mismatch	AssertionError: {
+node	node/parallel/test-require-resolve-invalid-paths.js	missing-fixture	AssertionError: Error: Cannot find module '.' from
+node	node/parallel/test-require-resolve-opts-paths-relative.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
+node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
+node	node/parallel/test-timers-active.js	behavior-mismatch	AssertionError: undefined == true
+node	node/parallel/test-timers-clearImmediate-als.js	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
+node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+node	node/parallel/test-timers-immediate-queue-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
+node	node/parallel/test-timers-immediate-unref-simple.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-timers-interval-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+node	node/parallel/test-timers-linked-list.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/linkedlist' from
+node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
+node	node/parallel/test-timers-nested.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/util' from
+node	node/parallel/test-timers-next-tick.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/util' from
+node	node/parallel/test-timers-now.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-timers-ordering.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-timers-process-tampering.js	upstream-harness	TypeError: common.allowGlobals is not a function
+node	node/parallel/test-timers-promises-scheduler.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
+node	node/parallel/test-timers-promises.js	missing-builtin-or-dependency	Error: No such built-in module: node:timers/promises
+node	node/parallel/test-timers-refresh.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/timers' from
+node	node/parallel/test-timers-reset-process-domain-on-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
+node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js	upstream-harness	TypeError: common.platformTimeout is not a function
+node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-timers-timeout-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+node	node/parallel/test-timers-unrefd-interval-still-fires.js	upstream-harness	TypeError: common.platformTimeout is not a function
+node	node/parallel/test-timers-unrefed-in-callback.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-url-domain-ascii-unicode.js	missing-api	TypeError: domainToASCII is not a function
+node	node/parallel/test-url-format-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.format is not a function
+node	node/parallel/test-url-format-whatwg.js	missing-api	TypeError: url.format is not a function
+node	node/parallel/test-url-format.js	missing-api	TypeError: url.format is not a function
+node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/url' from
+node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function
+node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.parse is not a function
+node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
+node	node/parallel/test-url-pathtofileurl.js	behavior-mismatch	AssertionError: 'file://
+node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
+node	node/parallel/test-url-revokeobjecturl.js	behavior-mismatch	AssertionError: TypeError: URL.revokeObjectURL is not a function
+node	node/parallel/test-url-urltooptions.js	missing-api	TypeError: urlToHttpOptions is not a function
+node	node/parallel/test-util-format.js	behavior-mismatch	TypeError: Cannot destructure property 'numericSeparator' of 'util.inspect.defaultOptions' as it is undefined.
+node	node/parallel/test-util-inspect-getters-accessing-this.js	behavior-mismatch	AssertionError: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
+node	node/parallel/test-util-inspect-long-running.js	timeout	fixture timed out
+node	node/parallel/test-util-inspect-namespace.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
+node	node/parallel/test-util-inspect-proxy.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-util-inspect.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+direct	bun/assert/assert-promise.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/assert/assert-typedarray-deepequal.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/assert/assert.spec.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/buffer-concat.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/buffer-resolveObjectURL.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/buffer.test.js	missing-builtin-or-dependency	Error: No such built-in module: node:vm
+direct	bun/events/event-emitter.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/abort-signal-leak-read-write-file.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/cp.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/dir.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/fs/fs-leak.test.js	module-interop	ReferenceError: require is not defined
+direct	bun/fs/fs-mkdir.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/fs-oom.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/fs-promises-writeFile-async-iterator.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/fs-stats-truncate.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/fs.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/fs/glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/fs/promises.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'tempDirWithFiles
+bun-esm	bun/module/module-sourcemap.test.js	module-interop	ReferenceError: require is not defined
+bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'bunEnv
+direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
+bun-esm	bun/os/os.test.js	module-interop	SyntaxError: The requested module 'fs' does not provide an export named 'realpathSync
+node	bun/parallel/test-timers-nan-duration-warning-promises.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
+bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
+bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tests: dirname: path.win32.dirname: '\\\\unc\\share\\' strictEqual '\\\\unc\\share
+bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
+bun-esm	bun/path/extname.test.js	module-interop	Error: path.extname: general: __filename is not defined
+direct	bun/path/matches-glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/path/parse-format.test.js	behavior-mismatch	Error: path.parse: general: TypeError: Expected a string
+bun-esm	bun/path/path.test.js	behavior-mismatch	Error: path: errors: TypeError: Expected a string
+bun-esm	bun/path/posix-relative-on-windows.test.js	upstream-harness	Error: path.posix.relative: test.skipIf is not a function
+bun-esm	bun/path/to-namespaced-path.test.js	module-interop	SyntaxError: The requested module './common/fixtures.js' does not provide an export named 'default
+bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+bun-esm	bun/process/process-nexttick.test.js	missing-api	TypeError: Cannot read properties of undefined (reading 'bun')
+direct	bun/process/process-on.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/process/process-stdin.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/process/process-stdio.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/process/process.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+direct	bun/process/stdin/stdin-fixtures.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/timers/node-timers.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/timers.promises/timers.promises.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/url/pathToFileURL.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/url/url-canParse-whatwg.test.js	upstream-harness	Error: URL.canParse: test.todo is not a function
+bun-esm	bun/url/url-domain-ascii-unicode.test.js	missing-api	Error: url.domainToASCII: convert from 'ıíd' to 'xn--d-iga7r': url.domainToASCII is not a function
+bun-esm	bun/url/url-fileurltopath.test.js	upstream-harness	Error: url.fileURLToPath: test.todo is not a function
+bun-esm	bun/url/url-format-invalid-input.test.js	upstream-harness	Error: url.format: test.todo is not a function
+bun-esm	bun/url/url-format-whatwg.test.js	missing-api	Error: url.format: WHATWG: url.format is not a function
+bun-esm	bun/url/url-format.test.js	missing-api	Error: url.format: slightly wonky content: url.format is not a function
+bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
+bun-esm	bun/url/url-null-char.test.js	upstream-harness	Error: URL: test.skip is not a function
+bun-esm	bun/url/url-parse-format.test.js	missing-api	Error: url.parse then url.format: url.parse: url.parse is not a function
+bun-esm	bun/url/url-parse-invalid-input.test.js	upstream-harness	Error: url.parse: test.todo is not a function
+direct	bun/url/url-parse-ipv6.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/url/url-parse-query.test.js	upstream-harness	Error: url.parse: test.todo is not a function
+bun-esm	bun/url/url-pathtofileurl.test.js	upstream-harness	Error: url.pathToFileURL: test.skipIf is not a function
+bun-esm	bun/url/url-relative.test.js	missing-api	Error: url.resolveObject: source is false: url.resolveObject is not a function
+bun-esm	bun/url/url-revokeobjecturl.test.js	upstream-harness	TypeError: describe.todo is not a function
+direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined
+direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/util/node-inspect-tests/import.test.mjs	behavior-mismatch	Error: no assertion failures: '{ a: 1 }' strictEqual '{\n  a: 1\n}
+bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js	missing-api	Error: no assertion failures: util.formatWithOptions is not a function
+bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js	behavior-mismatch	Error: no assertion failures: Cannot destructure property 'numericSeparator' of 'util.inspect.defaultOptions' as it is undefined.
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-getters-accessing-this.test.js	behavior-mismatch	Error: no assertion failures: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-long-running.test.mjs	timeout	fixture timed out
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-proxy.test.js	behavior-mismatch	Error: no assertion failures: getPrototypeOf
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	missing-builtin-or-dependency	Error: Cannot import module 'vm' from
+bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+bun-esm	bun/util/parse_args/parse-args.test.mjs	module-interop	SyntaxError: The requested module 'node:util' does not provide an export named 'parseArgs
+direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
+bun-esm	bun/util/test-util-types.test.js	missing-builtin-or-dependency	Error: Cannot import module 'util/types' from
+bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
+bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	TypeError: Expected a function
+bun-esm	bun/util/util.test.js	missing-api	Error: util: toUSVString: util.toUSVString is not a function

@@ -1,0 +1,23 @@
+Upstream test fixtures
+======================
+
+Node.js v22.18.0 (c9ff1aecf268802fc29272c93aaa4b0691c7c6d8)
+https://github.com/nodejs/node/tree/c9ff1aecf268802fc29272c93aaa4b0691c7c6d8/test/parallel
+
+The files in tests/node_compat/node/parallel and tests/node_compat/node/fixtures
+are copied without changes from test/parallel and test/fixtures, respectively.
+The upstream license notices for these files are in tests/node_compat/node/LICENSE.
+
+Bun v1.2.20 (6ad208bc32e01c20e35e286a3194be60565254fa)
+https://github.com/oven-sh/bun/tree/6ad208bc32e01c20e35e286a3194be60565254fa/test/js/node
+https://github.com/oven-sh/bun/blob/6ad208bc32e01c20e35e286a3194be60565254fa/LICENSE.md
+
+The Bun fixture paths correspond to test/js/node, except bun/parallel comes
+from test/js/node/test/parallel and adds tests not already selected from Node.
+Bun harness imports point to local shims. The posix-exists and win32-exists
+tests use ESM imports instead of Bun's require-in-ESM. Assertions are unchanged.
+process-nexttick.mjs is test/js/node/process/process-nexttick.js renamed
+for ESM; its contents are unchanged. Bun's zero-length-strings test
+credits https://github.com/nodejs/node/pull/2106.
+
+Bun fixtures are MIT-licensed; see tests/node_compat/bun/LICENSE.

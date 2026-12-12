@@ -1,0 +1,9 @@
+[package]
+name = "oden3"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+url = "2.5.9"
+v8 = "158.1.0"
