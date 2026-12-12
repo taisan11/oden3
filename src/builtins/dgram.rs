@@ -1,7 +1,7 @@
 use crate::{
     Runtime,
     builtins::net::io_error_code,
-    host::{byte_array, bytes, string},
+    host::{byte_array, string},
     js_string,
 };
 use std::{
@@ -15,6 +15,8 @@ use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
+#[cfg(unix)]
+use crate::host::bytes;
 #[cfg(unix)]
 use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
 
@@ -689,6 +691,9 @@ pub fn dispatch<'s>(
             }
             Some(resolver.get_promise(scope).into())
         }
+        #[cfg(not(unix))]
+        "send" => None,
+        #[cfg(unix)]
         "send" => {
             let id = args.get(2).uint32_value(scope)?;
             let data = bytes(scope, args.get(3))?;
@@ -697,7 +702,6 @@ pub fn dispatch<'s>(
             let resolver = v8::PromiseResolver::new(scope)?;
             let global = Global::new(scope, resolver);
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            #[cfg(unix)]
             let (sock, _) = match ensure_bound(runtime, id, None) {
                 Ok(v) => v,
                 Err(e) => {
@@ -706,8 +710,6 @@ pub fn dispatch<'s>(
                     return Some(resolver.get_promise(scope).into());
                 }
             };
-            #[cfg(not(unix))]
-            return None;
             let target: Option<SocketAddr> = match address {
                 Some(ref a) if !a.is_empty() => match a.parse::<IpAddr>() {
                     Ok(ip) => Some(SocketAddr::new(ip, port)),
