@@ -388,8 +388,22 @@ pub fn dispatch<'s>(
         "listen" => {
             let host = string(scope, args.get(2)).unwrap_or_else(|| "0.0.0.0".to_string());
             let port = args.get(3).uint32_value(scope).unwrap_or(0) as u16;
-            let ip: IpAddr = host.parse().unwrap_or(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED));
-            let addr = SocketAddr::new(ip, port);
+            let addr: SocketAddr = if host.is_empty() {
+                SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), port)
+            } else if let Ok(ip) = host.parse::<IpAddr>() {
+                SocketAddr::new(ip, port)
+            } else {
+                use std::net::ToSocketAddrs;
+                match (host.as_str(), port).to_socket_addrs().ok().and_then(|mut it| it.next()) {
+                    Some(a) => a,
+                    None => {
+                        let e = io::Error::new(io::ErrorKind::AddrNotAvailable, "invalid listen address");
+                        let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
+                        scope.throw_exception(exc);
+                        return None;
+                    }
+                }
+            };
             let std_listener = match std::net::TcpListener::bind(addr) {
                 Ok(l) => l,
                 Err(e) => {
