@@ -328,9 +328,14 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
         if let Some(dest) = dest
             && (kind.is_symlink() || (kind.is_file() && dest.is_symlink()))
         {
-            if kind.is_file() && same_copy_file(from, to)? {
-                return Err(io::Error::from(io::ErrorKind::InvalidInput));
-            }
+            let file = if kind.is_file() {
+                if same_copy_file(from, to)? {
+                    return Err(io::Error::from(io::ErrorKind::InvalidInput));
+                }
+                Some(File::open(from)?)
+            } else {
+                None
+            };
             #[cfg(windows)]
             {
                 use std::os::windows::fs::FileTypeExt;
@@ -342,6 +347,11 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             }
             #[cfg(not(windows))]
             fs::remove_file(to)?;
+            if let Some(mut file) = file {
+                let mut dest = OpenOptions::new().write(true).create_new(true).open(to)?;
+                io::copy(&mut file, &mut dest)?;
+                return dest.set_permissions(source.permissions());
+            }
         }
         if let Some(source_link) = source_link {
             link(&source_link, to, link_directory)?;

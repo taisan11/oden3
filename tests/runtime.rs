@@ -900,6 +900,32 @@ fn filesystem_cp_does_not_follow_destination_symlinks() {
 
 #[test]
 #[cfg(unix)]
+fn filesystem_cp_preserves_destination_symlink_if_source_is_unreadable() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let f = Fixture::new();
+    f.write("source", "new");
+    let source = f.0.join("source");
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o000)).unwrap();
+    let Err(error) = fs::File::open(source) else {
+        return;
+    };
+    assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.writeFileSync('target', 'old');
+      fs.symlinkSync('target', 'dest');
+      assert.throws(() => fs.cpSync('source', 'dest'), { code: 'EACCES' });
+      assert.strictEqual(fs.readlinkSync('dest'), 'target');
+      assert.strictEqual(fs.readFileSync('dest', 'utf8'), 'old');
+    "#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn filesystem_cp_symlink_onto_itself_preserves_the_link() {
     let f = Fixture::new();
     f.check(
