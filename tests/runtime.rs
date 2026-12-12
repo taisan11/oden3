@@ -142,6 +142,10 @@ fn child_process_commands_and_oden3_children() {
       assert.strictEqual(failed.error.code, 'ENOENT');
       assert.strictEqual(failed.status, null);
       assert.strictEqual(cp.execSync('echo shell', { encoding: 'utf8' }).trim(), 'shell');
+      if (process.platform !== 'win32') {
+        const result = cp.spawnSync('printf', ['%s', , 'custom-shell'], { shell: '/bin/sh', encoding: 'utf8' });
+        assert.strictEqual(result.stdout, 'custom-shell');
+      }
       assert.throws(() => cp.execSync('echo shell', { maxBuffer: 1 }), { code: 'ENOBUFS' });
       const seen = [];
       const child = cp.fork('child.js', ['fork'], { silent: true, env: { CHILD_TEST: 'custom' } });
@@ -532,6 +536,7 @@ fn process_builtins_and_event_loop() {
         process.env.TEST_SET = 123;
         check(process.env.TEST_SET === '123', 'env string coercion');
         check(process.platform === os.platform() && process.arch === os.arch(), 'os identity');
+        if (process.platform === 'linux') check(os.type() === 'Linux' && os.EOL === '\n', 'os type');
         check(os.homedir() && os.hostname() && os.tmpdir() && os.availableParallelism() >= 1, 'os basics');
         check(util.format('%s %d %j %%', 'a', 2, { b: 3 }) === 'a 2 {"b":3} %', 'format');
         const circular = { name: 'a' };

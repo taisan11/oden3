@@ -130,9 +130,24 @@ fn invoke<'s>(
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),
-        "clock" => {
-            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();
-            v8::Number::new(scope, elapsed * 1000.0).into()
+        "uptime" => {
+            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
+            v8::Number::new(scope, elapsed.as_secs_f64()).into()
+        }
+        "hrtime" => {
+            let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
+            let mut seconds = elapsed.as_secs() as f64;
+            let mut nanos = f64::from(elapsed.subsec_nanos());
+            if let Ok(time) = Local::<v8::Object>::try_from(value) {
+                seconds -= time.get_index(scope, 0)?.number_value(scope)?;
+                nanos -= time.get_index(scope, 1)?.number_value(scope)?;
+                if nanos < 0.0 {
+                    seconds -= 1.0;
+                    nanos += 1_000_000_000.0;
+                }
+            }
+            let parts = [seconds, nanos].map(|part| v8::Number::new(scope, part).into());
+            v8::Array::new_with_elements(scope, &parts).into()
         }
         "clockNs" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_nanos();
@@ -156,6 +171,27 @@ fn invoke<'s>(
             }
         }
         "argv0" => js_string(scope, &std::env::args_os().next()?.to_string_lossy()),
+        "childShell" => {
+            let mut command = crate::builtins::code_units(scope, value.try_into().ok()?);
+            let argv = Local::<v8::Array>::try_from(args.get(2)).ok()?;
+            for i in 0..argv.length() {
+                command.push(u16::from(b' '));
+                let arg = argv.get_index(scope, i)?;
+                if !arg.is_undefined() {
+                    let arg = arg.to_string(scope)?;
+                    command.extend(crate::builtins::code_units(scope, arg));
+                }
+            }
+            let prefix: &[_] = if args.get(4).is_true() {
+                &["/d", "/s", "/c"]
+            } else {
+                &["-c"]
+            };
+            let mut argv: Vec<_> = prefix.iter().map(|arg| js_string(scope, arg)).collect();
+            argv.push(crate::builtins::js_units(scope, &command)?);
+            let argv = v8::Array::new_with_elements(scope, &argv).into();
+            v8::Array::new_with_elements(scope, &[args.get(3), argv]).into()
+        }
         "childStart" | "childSync" => {
             let options = child_options(scope, value)?;
             let mut child = match subprocess::Process::start(&options) {
@@ -227,6 +263,16 @@ fn invoke<'s>(
                 other => other,
             },
         ),
+        "osType" => js_string(
+            scope,
+            match std::env::consts::OS {
+                "linux" => "Linux",
+                "macos" => "Darwin",
+                "windows" => "Windows_NT",
+                other => other,
+            },
+        ),
+        "osEol" => js_string(scope, if cfg!(windows) { "\r\n" } else { "\n" }),
         "arch" => js_string(
             scope,
             match std::env::consts::ARCH {

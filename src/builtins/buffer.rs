@@ -139,6 +139,26 @@ pub fn dispatch<'s>(
             to_string(scope, &kind, &bytes(input)?)
         }
         "compare" => Some(v8::Integer::new(scope, bytes(input)?.cmp(&bytes(extra)?) as i32).into()),
+        "utf8Tail" => {
+            let bytes = bytes(input)?;
+            let tail = bytes
+                .iter()
+                .rev()
+                .take(3)
+                .take_while(|&&b| b & 0xc0 == 0x80)
+                .count();
+            let width = tail + 1;
+            let incomplete = match bytes.len().checked_sub(width).map(|start| bytes[start]) {
+                Some(0xf0..=0xf4) => width < 4,
+                Some(0xe0..=0xef) => width < 3,
+                Some(0xc2..=0xdf) => width < 2,
+                _ => false,
+            };
+            Some(
+                v8::Integer::new_from_unsigned(scope, if incomplete { width as u32 } else { 0 })
+                    .into(),
+            )
+        }
         "readNumber" | "writeNumber" => {
             let kind = args.get(4).to_string(scope)?.to_rust_string_lossy(scope);
             let signed = args.get(5).is_true();

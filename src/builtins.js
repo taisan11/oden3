@@ -1046,20 +1046,14 @@
   }
   Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
   function hrtime(time) {
-    const now = hrtime.bigint();
-    let sec = Number(now / 1000000000n);
-    let nsec = Number(now % 1000000000n);
     if (time !== undefined) {
       if (!Array.isArray(time)) throw invalidArgumentValue('time', 'an instance of Array', time);
       if (time.length !== 2) {
         throw Object.assign(new RangeError('The value of "time" is out of range. It must be 2. Received ' + time.length),
           { code: 'ERR_OUT_OF_RANGE' });
       }
-      sec -= time[0];
-      nsec -= time[1];
-      if (nsec < 0) { sec--; nsec += 1000000000; }
     }
-    return [sec, nsec];
+    return host('hrtime', time);
   }
   hrtime.bigint = () => host('clockNs');
   function changeReference(target, method) {
@@ -1070,7 +1064,7 @@
     argv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
     cwd: () => host('cwd'),
-    hrtime, uptime: () => host('clock') / 1000,
+    hrtime, uptime: () => host('uptime'),
     ref: (target) => changeReference(target, 'ref'),
     unref: (target) => changeReference(target, 'unref'),
     stdout: stream('stdout'), stderr: stream('stderr'),
@@ -1121,9 +1115,9 @@
   const os = {
     platform: () => platform, arch: () => process.arch,
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
-    type: () => ({ linux: 'Linux', darwin: 'Darwin', win32: 'Windows_NT' })[platform] || platform,
+    type: () => host('osType'),
     availableParallelism: () => host('parallelism'),
-    EOL: platform === 'win32' ? '\r\n' : '\n',
+    EOL: host('osEol'),
   };
   const builtins = {
     console, process, path, 'path/posix': path, 'path/win32': win32, fs, 'fs/promises': promises, timers,
