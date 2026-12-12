@@ -1800,6 +1800,34 @@ fn esm_static_imports_and_top_level_await() {
 }
 
 #[test]
+fn esm_imports_statically_detected_commonjs_exports() {
+    let f = Fixture::new();
+    f.write(
+        "legacy.cjs",
+        r#"
+        const read = () => 42;
+        module.exports = { read };
+        module.exports.value = 7;
+        if (false) module.exports.absent = true;
+        // module.exports.notReal = true;
+        "#,
+    );
+    f.write(
+        "main.mjs",
+        r#"
+        import legacy, { read, value, absent } from './legacy.cjs';
+        if (read() !== 42 || value !== 7 || absent !== undefined) throw Error('named imports');
+        legacy.value = 8;
+        if (value !== 7) throw Error('synthetic binding must be a snapshot');
+        const namespace = await import('./legacy.cjs');
+        if (namespace.default !== legacy || 'notReal' in namespace) throw Error('CJS namespace');
+        "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn esm_dynamic_imports_and_shared_cache() {
     let f = Fixture::new();
     f.write(
