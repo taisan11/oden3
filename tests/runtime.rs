@@ -745,6 +745,7 @@ fn http_request_honors_pre_aborted_and_in_flight_signals() {
         let received = 0;
         const server = http.createServer((req) => {
           check(++received === 1 && req.url === '/live', 'only live request reaches server');
+          req.socket.once('end', () => req.socket.end());
           controller.abort(cause);
         });
         function checkAbort(err) {
