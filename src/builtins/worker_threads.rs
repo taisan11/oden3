@@ -48,6 +48,15 @@ pub struct Workers {
     controls: Arc<Mutex<HashMap<u32, Arc<WorkerControl>>>>,
 }
 
+impl Drop for Workers {
+    fn drop(&mut self) {
+        let controls: Vec<_> = self.controls.lock().unwrap().values().cloned().collect();
+        for control in controls {
+            control.terminate();
+        }
+    }
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
