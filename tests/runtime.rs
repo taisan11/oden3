@@ -1240,6 +1240,12 @@ fn package_exports_and_scoped_module_types() {
         assert.equal((await import('pkg')).default, 42);
         try { await import('pkg/features/private'); assert.fail(); }
         catch (error) { assert.equal(error.code, 'ERR_PACKAGE_PATH_NOT_EXPORTED'); }
+        assert.throws(() => import.meta.resolve('pkg/features/private'), (error) =>
+          error instanceof TypeError &&
+          error.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' &&
+          error.message.startsWith('Package subpath ./features/private is not exported by '));
+        assert.throws(() => import.meta.resolve('pkg/invalid'), (error) =>
+          error instanceof TypeError && error.code === 'ERR_INVALID_PACKAGE_TARGET');
         console.log('package esm ok');
     "#,
     );
