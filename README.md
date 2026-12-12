@@ -59,7 +59,7 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | known_issues | 19 | 0 | 0 | 1 | 1 | 15 | 2 |
 | message | 11 | 5 | 3 | 3 | 0 | 0 | 0 |
 | module-hooks | 62 | 42 | 16 | 4 | 0 | 0 | 0 |
-| parallel | 5,376 | 899 | 2,069 | 1,176 | 1,232 | 0 | 0 |
+| parallel | 5,376 | 898 | 2,070 | 1,176 | 1,232 | 0 | 0 |
 | pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
 | pummel | 71 | 9 | 39 | 4 | 19 | 0 | 0 |
 | report | 22 | 0 | 17 | 5 | 0 | 0 | 0 |
@@ -74,7 +74,7 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | wasi | 27 | 0 | 27 | 0 | 0 | 0 | 0 |
 | wasm-allocation | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | wpt | 26 | 0 | 23 | 1 | 2 | 0 | 0 |
-| **Recorded baseline total** | **6,424** | **1,128** | **2,532** | **1,306** | **1,441** | **15** | **2** |
+| **Recorded baseline total** | **6,424** | **1,127** | **2,533** | **1,306** | **1,441** | **15** | **2** |
 
 The ESM loader supports JSON import attributes, JavaScript and JSON data URLs, distinct file URL query/fragment identities, and statically detected CommonJS named exports. `module.registerHooks()` supports synchronous resolve/load chains for import and require, including hook redirects, virtual modules, and deregistration. Require can load synchronous ESM through hooks; without hooks, the previous `ERR_REQUIRE_ESM` behavior remains. Asynchronous `module.register()` hooks and WASM imports are not implemented. Only the two module-suite baselines were refreshed.
 

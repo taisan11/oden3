@@ -1864,7 +1864,7 @@ parallel/test-http-invalid-te.js	FAIL	assertion-mismatch
 parallel/test-http-invalidheaderfield2.js	BLOCKED	unsupported-cli-flags
 parallel/test-http-is-valid-header.js	FAIL	missing-api-or-behavior
 parallel/test-http-keep-alive-close-on-header.js	FAIL	missing-api-or-behavior
-parallel/test-http-keep-alive-drop-requests.js	FAIL	assertion-mismatch
+parallel/test-http-keep-alive-drop-requests.js	FAIL	nonzero-exit
 parallel/test-http-keep-alive-max-requests.js	FAIL	nonzero-exit
 parallel/test-http-keep-alive-timeout.js	FAIL	assertion-mismatch
 parallel/test-http-keep-alive.js	FAIL	missing-api-or-behavior
@@ -1986,6 +1986,7 @@ parallel/test-http-server-headers-timeout-keepalive.js	FAIL	assertion-mismatch
 parallel/test-http-server-headers-timeout-pipelining.js	FAIL	assertion-mismatch
 parallel/test-http-server-incomingmessage-destroy.js	FAIL	assertion-mismatch
 parallel/test-http-server-keep-alive-defaults.js	FAIL	assertion-mismatch
+parallel/test-http-server-keep-alive-max-requests-null.js	FAIL	nonzero-exit
 parallel/test-http-server-keep-alive-timeout.js	FAIL	missing-api-or-behavior
 parallel/test-http-server-keepalive-end.js	FAIL	nonzero-exit
 parallel/test-http-server-multiheaders.js	FAIL	assertion-mismatch
