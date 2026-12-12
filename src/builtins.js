@@ -916,7 +916,17 @@
         };
       }
     }
+    function writeStreamChunk(chunk) {
+      return ArrayBuffer.isView(chunk) && !(chunk instanceof Uint8Array)
+        ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength) : chunk;
+    }
     class WriteStream extends Writable {
+      write(chunk, encoding, callback) {
+        return super.write(writeStreamChunk(chunk), encoding, callback);
+      }
+      end(chunk, encoding, callback) {
+        return super.end(writeStreamChunk(chunk), encoding, callback);
+      }
       constructor(name, options = {}) {
         if (typeof options === 'string') options = { encoding: options };
         const start = options.start === undefined ? null : fileNumber('start', options.start);

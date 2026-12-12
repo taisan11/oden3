@@ -1588,6 +1588,28 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
 }
 
 #[test]
+fn filesystem_write_stream_accepts_array_buffer_views() {
+    let output = Fixture::new().check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const { finished } = require('node:stream/promises');
+      (async () => {
+        const bytes = Uint8Array.of(0, 1, 2, 3, 4);
+        const sink = fs.createWriteStream('output');
+        const complete = finished(sink);
+        sink.write(new Uint16Array(bytes.buffer, 2, 1));
+        sink.end(new DataView(bytes.buffer, 1, 2));
+        await complete;
+        assert.deepStrictEqual([...fs.readFileSync('output')], [2, 3, 1, 2]);
+        console.log('binary views ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "binary views ok\n");
+}
+
+#[test]
 fn filesystem_streams_pipe_ranges_and_close() {
     let f = Fixture::new();
     f.write("source", "0123456789");
