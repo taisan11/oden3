@@ -1287,11 +1287,16 @@ fn node_test_suite_timeout_does_not_start_queued_children() {
         });
         "#,
     );
-    let output = f.run(&["--test", "suite-timeout.js"]);
+    let output = f.run(&["--test", "--test-reporter=tap", "suite-timeout.js"]);
     assert_eq!(output.status.code(), Some(1));
     let report = stdout(&output);
     assert!(report.contains("suite cleanup") && report.contains("test timed out after 20ms"));
     assert!(!report.contains("ran queued body"), "{report}");
+    assert!(report.contains("not ok 1 - queued case"), "{report}");
+    assert!(
+        report.contains("failureType: 'cancelledByParent'"),
+        "{report}"
+    );
 }
 
 #[test]

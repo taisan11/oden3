@@ -685,20 +685,37 @@
   function scheduler(entry) {
     const limit = concurrency(entry);
     const waiting = [];
+    const { signal } = entry.controller;
     let active = 0;
+    function cancel(child) {
+      report('start', child);
+      reportResult(child, { error: testError('test did not finish before its parent and was cancelled',
+        'cancelledByParent') }, process.hrtime.bigint());
+    }
+    signal.addEventListener('abort', () => {
+      for (const { child, resolve } of waiting.splice(0)) {
+        cancel(child);
+        resolve();
+      }
+    }, { once: true });
     function start() {
       if (active >= limit || waiting.length === 0) return;
-      const { work, resolve } = waiting.shift();
+      const { child, work, resolve } = waiting.shift();
       active++;
       resolve(Promise.resolve().then(() => {
-        if (!entry.controller.signal.aborted) return work();
+        return signal.aborted ? cancel(child) : work();
       }).finally(() => {
         active--;
         start();
       }));
     }
-    return (work) => new Promise((resolve) => {
-      waiting.push({ work, resolve });
+    return (child, work) => new Promise((resolve) => {
+      if (signal.aborted) {
+        cancel(child);
+        resolve();
+        return;
+      }
+      waiting.push({ child, work, resolve });
       start();
     });
   }
@@ -762,7 +779,7 @@
       const child = initialize(parse(...args), entry);
       record();
       report('enqueue', child);
-      const completion = enqueue(async () => {
+      const completion = enqueue(child, async () => {
         before ??= runHooks(entry, 'before');
         await before;
         await execute(child);
@@ -865,7 +882,7 @@
         await withTimeout(async () => {
           await runHooks(entry, 'before');
           const enqueue = scheduler(entry);
-          await Promise.all(entry.tests.map(child => enqueue(() => execute(child))));
+          await Promise.all(entry.tests.map(child => enqueue(child, () => execute(child))));
         }, entry.options.timeout, error => entry.controller.abort(error));
       } else {
         const work = setupTest(entry);
