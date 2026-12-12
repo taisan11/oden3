@@ -583,8 +583,9 @@
   };
   builtins.https = moduleFor('https:', HttpsAgent, httpsAgent);
   let useProxy = process.env.NODE_USE_ENV_PROXY === '1';
-  for (const flag of process.execArgv) {
-    if (flag === '-e' || flag === '--eval') break;
+  for (let i = 0; i < process.execArgv.length; i++) {
+    const flag = process.execArgv[i];
+    if (flag === '-e' || flag === '--eval') { i++; continue; }
     if (flag === '--use-env-proxy') useProxy = true;
     if (flag === '--no-use-env-proxy') useProxy = false;
   }

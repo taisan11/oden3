@@ -576,7 +576,7 @@ fn run(
                 continue;
             }
             if entry_promise.is_some_and(|promise| promise.state() == v8::PromiseState::Pending) {
-                eprintln!("Unsettled top-level await in {}", entry?);
+                eprintln!("Unsettled top-level await in {entry}");
                 return Some(13);
             }
             return Some(step.call(scope, nil, &[exit])?.uint32_value(scope)? as u8);
