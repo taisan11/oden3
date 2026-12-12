@@ -902,6 +902,12 @@ fn buffer_writes_searches_and_swaps() {
       assert.strictEqual(buf.toString('utf-16le', 2, 5), 'ø');
       assert.strictEqual(Buffer.from('\ud800', 'utf16le').toString('ucs2'), '\ud800');
       assert.strictEqual(Buffer.from(' YW-J_ g=ignored', 'base64').toString('base64url'), 'YW-J_g');
+      class Packet extends Buffer {}
+      for (const [input, encoding] of [['hello', 'utf8'], ['68656c6c6f', 'hex'], ['aGVsbG8=', 'base64']]) {
+        const packet = Packet.from(input, encoding);
+        assert.strictEqual(Object.getPrototypeOf(packet), Packet.prototype);
+        assert.strictEqual(packet.toString(), 'hello');
+      }
       const word = Buffer.from('abba', 'ucs2');
       assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
       assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);

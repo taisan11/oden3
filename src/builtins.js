@@ -253,7 +253,7 @@
       if (typeof value === 'string') {
         const encoding = encodingName(typeof encodingOrOffset === 'string' && encodingOrOffset ? encodingOrOffset : 'utf8');
         const bytes = host('buffer', 'encode', value, encoding);
-        return new Buffer(bytes.buffer);
+        return new this(bytes.buffer);
       }
       if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Buffer(value, encodingOrOffset, length);
       if (value === null || typeof value !== 'object') throw new TypeError('Invalid Buffer input');
