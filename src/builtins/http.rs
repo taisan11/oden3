@@ -211,7 +211,9 @@ pub fn dispatch<'s>(
                         Ok(Err(err)) => return Err(err.to_string()),
                         Err(_) => return Err("Request read timed out".into()),
                     };
-                    streams.lock().unwrap().insert(stream_id, stream);
+                    if !req_bytes.is_empty() {
+                        streams.lock().unwrap().insert(stream_id, stream);
+                    }
                     Ok::<Vec<u8>, String>(req_bytes)
                 },
                 |scope, result| match result {
