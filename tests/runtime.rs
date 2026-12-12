@@ -1831,6 +1831,41 @@ fn zlib_one_shot_info_returns_buffer_and_finished_engine() {
 }
 
 #[test]
+fn zlib_async_info_callback_can_observe_engine_close() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const z = require('node:zlib');
+      (async () => {
+        for (const compress of [z.brotliCompress, z.gzip]) {
+          for (const options of [
+            { info: true },
+            { info: true, autoDestroy: false },
+            { info: true, emitClose: false },
+          ]) {
+            await new Promise((resolve, reject) => {
+              compress('close ordering', options, (error, { engine } = {}) => {
+                if (error) return reject(error);
+                assert.strictEqual(engine.closed, true);
+                assert.strictEqual(engine.destroyed, true);
+                const events = ['callback'];
+                engine.on('close', () => events.push('close'));
+                setImmediate(() => {
+                  assert.deepStrictEqual(events, options.emitClose === false ? ['callback'] : ['callback', 'close']);
+                  resolve();
+                });
+              });
+            });
+          }
+        }
+        console.log('zlib close ordering ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "zlib close ordering ok\n");
+}
+
+#[test]
 fn inflate_ends_after_one_zero_watermark_read() {
     let output = Fixture::new().check(
         r#"
