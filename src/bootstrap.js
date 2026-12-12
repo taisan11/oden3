@@ -56,6 +56,7 @@
 
   const cache = Object.create(null);
   let main;
+  let globalPaths;
   const readText = (filename) => host('decode', host('read', filename));
   const isFile = (filename) => host('kind', filename) === 1;
   const isDirectory = (filename) => host('kind', filename) === 2;
@@ -199,9 +200,9 @@
     if (own?.pkg?.name === name && own.pkg.exports != null) {
       return packageExport(own.pkg.exports, subpath, own.dir, mode);
     }
-    for (const dir of ancestors(dirname)) {
-      if (path.basename(dir) === 'node_modules') continue;
-      const root = path.join(dir, 'node_modules');
+    const roots = nodeModulePaths(dirname);
+    if (mode === 'require') roots.push(...globalPaths);
+    for (const root of roots) {
       const folder = path.join(root, name);
       const pkg = manifest(folder);
       if (pkg?.exports != null) return packageExport(pkg.exports, subpath, folder, mode);
@@ -212,11 +213,39 @@
       if (found) return found;
     }
   }
+  function nodeModulePaths(dirname) {
+    return Array.from(ancestors(path.resolve(dirname)))
+      .filter((dir) => path.basename(dir) !== 'node_modules')
+      .map((dir) => path.join(dir, 'node_modules'));
+  }
+  function isBuiltin(request) {
+    return typeof request === 'string' &&
+      Object.hasOwn(builtins, request.startsWith('node:') ? request.slice(5) : request);
+  }
+  function isRelative(request) {
+    return request === '.' || request === '..' || request.startsWith('./') || request.startsWith('../');
+  }
+  function lookupPaths(request, dirname) {
+    if (isBuiltin(request)) return null;
+    if (isRelative(request)) return [dirname || '.'];
+    return dirname ? [...nodeModulePaths(dirname), ...globalPaths] : globalPaths.slice();
+  }
+  function validateRequest(request) {
+    if (typeof request === 'string') return;
+    const received = request == null ? String(request) :
+      typeof request === 'object' ? 'an instance of ' + (request.constructor?.name || 'Object') :
+      'type ' + typeof request + ' (' + builtins.util.inspect(request) + ')';
+    throw Object.assign(new TypeError('The "request" argument must be of type string. Received ' + received),
+      { code: 'ERR_INVALID_ARG_TYPE' });
+  }
   function resolve(request, dirname) {
-    if (typeof request !== 'string' || request.length === 0) throw new TypeError('require expects a nonempty string');
+    validateRequest(request);
+    if (!request) {
+      throw Object.assign(new TypeError("The argument 'id' must be a non-empty string. Received ''"),
+        { code: 'ERR_INVALID_ARG_VALUE' });
+    }
     const prefixed = request.startsWith('node:');
-    const builtin = prefixed ? request.slice(5) : request;
-    if (Object.hasOwn(builtins, builtin)) return request;
+    if (isBuiltin(request)) return request;
     if (prefixed) {
       const error = new Error('No such built-in module: ' + request);
       error.code = 'ERR_UNKNOWN_BUILTIN_MODULE';
@@ -224,10 +253,9 @@
     }
 
     let found;
-    const relative = request === '.' || request === '..' || request.startsWith('./') || request.startsWith('../');
     const candidate = (filename) =>
       (!request.endsWith('/') && loadAsFile(filename)) || loadAsDirectory(filename);
-    if (relative || path.isAbsolute(request)) {
+    if (isRelative(request) || path.isAbsolute(request)) {
       found = candidate(path.resolve(dirname, request));
     } else {
       found = resolvePackage(request, dirname, 'require', candidate);
@@ -238,6 +266,54 @@
     throw error;
   }
 
+  function makeRequire(dirname, parent) {
+    const require = (request) => {
+      const id = resolve(request, dirname);
+      if (!path.isAbsolute(id)) return builtins[id.startsWith('node:') ? id.slice(5) : id];
+      return load(id, parent, false);
+    };
+    require.resolve = (request) => resolve(request, dirname);
+    require.resolve.paths = (request) => {
+      validateRequest(request);
+      return lookupPaths(request, dirname);
+    };
+    require.cache = cache;
+    require.main = main;
+    return require;
+  }
+
+  function createRequire(filename) {
+    const { URL, fileURLToPath } = builtins.url;
+    let local = filename;
+    try {
+      if (filename instanceof URL || (typeof filename === 'string' && filename.startsWith('file:'))) {
+        local = fileURLToPath(filename);
+      }
+      if (typeof local === 'string' && path.isAbsolute(local)) {
+        return makeRequire(local.endsWith('/') ? local : path.dirname(local));
+      }
+    } catch {}
+    throw Object.assign(new TypeError("The argument 'filename' must be a file URL object, file URL " +
+      'string, or absolute path string. Received ' + builtins.util.inspect(filename)),
+      { code: 'ERR_INVALID_ARG_VALUE' });
+  }
+  const moduleBuiltin = {
+    createRequire, isBuiltin,
+    _nodeModulePaths: nodeModulePaths,
+    _resolveLookupPaths: (request, parent) => lookupPaths(request, parent?.path),
+    _stat(filename) {
+      const kind = host('kind', filename);
+      return kind === 0 ? -2 : kind - 1;
+    },
+    _initPaths() {
+      globalPaths = (process.env.NODE_PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
+      moduleBuiltin.globalPaths = globalPaths.slice();
+    },
+  };
+  builtins.module = moduleBuiltin;
+  moduleBuiltin.builtinModules = Object.keys(builtins).sort();
+  moduleBuiltin._initPaths();
+
   function load(filename, parent, isMain = !parent) {
     if (Object.hasOwn(cache, filename)) return cache[filename].exports;
     const dirname = path.dirname(filename);
@@ -247,14 +323,7 @@
     if (isMain) main = module;
     if (parent) parent.children.push(module);
     cache[filename] = module;
-    const require = (request) => {
-      const id = resolve(request, dirname);
-      if (!path.isAbsolute(id)) return builtins[id.startsWith('node:') ? id.slice(5) : id];
-      return load(id, module);
-    };
-    require.resolve = (request) => resolve(request, dirname);
-    require.cache = cache;
-    require.main = main;
+    const require = makeRequire(dirname, module);
     module.require = require;
     try {
       if (filename.endsWith('.json')) {

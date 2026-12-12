@@ -25,7 +25,7 @@ General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **66/486 fixtures pass** (49/388 Node.js, 17/98 Bun). The remaining 420 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **73/486 fixtures pass** (56/388 Node.js, 17/98 Bun). The remaining 413 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ## 対応範囲 / Supported subset
 
@@ -34,6 +34,7 @@ Baseline: **66/486 fixtures pass** (49/388 Node.js, 17/98 Bun). The remaining 42
 - Packages: CommonJS and ESM honor `package.json` `exports` for package names, including exact and wildcard subpaths, package self-reference, and the `node`, `require`, `import`, and `default` conditions. Without `exports`, package roots use `main` or an index file. `.cjs` always loads as CommonJS.
 - Builtins accept bare and `node:` names:
   - `console`: `log`, `info`, `warn`, `error`.
+  - `module`: `createRequire` from absolute paths and file URLs, `isBuiltin`, and the list of builtins implemented by oden3. CommonJS also exposes `require.resolve.paths` and searches `NODE_PATH` after local `node_modules`.
   - `process`: `argv`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, and `stdout.write` / `stderr.write`. Changing `env` affects the JavaScript object only.
   - `path` (`path/posix`): POSIX path operations, with a basic `path.win32` / `path/win32` for Windows-style strings.
   - `fs`: `readFileSync`, `writeFileSync`, `existsSync`, callback-style `exists`, `readdirSync`, `mkdirSync`, and `statSync`. The existence checks also accept file URLs. `fs.promises` / `fs/promises` provide `readFile` and `writeFile` using a background worker. Other operations use string paths; options are limited.

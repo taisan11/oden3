@@ -17,6 +17,12 @@ node	node/parallel/test-events-listener-count-with-listener.js
 node	node/parallel/test-fs-exists.js
 node	node/parallel/test-fs-read-file-sync-hostname.js
 node	node/parallel/test-module-cache.js
+node	node/parallel/test-module-create-require-multibyte.js
+node	node/parallel/test-module-create-require.js
+node	node/parallel/test-module-globalpaths-nodepath.js
+node	node/parallel/test-module-nodemodulepaths.js
+node	node/parallel/test-module-relative-lookup.js
+node	node/parallel/test-module-stat.js
 node	node/parallel/test-path-basename.js
 node	node/parallel/test-path-extname.js
 node	node/parallel/test-path-isabsolute.js
@@ -32,6 +38,7 @@ node	node/parallel/test-process-env-delete.js
 node	node/parallel/test-process-env-windows-error-reset.js
 node	node/parallel/test-querystring-maxKeys-non-finite.js
 node	node/parallel/test-querystring-multichar-separator.js
+node	node/parallel/test-require-dot.js
 node	node/parallel/test-require-empty-main.js
 node	node/parallel/test-require-invalid-package.js
 node	node/parallel/test-require-nul.js

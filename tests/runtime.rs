@@ -73,6 +73,35 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn module_builtin_create_require() {
+    let f = Fixture::new();
+    f.write("peer/value.js", "module.exports = { id: 42 };");
+    f.write("extra/shared/index.js", "module.exports = 'shared';");
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const mod = require('node:module');
+      const { pathToFileURL } = require('node:url');
+      const path = require('node:path');
+      const target = path.join(__dirname, 'peer', '日本語.js');
+      const req = mod.createRequire(pathToFileURL(target));
+      assert.strictEqual(req('./value'), require('./peer/value'));
+      assert.strictEqual(req.cache, require.cache);
+      assert.strictEqual(req.main, require.main);
+      assert.deepStrictEqual(req.resolve.paths('./value'), [path.dirname(target)]);
+      assert.strictEqual(req.resolve.paths('node:fs'), null);
+      assert.strictEqual(mod.isBuiltin('node:module'), true);
+      assert.strictEqual(mod.isBuiltin('node:nonexistent'), false);
+      assert.throws(() => mod.createRequire('./relative.js'), { code: 'ERR_INVALID_ARG_VALUE' });
+      process.env.NODE_PATH = path.join(__dirname, 'extra');
+      mod._initPaths();
+      assert.strictEqual(req('shared'), 'shared');
+      assert.strictEqual(mod.globalPaths[0], process.env.NODE_PATH);
+    "#,
+    );
+}
+
+#[test]
 fn small_node_builtins() {
     let f = Fixture::new();
     f.check(r#"

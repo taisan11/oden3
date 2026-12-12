@@ -123,30 +123,24 @@ node	node/parallel/test-fs-write-file-sync.js	missing-builtin-or-dependency	Erro
 node	node/parallel/test-fs-write-sync-optional-params.js	upstream-harness	TypeError: common.mustNotMutateObjectDeep is not a function
 node	node/parallel/test-fs-write-sync.js	missing-api	TypeError: fs.openSync is not a function
 node	node/parallel/test-fs-writev-sync.js	missing-api	TypeError: fs.openSync is not a function
-node	node/parallel/test-module-builtin.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
+node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-children.js	missing-fixture	exit status: 1
 node	node/parallel/test-module-circular-dependency-warning.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-circular-symlinks.js	missing-api	TypeError: fs.symlinkSync is not a function
-node	node/parallel/test-module-create-require-multibyte.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
-node	node/parallel/test-module-create-require.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
-node	node/parallel/test-module-globalpaths-nodepath.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
-node	node/parallel/test-module-isBuiltin.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
+node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-loading-deprecated.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-loading-error.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-module-loading-globalpaths.js	behavior-mismatch	TypeError: Cannot destructure property 'COPYFILE_FICLONE' of 'fs.constants' as it is undefined.
 node	node/parallel/test-module-main-extension-lookup.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-module-main-fail.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-module-main-preserve-symlinks-fail.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-module-multi-extensions.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
-node	node/parallel/test-module-nodemodulepaths.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
+node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
 node	node/parallel/test-module-parent-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-parent-setter-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-prototype-mutation.js	missing-builtin-or-dependency	Error: Cannot find module 'diagnostics_channel' from
 node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
-node	node/parallel/test-module-relative-lookup.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
 node	node/parallel/test-module-run-main-monkey-patch.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-module-setsourcemapssupport.js	missing-builtin-or-dependency	Error: No such built-in module: node:module
-node	node/parallel/test-module-stat.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
+node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
 node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
 node	node/parallel/test-module-symlinked-peer-modules.js	missing-api	TypeError: fs.symlinkSync is not a function
 node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
@@ -258,7 +252,6 @@ node	node/parallel/test-querystring-escape.js	behavior-mismatch	URIError: URI ma
 node	node/parallel/test-querystring.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-require-cache.js	missing-fixture	Error: Cannot find module '../fixtures/semicolon' from
 node	node/parallel/test-require-delete-array-iterator.js	missing-api	TypeError: value.split is not a function or its return value is not iterable
-node	node/parallel/test-require-dot.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
 node	node/parallel/test-require-enoent-dir.js	missing-api	TypeError: fs.rmSync is not a function
 node	node/parallel/test-require-exceptions.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-require-extension-over-directory.js	behavior-mismatch	AssertionError: test-require-extension-over-directory failed to import fixture requirements
@@ -272,7 +265,7 @@ node	node/parallel/test-require-mjs.js	missing-fixture	AssertionError: Error: Ca
 node	node/parallel/test-require-node-prefix.js	behavior-mismatch	AssertionError: {
 node	node/parallel/test-require-resolve-invalid-paths.js	missing-fixture	AssertionError: Error: Cannot find module '.' from
 node	node/parallel/test-require-resolve-opts-paths-relative.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-require-resolve.js	missing-builtin-or-dependency	Error: Cannot find module 'module' from
+node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
 node	node/parallel/test-timers-active.js	missing-api	TypeError: active is not a function
 node	node/parallel/test-timers-clearImmediate-als.js	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
@@ -357,7 +350,7 @@ direct	bun/fs/fs.test.ts	typescript	SyntaxError: Cannot use import statement out
 direct	bun/fs/glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/fs/promises.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'tempDirWithFiles
 bun-esm	bun/module/module-sourcemap.test.js	module-interop	ReferenceError: require is not defined
-bun-esm	bun/module/node-module-module.test.js	missing-builtin-or-dependency	Error: Cannot import module 'module' from
+bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'bunEnv
 direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/os/os.test.js	module-interop	SyntaxError: The requested module 'fs' does not provide an export named 'realpathSync
