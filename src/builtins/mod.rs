@@ -14,6 +14,8 @@ pub mod zlib;
 use v8::{Local, PinScope, Value};
 
 type ByteResult = Result<Vec<u8>, (&'static str, String)>;
+type Finish<T> =
+    for<'a> fn(&mut PinScope<'a, '_>, T) -> Option<Result<Local<'a, Value>, Local<'a, Value>>>;
 
 fn byte_result<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -38,21 +40,29 @@ fn byte_job<'s>(
     asynchronous: bool,
     job: impl FnOnce() -> ByteResult + Send + 'static,
 ) -> Option<Local<'s, Value>> {
+    blocking_job(scope, asynchronous, job, byte_result)
+}
+
+fn blocking_job<'s, T: Send + 'static>(
+    scope: &mut PinScope<'s, '_>,
+    asynchronous: bool,
+    job: impl FnOnce() -> T + Send + 'static,
+    finish: Finish<T>,
+) -> Option<Local<'s, Value>> {
     if asynchronous {
         let resolver = v8::PromiseResolver::new(scope)?;
         let global = v8::Global::new(scope, resolver);
         scope.get_slot_mut::<crate::Runtime>()?.io.submit(
             global,
-            async move {
-                tokio::task::spawn_blocking(job)
-                    .await
-                    .unwrap_or_else(|error| Err(("ERR_OPERATION_FAILED", error.to_string())))
+            async move { (tokio::task::spawn_blocking(job).await, finish) },
+            |scope, (result, finish)| match result {
+                Ok(result) => finish(scope, result),
+                Err(error) => byte_result(scope, Err(("ERR_OPERATION_FAILED", error.to_string()))),
             },
-            byte_result,
         );
         return Some(resolver.get_promise(scope).into());
     }
-    match byte_result(scope, job())? {
+    match finish(scope, job())? {
         Ok(value) => Some(value),
         Err(error) => {
             scope.throw_exception(error);

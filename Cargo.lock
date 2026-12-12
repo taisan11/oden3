@@ -1082,6 +1082,7 @@ dependencies = [
 name = "oden3"
 version = "0.1.0"
 dependencies = [
+ "brotli",
  "encoding_rs",
  "flate2",
  "getrandom 0.4.4",

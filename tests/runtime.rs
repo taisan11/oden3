@@ -1704,6 +1704,234 @@ fn decompression_accepts_node_compatible_trailing_bytes() {
 }
 
 #[test]
+fn brotli_compression_sync_async_and_streaming() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const z = require('node:zlib');
+      const { Readable, Writable } = require('node:stream');
+      const { pipeline } = require('node:stream/promises');
+      const { promisify } = require('node:util');
+      (async () => {
+        const input = Buffer.from('Brotli compresses UTF-8: Ω 🦀\n'.repeat(512));
+        const c = z.constants;
+        const params = {
+          [c.BROTLI_PARAM_QUALITY]: 3, [c.BROTLI_PARAM_LGWIN]: 16,
+          [c.BROTLI_PARAM_MODE]: c.BROTLI_MODE_TEXT, [c.BROTLI_PARAM_SIZE_HINT]: input.length,
+        };
+        const options = { params };
+        const compressed = z.brotliCompressSync(input, options);
+        assert(compressed.length < input.length);
+        assert.deepStrictEqual(z.brotliDecompressSync(compressed), input);
+        assert.deepStrictEqual(await promisify(z.brotliDecompress)(await promisify(z.brotliCompress)(input, options)), input);
+        assert.deepStrictEqual(await z.brotliDecompress(await z.brotliCompress(input, options)), input);
+        assert.throws(() => z.brotliDecompressSync(compressed.subarray(0, -1)), { code: 'Z_BUF_ERROR' });
+        await assert.rejects(z.brotliDecompress(compressed, { maxOutputLength: 8 }), { code: 'ERR_BUFFER_TOO_LARGE' });
+        assert.throws(() => z.brotliCompressSync(input, { maxOutputLength: 1 }), { code: 'ERR_BUFFER_TOO_LARGE' });
+        assert.throws(() => z.createBrotliCompress({ params: { 1000: 0 } }), { code: 'ERR_BROTLI_INVALID_PARAM' });
+        for (const [source, ...stages] of [
+          [[input.subarray(0, 1024), input.subarray(1024)], z.createBrotliCompress(options), z.createBrotliDecompress()],
+          [Array.from(compressed, byte => Buffer.of(byte)), z.createBrotliDecompress()],
+        ]) {
+          const output = [];
+          await pipeline(Readable.from(source), ...stages,
+            new Writable({ write(chunk, encoding, callback) { output.push(chunk); callback(); } }));
+          assert.deepStrictEqual(Buffer.concat(output), input);
+        }
+        console.log('Brotli ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "Brotli ok\n");
+}
+
+#[test]
+fn brotli_decoder_flush_drains_output_without_finishing() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { once } = require('node:events');
+      const z = require('node:zlib');
+      (async () => {
+        const input = Buffer.from('hello world '.repeat(2000));
+        const encoder = z.createBrotliCompress();
+        const decoder = z.createBrotliDecompress();
+        const chunks = [];
+        encoder.pipe(decoder);
+        decoder.on('data', chunk => chunks.push(chunk));
+        encoder.write(input);
+        await new Promise(resolve => encoder.flush(resolve));
+        await new Promise(resolve => decoder.flush(resolve));
+        assert.deepStrictEqual(Buffer.concat(chunks), input);
+        const ended = once(decoder, 'end');
+        encoder.end();
+        await ended;
+        assert.deepStrictEqual(Buffer.concat(chunks), input);
+        console.log('Brotli flush ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "Brotli flush ok\n");
+}
+
+#[test]
+fn zlib_stream_constructors_ignore_encoding() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { once } = require('node:events');
+      const z = require('node:zlib');
+      (async () => {
+        for (const [create, decompress] of [
+          [z.createBrotliCompress, z.brotliDecompressSync],
+          [z.createGzip, z.gunzipSync],
+        ]) {
+          const stream = create({ encoding: 'utf8' });
+          const chunks = [];
+          stream.on('data', chunk => {
+            assert(Buffer.isBuffer(chunk));
+            chunks.push(chunk);
+          });
+          const ended = once(stream, 'end');
+          stream.end('binary output');
+          await ended;
+          assert.strictEqual(decompress(Buffer.concat(chunks)).toString(), 'binary output');
+        }
+        console.log('binary zlib streams ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "binary zlib streams ok\n");
+}
+
+#[test]
+fn zlib_one_shot_info_returns_buffer_and_finished_engine() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { promisify } = require('node:util');
+      const z = require('node:zlib');
+      (async () => {
+        const options = { info: true };
+        const input = Buffer.from('zlib info');
+        const name = type => type[0].toLowerCase() + type.slice(1);
+        const check = (result, type, consumed) => {
+          assert(Buffer.isBuffer(result.buffer));
+          assert(result.engine instanceof z[type]);
+          assert.strictEqual(result.engine.bytesWritten, consumed);
+          assert.strictEqual(result.engine._closed, true);
+          return result.buffer;
+        };
+        for (const [enc, dec, suffix] of [
+          ['BrotliCompress', 'BrotliDecompress', 1],
+          ['Deflate', 'Inflate', 1],
+          ['DeflateRaw', 'InflateRaw', 1],
+          ['Gzip', 'Gunzip', 0],
+        ]) {
+          const compressed = check(z[name(enc) + 'Sync'](input, options), enc, input.length);
+          const padded = Buffer.concat([compressed, Buffer.alloc(3, suffix)]);
+          assert.deepStrictEqual(check(z[name(dec) + 'Sync'](padded, options), dec, compressed.length), input);
+          const asyncResult = await promisify(z[name(enc)])(input, options);
+          assert.strictEqual(asyncResult.engine.readableEnded, true);
+          assert.deepStrictEqual(check(asyncResult, enc, input.length), compressed);
+          assert.deepStrictEqual(check(await promisify(z[name(dec)])(padded, options), dec, compressed.length), input);
+        }
+        assert.deepStrictEqual(check(await z.brotliCompress(input, options), 'BrotliCompress', input.length),
+          z.brotliCompressSync(input));
+        console.log('zlib info ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "zlib info ok\n");
+}
+
+#[test]
+fn zlib_async_info_callback_can_observe_engine_close() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const z = require('node:zlib');
+      (async () => {
+        for (const compress of [z.brotliCompress, z.gzip]) {
+          for (const options of [
+            { info: true },
+            { info: true, autoDestroy: false },
+            { info: true, emitClose: false },
+          ]) {
+            await new Promise((resolve, reject) => {
+              compress('close ordering', options, (error, { engine } = {}) => {
+                if (error) return reject(error);
+                assert.strictEqual(engine.closed, true);
+                assert.strictEqual(engine.destroyed, true);
+                assert.strictEqual(engine.writableFinished, true);
+                const events = ['callback'];
+                engine.on('close', () => events.push('close'));
+                setImmediate(() => {
+                  assert.deepStrictEqual(events, options.emitClose === false ? ['callback'] : ['callback', 'close']);
+                  resolve();
+                });
+              });
+            });
+          }
+        }
+        console.log('zlib close ordering ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "zlib close ordering ok\n");
+}
+
+#[test]
+fn zlib_async_info_reports_destroy_errors_before_close() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const z = require('node:zlib');
+      (async () => {
+        for (const delayed of [false, true]) {
+          const failure = new Error('destroy failed');
+          const events = [];
+          await new Promise(resolve => {
+            z.brotliCompress('destroy hook', {
+              info: true,
+              destroy(error, done) {
+                if (delayed) setImmediate(() => done(failure));
+                else done(failure);
+              },
+            }, (error, result) => {
+              if (error) {
+                assert.strictEqual(error, failure);
+                assert.strictEqual(result, undefined);
+                events.push('error');
+                return;
+              }
+              events.push('success');
+              assert.strictEqual(result.engine.writableFinished, true);
+              result.engine.once('close', () => {
+                events.push('close');
+                resolve();
+              });
+            });
+          });
+          assert.deepStrictEqual(events, ['success', 'error', 'close']);
+        }
+        const compressed = Buffer.concat([z.brotliCompressSync('trailing'), Buffer.of(1)]);
+        await new Promise((resolve, reject) => {
+          z.brotliDecompress(compressed, { info: true }, (error, result) => {
+            if (error) return reject(error);
+            assert.strictEqual(result.buffer.toString(), 'trailing');
+            assert.strictEqual(result.engine.writableFinished, false);
+            result.engine.once('close', resolve);
+          });
+        });
+        console.log('zlib destroy ordering ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "zlib destroy ordering ok\n");
+}
+
+#[test]
 fn inflate_ends_after_one_zero_watermark_read() {
     let output = Fixture::new().check(
         r#"
