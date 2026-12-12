@@ -735,6 +735,38 @@ fn package_exports_and_scoped_module_types() {
 }
 
 #[test]
+fn buffer_numeric_methods_and_copy() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { Buffer, SlowBuffer } = require('node:buffer');
+      const storage = SlowBuffer(24);
+      const buffer = storage.subarray(2);
+      assert.strictEqual(buffer.writeUint16LE(0x1234), 2);
+      assert.strictEqual(buffer.readUInt16BE(), 0x3412);
+      assert.strictEqual(storage[2], 0x34);
+      assert.strictEqual(buffer.writeIntBE(-0x123456789a, 2, 5), 7);
+      assert.strictEqual(buffer.readIntBE(2, 5), -0x123456789a);
+      buffer.writeFloatBE(1.5, 7);
+      assert.strictEqual(buffer.readFloatBE(7), 1.5);
+      buffer.writeBigInt64LE(-0x123456789abcdefn, 11);
+      assert.strictEqual(buffer.readBigInt64LE(11), -0x123456789abcdefn);
+      assert.strictEqual(buffer.readBigUint64LE(11), 2n ** 64n - 0x123456789abcdefn);
+      assert.throws(() => buffer.writeUInt8(256), { code: 'ERR_OUT_OF_RANGE' });
+      assert.throws(() => buffer.readDoubleBE(20), { code: 'ERR_OUT_OF_RANGE' });
+      assert.throws(() => Buffer.alloc(1).readUInt32BE(), { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
+      const copied = Buffer.from([1, 2, 3, 4]);
+      assert.strictEqual(copied.copy(copied, 1, 0, 3), 3);
+      assert.deepStrictEqual([...copied], [1, 1, 2, 3]);
+      assert.strictEqual(copied.fill('cafe', 'hex').toString('hex'), 'cafecafe');
+      assert.strictEqual(copied.fill(copied.subarray(1, 3)).toString('hex'), 'fecafeca');
+      assert.strictEqual(Buffer.allocUnsafeSlow(2).length, 2);
+    "#,
+    );
+}
+
+#[test]
 fn buffer_inspect_and_assert_compatibility() {
     let f = Fixture::new();
     let output = f.check(r#"

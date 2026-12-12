@@ -295,6 +295,49 @@
         : 'type ' + typeof value + ' (' + inspect(value) + ')';
     return invalidArgument(name, expectation, received);
   }
+  function bufferRange(name, range, value) {
+    let received = String(value);
+    if ((typeof value === 'bigint' || Number.isInteger(value)) &&
+        (value > 2 ** 32 || value < -(2 ** 32))) {
+      received = received.replace(/(\d)(?=(?:\d{3})+$)/g, '$1_');
+    }
+    if (typeof value === 'bigint') received += 'n';
+    return Object.assign(new RangeError('The value of "' + name + '" is out of range. It must be ' +
+      range + '. Received ' + received), { code: 'ERR_OUT_OF_RANGE' });
+  }
+  function bufferInteger(value, name) {
+    if (typeof value !== 'number') throw invalidArgumentValue(name, 'of type number', value);
+    if (Math.floor(value) !== value) throw bufferRange(name, 'an integer', value);
+  }
+  function bufferBounds(buffer, offset, width) {
+    bufferInteger(offset, 'offset');
+    const max = buffer.length - width;
+    if (max < 0) throw Object.assign(new RangeError('Attempt to access memory outside buffer bounds'),
+      { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
+    if (offset < 0 || offset > max) throw bufferRange('offset', '>= 0 and <= ' + max, offset);
+  }
+  function bufferWidth(width) {
+    bufferInteger(width, 'byteLength');
+    if (width < 1 || width > 6) throw bufferRange('byteLength', '>= 1 and <= 6', width);
+  }
+  function bufferValue(value, width, signed, bigint = false) {
+    const bits = width * 8 - Number(signed);
+    const limit = bigint ? 1n << BigInt(bits) : 2 ** bits;
+    const min = signed ? -limit : bigint ? 0n : 0;
+    const max = bigint ? limit - 1n : limit - 1;
+    if (value >= min && value <= max || Number.isNaN(value)) return;
+    const n = bigint ? 'n' : '';
+    const power = '2' + n + ' ** ' + bits + n;
+    const range = width <= 4 ? '>= ' + min + ' and <= ' + max :
+      '>= ' + (signed ? '-(' + power + ')' : '0' + n) + ' and < ' + power;
+    throw bufferRange('value', range, value);
+  }
+  const kMaxLength = Number.MAX_SAFE_INTEGER;
+  function allocateBuffer(size) {
+    if (typeof size !== 'number') throw invalidArgumentValue('size', 'of type number', size);
+    if (!(size >= 0 && size <= kMaxLength)) throw bufferRange('size', '>= 0 and <= ' + kMaxLength, size);
+    return new Buffer(size);
+  }
   class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
       if (typeof value === 'string') {
@@ -326,6 +369,8 @@
       } else buffer.fill(fill);
       return buffer;
     }
+    static allocUnsafe(size) { return allocateBuffer(size); }
+    static allocUnsafeSlow(size) { return allocateBuffer(size); }
     static isBuffer(value) { return value instanceof Buffer; }
     static isEncoding(encoding) {
       return typeof encoding === 'string' && encoding !== '' && encodingName(encoding, false) !== undefined;
@@ -363,6 +408,43 @@
       if (!(other instanceof Uint8Array)) throw invalidArgumentValue('otherBuffer', 'an instance of Buffer or Uint8Array', other);
       return Buffer.compare(this, other) === 0;
     }
+    fill(value, offset = 0, end = this.length, encoding) {
+      if (typeof value === 'string') {
+        if (typeof offset === 'string') [offset, end, encoding] = [0, this.length, offset];
+        else if (typeof end === 'string') [end, encoding] = [this.length, end];
+      }
+      bufferInteger(offset, 'offset');
+      bufferInteger(end, 'end');
+      if (offset < 0 || offset > kMaxLength) throw bufferRange('offset', '>= 0 && <= ' + kMaxLength, offset);
+      if (end < 0 || end > this.length) throw bufferRange('end', '>= 0 && <= ' + this.length, end);
+      if (end <= offset) return this;
+      if (value === '') return super.fill(0, offset, end);
+      if (typeof value !== 'string' && !(value instanceof Uint8Array)) return super.fill(value, offset, end);
+      const pattern = Buffer.from(value, encoding);
+      if (!pattern.length) {
+        throw Object.assign(new TypeError("The argument 'value' is invalid. Received " + inspect(value)),
+          { code: 'ERR_INVALID_ARG_VALUE' });
+      }
+      for (let i = offset; i < end; i++) this[i] = pattern[(i - offset) % pattern.length];
+      return this;
+    }
+    copy(target, targetStart = 0, sourceStart = 0, sourceEnd = this.length) {
+      if (!(this instanceof Uint8Array)) throw invalidArgumentValue('source', 'an instance of Buffer or Uint8Array', this);
+      if (!(target instanceof Uint8Array)) throw invalidArgumentValue('target', 'an instance of Buffer or Uint8Array', target);
+      const integer = (value) => { const n = +value; return Number.isFinite(n) ? Math.trunc(n) : 0; };
+      targetStart = integer(targetStart);
+      sourceStart = integer(sourceStart);
+      sourceEnd = integer(sourceEnd);
+      if (targetStart < 0) throw bufferRange('targetStart', '>= 0', targetStart);
+      if (sourceStart < 0 || sourceStart > this.length) {
+        throw bufferRange('sourceStart', '>= 0 && <= ' + this.length, sourceStart);
+      }
+      if (sourceEnd < 0) throw bufferRange('sourceEnd', '>= 0', sourceEnd);
+      const count = Math.min(sourceEnd - sourceStart, this.length - sourceStart, target.length - targetStart);
+      if (count <= 0) return 0;
+      target.set(this.subarray(sourceStart, sourceStart + count), targetStart);
+      return count;
+    }
     toString(encoding, start = 0, end = this.length) {
       const bytes = this.subarray(Math.max(0, start), Math.max(0, end));
       const kind = encodingName(encoding);
@@ -380,6 +462,75 @@
     }
     slice(start, end) { return this.subarray(start, end); }
     toJSON() { return { type: 'Buffer', data: Array.from(this) }; }
+  }
+  function SlowBuffer(size) { return allocateBuffer(size); }
+  function addNumericPair(suffix, method, width, little, type, alias) {
+    const view = (buffer) => new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+    const get = DataView.prototype['get' + method];
+    const set = DataView.prototype['set' + method];
+    const read = function (offset = 0) {
+      bufferBounds(this, offset, width);
+      return get.call(view(this), offset, little);
+    };
+    const write = function (value, offset = 0) {
+      if (type === 'bigint') {
+        if (typeof value !== 'bigint') throw invalidArgumentValue('value', 'of type bigint', value);
+        bufferValue(value, width, method === 'BigInt64', true);
+      } else {
+        value = +value;
+        if (type === 'integer') bufferValue(value, width, method.startsWith('Int'));
+      }
+      bufferBounds(this, offset, width);
+      set.call(view(this), offset, value, little);
+      return offset + width;
+    };
+    defineBufferMethod('read' + suffix, read, alias && 'read' + alias);
+    defineBufferMethod('write' + suffix, write, alias && 'write' + alias);
+  }
+  function defineBufferMethod(name, fn, alias) {
+    Object.defineProperty(fn, 'name', { value: name, configurable: true });
+    const descriptor = { value: fn, writable: true, configurable: true };
+    Object.defineProperty(Buffer.prototype, name, descriptor);
+    if (alias) Object.defineProperty(Buffer.prototype, alias, descriptor);
+  }
+  addNumericPair('UInt8', 'Uint8', 1, false, 'integer', 'Uint8');
+  addNumericPair('Int8', 'Int8', 1, false, 'integer');
+  for (const endian of ['LE', 'BE']) {
+    const little = endian === 'LE';
+    for (const width of [2, 4]) {
+      const bits = width * 8;
+      addNumericPair('UInt' + bits + endian, 'Uint' + bits, width, little, 'integer', 'Uint' + bits + endian);
+      addNumericPair('Int' + bits + endian, 'Int' + bits, width, little, 'integer');
+    }
+    addNumericPair('Float' + endian, 'Float32', 4, little, 'float');
+    addNumericPair('Double' + endian, 'Float64', 8, little, 'float');
+    addNumericPair('BigUInt64' + endian, 'BigUint64', 8, little, 'bigint', 'BigUint64' + endian);
+    addNumericPair('BigInt64' + endian, 'BigInt64', 8, little, 'bigint');
+    for (const signed of [false, true]) {
+      const suffix = (signed ? 'Int' : 'UInt') + endian;
+      const byte = (i, width) => little ? i : width - 1 - i;
+      defineBufferMethod('read' + suffix, function (offset, width) {
+        bufferWidth(width);
+        bufferBounds(this, offset, width);
+        let value = 0;
+        for (let i = width - 1; i >= 0; i--) value = value * 256 + this[offset + byte(i, width)];
+        const limit = 2 ** (width * 8);
+        return signed && value >= limit / 2 ? value - limit : value;
+      }, !signed && 'readUint' + endian);
+      defineBufferMethod('write' + suffix, function (value, offset, width) {
+        value = +value;
+        bufferWidth(width);
+        bufferValue(value, width, signed);
+        bufferBounds(this, offset, width);
+        value = Math.trunc(value);
+        if (value < 0) value += 2 ** (width * 8);
+        for (let i = 0; i < width; i++) {
+          this[offset + byte(i, width)] = value % 256;
+          value = Math.floor(value / 256);
+        }
+        return offset + width;
+      }, !signed && 'writeUint' + endian);
+    }
   }
 
   const fileEncoding = (options) => typeof options === 'string' ? options : options?.encoding;
@@ -894,7 +1045,7 @@
   const builtins = {
     console, process, path, 'path/posix': path, 'path/win32': win32, fs, 'fs/promises': promises, timers,
     querystring, url,
-    events: EventEmitter, util, os, buffer: { Buffer }, assert, 'assert/strict': assertStrict,
+    events: EventEmitter, util, os, buffer: { Buffer, SlowBuffer, kMaxLength }, assert, 'assert/strict': assertStrict,
   };
   return { builtins, path, process, Buffer, finishExit };
 })

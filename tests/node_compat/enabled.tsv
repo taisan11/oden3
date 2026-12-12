@@ -1,6 +1,8 @@
 # runner	path
 node	node/parallel/test-buffer-ascii.js
+node	node/parallel/test-buffer-bigint64.js
 node	node/parallel/test-buffer-concat.js
+node	node/parallel/test-buffer-copy.js
 node	node/parallel/test-buffer-equals.js
 node	node/parallel/test-buffer-failed-alloc-typed-arrays.js
 node	node/parallel/test-buffer-fakes.js
@@ -8,8 +10,19 @@ node	node/parallel/test-buffer-inheritance.js
 node	node/parallel/test-buffer-iterator.js
 node	node/parallel/test-buffer-nopendingdep-map.js
 node	node/parallel/test-buffer-of-no-deprecation.js
+node	node/parallel/test-buffer-read.js
+node	node/parallel/test-buffer-readdouble.js
+node	node/parallel/test-buffer-readfloat.js
+node	node/parallel/test-buffer-readint.js
+node	node/parallel/test-buffer-readuint.js
 node	node/parallel/test-buffer-resizable.js
+node	node/parallel/test-buffer-safe-unsafe.js
+node	node/parallel/test-buffer-slow.js
 node	node/parallel/test-buffer-tojson.js
+node	node/parallel/test-buffer-writedouble.js
+node	node/parallel/test-buffer-writefloat.js
+node	node/parallel/test-buffer-writeint.js
+node	node/parallel/test-buffer-writeuint.js
 node	node/parallel/test-buffer-zero-fill-reset.js
 node	node/parallel/test-event-emitter-add-listeners.js
 node	node/parallel/test-event-emitter-check-listener-leaks.js

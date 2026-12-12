@@ -20,7 +20,6 @@ node	node/parallel/test-buffer-alloc.js	missing-builtin-or-dependency	Error: Can
 node	node/parallel/test-buffer-arraybuffer.js	behavior-mismatch	AssertionError: undefined strictEqual {}
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-badhex.js	missing-api	TypeError: buf.write is not a function
-node	node/parallel/test-buffer-bigint64.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
 node	node/parallel/test-buffer-bytelength.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-compare-offset.js	missing-api	TypeError: a.compare is not a function
 node	node/parallel/test-buffer-compare.js	missing-api	TypeError: b.compare is not a function
@@ -29,12 +28,11 @@ node	node/parallel/test-buffer-constructor-deprecation-error.js	upstream-harness
 node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '
 node	node/parallel/test-buffer-constructor-node-modules.js	missing-fixture	Error: Cannot find module '../common/child_process' from
 node	node/parallel/test-buffer-constructor-outside-node-modules.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
-node	node/parallel/test-buffer-copy.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
 node	node/parallel/test-buffer-fill.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/errors' from
 node	node/parallel/test-buffer-from.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-includes.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-buffer-indexof.js	behavior-mismatch	AssertionError: -1 strictEqual 0
-node	node/parallel/test-buffer-inspect.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
+node	node/parallel/test-buffer-inspect.js	behavior-mismatch	AssertionError: '<Buffer 31 32 33 34>' strictEqual '<Buffer 31 32 ... 2 more bytes>
 node	node/parallel/test-buffer-isascii.js	missing-api	TypeError: TextEncoder is not a constructor
 node	node/parallel/test-buffer-isencoding.js	behavior-mismatch	AssertionError: false strictEqual true
 node	node/parallel/test-buffer-isutf8.js	missing-api	TypeError: TextEncoder is not a constructor
@@ -45,16 +43,9 @@ node	node/parallel/test-buffer-parent-property.js	behavior-mismatch	AssertionErr
 node	node/parallel/test-buffer-pending-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-buffer-pool-untransferable.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-buffer-prototype-inspect.js	behavior-mismatch	AssertionError: '<Buffer>' strictEqual '<Buffer >
-node	node/parallel/test-buffer-read.js	missing-api	TypeError: buff[funx] is not a function
-node	node/parallel/test-buffer-readdouble.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
-node	node/parallel/test-buffer-readfloat.js	missing-api	TypeError: buffer.readFloatBE is not a function
-node	node/parallel/test-buffer-readint.js	missing-api	TypeError: buffer[fn] is not a function
-node	node/parallel/test-buffer-readuint.js	missing-api	TypeError: buffer[fn] is not a function
-node	node/parallel/test-buffer-safe-unsafe.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
 node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception
 node	node/parallel/test-buffer-sharedarraybuffer.js	behavior-mismatch	AssertionError: <Buffer> deepStrictEqual <Buffer 88 13 a0 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00>
 node	node/parallel/test-buffer-slice.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
-node	node/parallel/test-buffer-slow.js	missing-api	TypeError: SlowBuffer is not a function
 node	node/parallel/test-buffer-swap.js	missing-api	TypeError: buf.swap16 is not a function
 node	node/parallel/test-buffer-tostring-4gb.js	resource-limit	Error: Upstream skipped: requires a buffer over 4 GiB
 node	node/parallel/test-buffer-tostring-range.js	behavior-mismatch	AssertionError: Missing expected exception
@@ -62,11 +53,7 @@ node	node/parallel/test-buffer-tostring-rangeerror.js	platform-or-upstream-skip	
 node	node/parallel/test-buffer-tostring.js	behavior-mismatch	TypeError: Unsupported encoding: ucs2
 node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-write.js	behavior-mismatch	AssertionError: TypeError: Buffer.alloc(...).write is not a function
-node	node/parallel/test-buffer-writedouble.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
-node	node/parallel/test-buffer-writefloat.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
-node	node/parallel/test-buffer-writeint.js	missing-api	TypeError: buffer.writeInt8 is not a function
-node	node/parallel/test-buffer-writeuint.js	missing-api	TypeError: data[fn] is not a function
-node	node/parallel/test-buffer-zero-fill-cli.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
+node	node/parallel/test-buffer-zero-fill-cli.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-buffer-zero-fill.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception
 node	node/parallel/test-event-emitter-emit-context.js	upstream-harness	TypeError: common.expectsError is not a function
