@@ -684,6 +684,8 @@
   delete builtins.url.bindSearchParams;
 
   const cache = Object.create(null);
+  const preparsedCommonJS = new Map();
+  const loadedCommonJSSources = new WeakMap();
   let main;
   let globalPaths;
   const readText = (filename) => host('decode', host('read', filename));
@@ -903,7 +905,7 @@
         validateRequest(request);
         const { id, format, attributes } = resolveModule(request, referrer, 'require', {}, dirname);
         if (Object.hasOwn(cache, id)) return cache[id].exports;
-        return loadSelected(id, parent, moduleSource(id, 'require', format, attributes));
+        return loadSelected(id, parent, preparsedCommonJS.get(id) ?? moduleSource(id, 'require', format, attributes));
       }
       const id = resolve(request, dirname);
       if (exposeInternals && Object.hasOwn(internalModules, id)) return internalModules[id];
@@ -973,6 +975,8 @@
 
   function load(id, parent, isMain = !parent, descriptor) {
     if (Object.hasOwn(cache, id)) return cache[id].exports;
+    descriptor ??= preparsedCommonJS.get(id);
+    if (descriptor?.format === 'commonjs') preparsedCommonJS.delete(id);
     const filename = moduleFilename(id);
     const dirname = path.dirname(filename);
     const module = {
@@ -989,8 +993,9 @@
       } else {
         if (!descriptor && isModule(filename)) throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename);
         if (!descriptor && filename.endsWith('.node')) throw new Error('Unsupported module type: ' + filename);
-        const source = (descriptor ? descriptor.source : readText(filename)).replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
-        const compiled = host('compile', id, source);
+        const source = descriptor ? descriptor.source : readText(filename);
+        loadedCommonJSSources.set(module, source);
+        const compiled = host('compile', id, source.replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, ''));
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;
@@ -1020,8 +1025,17 @@
         try { target = resolveModule(request, id, 'require'); } catch { continue; }
         if (seen.has(target.id) || target.id.startsWith('node:')) continue;
         seen.add(target.id);
-        const descriptor = moduleSource(target.id, 'require', target.format, target.attributes);
-        if (descriptor.format === 'commonjs') collect(target.id, descriptor.source);
+        const loadedSource = loadedCommonJSSources.get(cache[target.id]);
+        if (loadedSource !== undefined) {
+          collect(target.id, loadedSource);
+          continue;
+        }
+        const descriptor = preparsedCommonJS.get(target.id) ??
+          moduleSource(target.id, 'require', target.format, target.attributes);
+        if (descriptor.format === 'commonjs') {
+          preparsedCommonJS.set(target.id, descriptor);
+          collect(target.id, descriptor.source);
+        }
       }
     }
     collect(id, source);
