@@ -1255,6 +1255,33 @@ fn node_test_run_streams_file_results_without_failing_the_caller() {
 }
 
 #[test]
+fn worker_entry_does_not_dispatch_test_cli() {
+    let f = Fixture::new();
+    f.write(
+        "test/cwd.js",
+        "console.log('unexpected cwd test'); require('node:test').test('cwd test', () => {});",
+    );
+    f.write(
+        "main.js",
+        r#"
+        const assert = require('node:assert/strict');
+        const { Worker } = require('node:worker_threads');
+        const worker = new Worker('--test');
+        let failure;
+        worker.on('error', error => { failure = error; });
+        worker.on('exit', code => {
+          assert.strictEqual(code, 1);
+          assert.match(failure?.message ?? '', /ENOENT|no such file/i);
+          console.log('worker load failed');
+        });
+        "#,
+    );
+    let output = f.run(&["main.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "worker load failed\n");
+}
+
+#[test]
 fn node_test_cli_forwards_runtime_flags_to_child_processes() {
     let f = Fixture::new();
     f.write(

@@ -405,7 +405,7 @@ fn run(
         let code = js_string(scope, code);
         step.call(scope, nil, &[operation, code])?;
         None
-    } else if is_test_cli(entry) {
+    } else if scope.get_slot::<Runtime>()?.is_main_thread && is_test_cli(entry) {
         let op = js_string(scope, "testCLI");
         Some(Local::<v8::Promise>::try_from(step.call(scope, nil, &[op])?).ok()?)
     } else if esm::is_module(scope, entry)? {
