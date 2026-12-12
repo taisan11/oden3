@@ -34,9 +34,21 @@ type Chunk = Result<Frame<Bytes>, io::Error>;
 
 #[derive(Default)]
 pub struct Servers {
-    listeners: HashMap<u32, Listener>,
-    exchanges: HashMap<u32, Exchange>,
-    next: u32,
+    listeners: HashMap<u64, Listener>,
+    exchanges: HashMap<u64, Exchange>,
+    next: u64,
+}
+
+impl Servers {
+    fn next_id(&mut self) -> u64 {
+        loop {
+            let id = self.next;
+            self.next = id.wrapping_add(1);
+            if !self.listeners.contains_key(&id) && !self.exchanges.contains_key(&id) {
+                return id;
+            }
+        }
+    }
 }
 
 struct Listener {
@@ -297,7 +309,7 @@ async fn listen(
 
 fn finish_listener<'s>(
     scope: &mut PinScope<'s, '_>,
-    (id, result): (u32, io::Result<()>),
+    (id, result): (u64, io::Result<()>),
 ) -> Settled<'s> {
     scope
         .get_slot_mut::<Runtime>()?
@@ -329,10 +341,9 @@ fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>)
         .collect::<Option<Vec<_>>>()?;
     let pairs = v8::Array::new_with_elements(scope, &pairs).into();
     let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
-    let id = servers.next;
-    servers.next = id.checked_add(1)?;
+    let id = servers.next_id();
     servers.exchanges.insert(id, exchange);
-    let id = v8::Integer::new_from_unsigned(scope, id).into();
+    let id = v8::BigInt::new_from_u64(scope, id).into();
     Some(Ok(v8::Array::new_with_elements(
         scope,
         &[id, url, method, pairs, upload],
@@ -340,7 +351,7 @@ fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>)
     .into()))
 }
 
-fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, (id, disconnected): (u32, bool)) -> Settled<'s> {
+fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, (id, disconnected): (u64, bool)) -> Settled<'s> {
     if let Some(exchange) = scope
         .get_slot_mut::<Runtime>()?
         .servers
@@ -389,8 +400,7 @@ fn start<'s>(
     let promise = resolver.get_promise(scope).into();
     let resolver = Global::new(scope, resolver);
     let runtime = scope.get_slot_mut::<Runtime>()?;
-    let id = runtime.servers.next;
-    runtime.servers.next = id.checked_add(1)?;
+    let id = runtime.servers.next_id();
     let stop = CancellationToken::new();
     let (send, recv) = mpsc::channel(32);
     runtime.servers.listeners.insert(
@@ -405,7 +415,7 @@ fn start<'s>(
         async move { (id, listen(listener, address, stop, send).await) },
         finish_listener,
     );
-    let id = v8::Integer::new_from_unsigned(scope, id).into();
+    let id = v8::BigInt::new_from_u64(scope, id).into();
     let port = v8::Integer::new_from_unsigned(scope, address.port().into()).into();
     Some(v8::Array::new_with_elements(scope, &[id, port, promise]).into())
 }
@@ -413,7 +423,7 @@ fn start<'s>(
 fn respond<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
-    id: u32,
+    id: u64,
 ) -> Option<Local<'s, Value>> {
     let status = StatusCode::from_u16(args.get(3).uint32_value(scope)? as u16).ok()?;
     let pairs = Local::<v8::Array>::try_from(args.get(4)).ok()?;
@@ -451,7 +461,10 @@ pub fn dispatch<'s>(
     if op == "start" {
         return start(scope, args);
     }
-    let id = args.get(2).uint32_value(scope)?;
+    let (id, exact) = Local::<v8::BigInt>::try_from(args.get(2)).ok()?.u64_value();
+    if !exact {
+        return None;
+    }
     if op == "respond" {
         return respond(scope, args, id);
     }
@@ -558,4 +571,31 @@ pub fn dispatch<'s>(
         _ => return None,
     }
     Some(promise)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, CancellationToken, Listener, Mutex, Servers, mpsc};
+
+    #[test]
+    fn ids_cross_u32_max_and_skip_live_listeners_when_wrapping() {
+        let mut servers = Servers {
+            next: u64::from(u32::MAX),
+            ..Servers::default()
+        };
+        assert_eq!(servers.next_id(), u64::from(u32::MAX));
+        assert_eq!(servers.next_id(), 1 << 32);
+
+        let (_, incoming) = mpsc::channel(1);
+        servers.listeners.insert(
+            0,
+            Listener {
+                stop: CancellationToken::new(),
+                incoming: Arc::new(Mutex::new(incoming)),
+            },
+        );
+        servers.next = u64::MAX;
+        assert_eq!(servers.next_id(), u64::MAX);
+        assert_eq!(servers.next_id(), 1);
+    }
 }
