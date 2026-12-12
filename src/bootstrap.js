@@ -537,10 +537,16 @@
             this.emit('response', res);
           },
           (err) => {
-            if (err && typeof err.message === 'string' && /failed to lookup address|name or service not known|nodename nor servname/i.test(err.message)) {
-              err.code = 'ENOTFOUND';
-              err.syscall = 'getaddrinfo';
-              err.hostname = this._host;
+            if (err && typeof err.message === 'string') {
+              if (/temporary failure in name resolution|try again/i.test(err.message)) {
+                err.code = 'EAI_AGAIN';
+                err.syscall = 'getaddrinfo';
+                err.hostname = this._host;
+              } else if (/name or service not known|nodename nor servname|no address associated/i.test(err.message)) {
+                err.code = 'ENOTFOUND';
+                err.syscall = 'getaddrinfo';
+                err.hostname = this._host;
+              }
             }
             callback(err);
           },

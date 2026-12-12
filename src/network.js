@@ -1621,6 +1621,12 @@
         this._host = this._host.slice(0, idx);
       }
       this._port = Number(options.port) || 443;
+      this._headers = {};
+      if (options.headers) {
+        for (const [k, v] of Object.entries(options.headers)) {
+          this._headers[k.toLowerCase()] = [k, v];
+        }
+      }
       this.socket = null;
       if (typeof cb === 'function') this.once('response', cb);
       const tlsSock = tlsConnect({
@@ -1634,6 +1640,19 @@
       tlsSock.on('error', (err) => {
         if (!this.destroyed) this.destroy(err);
       });
+    }
+
+    setHeader(name, value) {
+      this._headers[String(name).toLowerCase()] = [String(name), value];
+    }
+
+    getHeader(name) {
+      const entry = this._headers[String(name).toLowerCase()];
+      return entry ? entry[1] : undefined;
+    }
+
+    removeHeader(name) {
+      delete this._headers[String(name).toLowerCase()];
     }
 
     _write(_chunk, _encoding, callback) {
