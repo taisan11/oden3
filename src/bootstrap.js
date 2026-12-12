@@ -283,7 +283,6 @@
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
-<<<<<<< HEAD
   {
     const vmContexts = new WeakMap();
     const vmContextRegistry = new FinalizationRegistry((ctxId) => {

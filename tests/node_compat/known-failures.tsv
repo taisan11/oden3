@@ -106,7 +106,7 @@ node	node/parallel/test-process-execve-abort.js	missing-api	AssertionError:
 node	node/parallel/test-process-execve-on-exit.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve-permission-fail.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve-permission-granted.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-socket.js	missing-api	TypeError: process.execve is not a function
+node	node/parallel/test-process-execve-socket.js	behavior-mismatch	Error: listen EADDRINUSE
 node	node/parallel/test-process-execve-validation.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-exit-code-validation.js	missing-api	TypeError: debuglog is not a function
