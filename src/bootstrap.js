@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv, makeServe) {
   'use strict';
 
   const ticks = [];
@@ -283,7 +283,11 @@
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
-  Object.assign(globalThis, makeFetch(host, web));
+  const { makeServerRequest, ...fetchGlobals } = makeFetch(host, web);
+  Object.assign(globalThis, fetchGlobals);
+  Object.defineProperty(globalThis, 'Oden', {
+    value: { serve: makeServe(host, web, makeServerRequest) }, writable: true, configurable: true,
+  });
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);
   delete builtins.url.bindSearchParams;

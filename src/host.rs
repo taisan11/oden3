@@ -29,6 +29,7 @@ fn invoke<'s>(
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
+        "serve" => return crate::builtins::serve::dispatch(scope, args),
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),

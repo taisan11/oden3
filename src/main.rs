@@ -36,6 +36,7 @@ struct Runtime {
     io: async_jobs::Jobs,
     files: builtins::fs::Files,
     fetch: builtins::fetch::Fetch,
+    servers: builtins::serve::Servers,
     web: builtins::web::Web,
     crypto: builtins::crypto::Crypto,
     zlib: builtins::zlib::Zlib,
@@ -125,6 +126,7 @@ fn main() -> ExitCode {
         io,
         files: Default::default(),
         fetch: Default::default(),
+        servers: Default::default(),
         web: Default::default(),
         crypto: Default::default(),
         zlib: Default::default(),
@@ -190,6 +192,9 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> O
     let source = v8::String::new(scope, include_str!("fetch.js"))?;
     let origin = crate::origin(scope, "oden3:fetch", false)?;
     let fetch = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("serve.js"))?;
+    let origin = crate::origin(scope, "oden3:serve", false)?;
+    let serve = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let source = v8::String::new(scope, node_streams::SOURCE)?;
     let origin = crate::origin(scope, "oden3:node-streams", false)?;
     let node_streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
@@ -221,6 +226,7 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> O
             compression_crypto,
             async_hooks,
             js_exec_args.into(),
+            serve,
         ],
     )?)
     .ok()?;

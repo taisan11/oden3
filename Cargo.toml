@@ -11,6 +11,9 @@ flate2 = "1.1"
 globset = "0.4.21"
 getrandom = "0.4.4"
 hmac = "0.12"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
 idna = "1.1.0"
 md-5 = "0.10"
 pbkdf2 = "0.12"

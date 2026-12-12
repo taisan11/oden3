@@ -273,6 +273,163 @@ fn async_hooks_can_cancel_an_immediate_during_init() {
 }
 
 #[test]
+fn oden_serve_round_trip_and_shutdown() {
+    let output = Fixture::new().check(r#"
+const assert = require('node:assert/strict');
+const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000);
+
+(async () => {
+  const controller = new AbortController();
+  let listening;
+  let release;
+  const ready = new Promise((resolve) => { release = resolve; });
+  let onCancel;
+  const cancelled = new Promise((resolve) => { onCancel = resolve; });
+  const server = Oden.serve({
+    hostname: '127.0.0.1',
+    port: 0,
+    signal: controller.signal,
+    onListen(address) { listening = address; },
+    async fetch(request) {
+      assert.ok(request instanceof Request);
+      assert.ok(request.headers instanceof Headers);
+      assert.ok(request.signal instanceof AbortSignal);
+      const url = new URL(request.url);
+      if (url.pathname === '/ready') return new Response(null, { status: 204 });
+      if (url.pathname === '/fail') throw new Error('handler failed');
+      if (url.pathname === '/head') return new Response('ignored', { headers: { 'x-head': 'yes' } });
+      if (url.pathname === '/cancel') return new Response(new ReadableStream({
+        start(output) { output.enqueue(new Uint8Array([1])); },
+        cancel() { onCancel(); },
+      }));
+      if (url.pathname === '/stream') {
+        let index = 0;
+        const encoder = new TextEncoder();
+        return new Response(new ReadableStream({
+          async pull(output) {
+            if (index++ === 0) output.enqueue(encoder.encode('first'));
+            else {
+              await ready;
+              output.enqueue(encoder.encode('second'));
+              output.close();
+            }
+          },
+        }));
+      }
+      assert.equal(request.method, 'POST');
+      assert.equal(url.searchParams.get('query'), 'value');
+      assert.equal(request.headers.get('x-test'), 'round-trip');
+      const body = await request.text();
+      return new Response(body.toUpperCase(), { status: 201, headers: [
+        ['x-reply', 'yes'], ['set-cookie', 'one=1'], ['set-cookie', 'two=2'],
+      ] });
+    },
+  });
+  assert.ok(server.port > 0);
+  assert.deepEqual(listening, { hostname: server.hostname, port: server.port });
+  assert.equal(server.url.href, 'http://127.0.0.1:' + server.port + '/');
+  assert.throws(() => Oden.serve({ port: server.port, fetch() {} }));
+  assert.throws(() => Oden.serve({ port: -1, fetch() {} }), RangeError);
+  const request = await fetch(new URL('/echo?query=value', server.url), {
+    method: 'POST', headers: { 'x-test': 'round-trip' }, body: 'request body',
+  });
+  assert.equal(request.status, 201);
+  assert.equal(request.headers.get('x-reply'), 'yes');
+  assert.deepEqual(request.headers.getSetCookie(), ['one=1', 'two=2']);
+  assert.equal(await request.text(), 'REQUEST BODY');
+  assert.equal((await fetch(new URL('/fail', server.url))).status, 500);
+  const head = await fetch(new URL('/head', server.url), { method: 'HEAD' });
+  assert.equal(head.headers.get('x-head'), 'yes');
+  assert.equal(head.body, null);
+
+  const abort = new AbortController();
+  const abandoned = await fetch(new URL('/cancel', server.url), { signal: abort.signal });
+  assert.equal((await abandoned.body.getReader().read()).value[0], 1);
+  abort.abort();
+  await cancelled;
+
+  const streamed = await fetch(new URL('/stream', server.url));
+  const reader = streamed.body.getReader();
+  const decoder = new TextDecoder();
+  assert.equal(decoder.decode((await reader.read()).value), 'first');
+  assert.equal((await fetch(new URL('/ready', server.url))).status, 204);
+  controller.abort();
+  assert.equal(server.shutdown(), server.finished);
+  assert.equal(server.stop(), server.finished);
+  release();
+  assert.equal(decoder.decode((await reader.read()).value), 'second');
+  assert.equal((await reader.read()).done, true);
+  await server.finished;
+  await assert.rejects(fetch(server.url));
+  clearTimeout(watchdog);
+  console.log('serve ok');
+})();
+"#);
+    assert_eq!(stdout(&output), "serve ok\n");
+}
+
+#[test]
+fn oden_serve_streams_chunked_uploads() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpStream,
+        process::Stdio,
+        time::Duration,
+    };
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+const assert = require('node:assert/strict');
+const server = Oden.serve({
+  port: 0,
+  onListen({ port }) { console.log(port); },
+  async fetch(request) {
+    assert.equal(request.method, 'POST');
+    assert.equal(new URL(request.url).pathname, '/upload');
+    const reader = request.body.getReader({ mode: 'byob' });
+    const first = await reader.read(new Uint8Array(3));
+    assert.equal(new TextDecoder().decode(first.value), 'abc');
+    console.log('first chunk read');
+    const second = await reader.read(new Uint8Array(3));
+    assert.equal(new TextDecoder().decode(second.value), 'def');
+    assert.equal((await reader.read(new Uint8Array(3))).done, true);
+    server.stop();
+    return new Response('done');
+  },
+});
+const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000).unref();
+server.finished.then(() => clearTimeout(watchdog));
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let port = line.trim().parse::<u16>().unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    client.write_all(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n").unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "first chunk read\n");
+    client.write_all(b"3\r\ndef\r\n0\r\n\r\n").unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
+    assert!(response.ends_with("4\r\ndone\r\n0\r\n\r\n"), "{response}");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

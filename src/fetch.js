@@ -323,6 +323,15 @@
     }
   }
 
+  function makeServerRequest(url, method, pairs, stream, signal) {
+    const request = Object.create(Request.prototype);
+    requests.set(request, { url: parseURL(url), method, headers: immutable(new Headers(pairs)), signal,
+      redirect: 'follow', credentials: 'same-origin', mode: 'cors', cache: 'default', keepalive: false,
+      referrer: 'about:client', referrerPolicy: '', integrity: '' });
+    attach(request, stream, true, signal);
+    return request;
+  }
+
   class Response extends Body {
     constructor(body = null, init = {}) {
       super();
@@ -461,5 +470,5 @@
       throw signal.aborted ? signal.reason : error;
     }
   }
-  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers };
+  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest };
 })
