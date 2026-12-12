@@ -772,6 +772,28 @@ fn http_request_honors_pre_aborted_and_in_flight_signals() {
 }
 
 #[test]
+fn aborting_after_http_response_end_leaves_request_complete() {
+    Fixture::new().check(
+        r#"
+        const http = require('node:http');
+        const controller = new AbortController();
+        const deadline = setTimeout(() => { throw Error('response did not complete'); }, 2000);
+        const server = http.createServer((req, res) => res.end('complete'));
+        server.listen(0, '127.0.0.1', () => {
+          const url = 'http://127.0.0.1:' + server.address().port;
+          http.get(url, { signal: controller.signal }, (res) => {
+            res.once('end', () => {
+              controller.abort();
+              server.close(() => clearTimeout(deadline));
+            });
+            res.resume();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     let fixture = Fixture::new();
     fixture.write("message.cjs", "module.exports = 'hello';");

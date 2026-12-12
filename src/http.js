@@ -518,6 +518,7 @@
           const response = Object.assign(new IncomingMessage(socket, headers, rawHeaders), {
             httpVersion: version, statusCode: +status, statusMessage: text ?? '',
           });
+          response.once('end', () => this.#removeAbort?.());
           response.once('finish', () => socket.destroy());
           if (!this.emit('response', response)) response.resume();
           return response;
