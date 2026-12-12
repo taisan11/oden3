@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins) {
+(function (host, argv, makeBuiltins, makeTestBuiltin) {
   'use strict';
 
   const ticks = [];
@@ -51,6 +51,8 @@
   };
 
   const { builtins, path, process, Buffer, finishExit } = makeBuiltins(host, argv, timers, nextTick);
+  const testBuiltin = makeTestBuiltin(process, timers);
+  builtins.test = testBuiltin.test;
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
 
@@ -220,6 +222,7 @@
   }
   function isBuiltin(request) {
     return typeof request === 'string' &&
+      request !== 'test' &&
       Object.hasOwn(builtins, request.startsWith('node:') ? request.slice(5) : request);
   }
   function isRelative(request) {
@@ -311,7 +314,7 @@
     },
   };
   builtins.module = moduleBuiltin;
-  moduleBuiltin.builtinModules = Object.keys(builtins).sort();
+  moduleBuiltin.builtinModules = Object.keys(builtins).filter((name) => isBuiltin(name)).sort();
   moduleBuiltin._initPaths();
 
   function load(filename, parent, isMain = !parent) {
@@ -345,8 +348,7 @@
   }
 
   function resolveImport(request, referrer) {
-    const builtin = request.startsWith('node:') ? request.slice(5) : request;
-    if (Object.hasOwn(builtins, builtin)) return 'node:' + builtin;
+    if (isBuiltin(request)) return request.startsWith('node:') ? request : 'node:' + request;
     if (request.startsWith('node:')) return resolve(request, path.dirname(referrer));
     if (path.isAbsolute(request) || request.startsWith('./') || request.startsWith('../')) {
       const filename = path.resolve(path.dirname(referrer), request);
@@ -371,7 +373,10 @@
     }
     if (microtaskFailed) throw microtaskError;
     if (operation === 'beforeExit') { process.emit('beforeExit', process.exitCode ?? 0); return; }
-    if (operation === 'exit') return finishExit();
+    if (operation === 'exit') {
+      testBuiltin.check();
+      return finishExit();
+    }
     if (operation === 'ticks') {
       for (let i = 0; i < ticks.length; ++i) ticks[i]();
       ticks.length = 0;

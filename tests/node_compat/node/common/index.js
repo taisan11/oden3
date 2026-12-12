@@ -42,4 +42,5 @@ module.exports = {
   isLinux: process.platform === 'linux',
   isMacOS: process.platform === 'darwin',
   hasCrypto: false,
+  hasIntl: typeof Intl === 'object',
 };

@@ -8,6 +8,7 @@ node	node/parallel/test-buffer-inheritance.js
 node	node/parallel/test-buffer-iterator.js
 node	node/parallel/test-buffer-nopendingdep-map.js
 node	node/parallel/test-buffer-of-no-deprecation.js
+node	node/parallel/test-buffer-resizable.js
 node	node/parallel/test-buffer-tojson.js
 node	node/parallel/test-buffer-zero-fill-reset.js
 node	node/parallel/test-event-emitter-add-listeners.js
@@ -80,6 +81,7 @@ node	node/parallel/test-timers-non-integer-delay.js
 node	node/parallel/test-timers-setimmediate-infinite-loop.js
 node	node/parallel/test-timers-timeout-with-non-integer.js
 node	node/parallel/test-timers-zero-timeout.js
+node	node/parallel/test-url-fileurltopath.js
 bun	bun/assert/assert-doesNotMatch.test.cjs
 bun	bun/assert/assert-match.test.cjs
 bun	bun/assert/assert.test.cjs

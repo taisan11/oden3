@@ -2,20 +2,20 @@
 node	node/parallel/test-assert-async.js	missing-api	TypeError: assert.rejects is not a function
 node	node/parallel/test-assert-builtins-not-read-from-filesystem.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-assert-calltracker-calls.js	missing-api	TypeError: assert.CallTracker is not a constructor
-node	node/parallel/test-assert-calltracker-getCalls.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
+node	node/parallel/test-assert-calltracker-getCalls.js	missing-api	TypeError: assert.CallTracker is not a constructor
 node	node/parallel/test-assert-calltracker-report.js	missing-api	TypeError: assert.CallTracker is not a constructor
 node	node/parallel/test-assert-calltracker-verify.js	missing-api	TypeError: assert.CallTracker is not a constructor
-node	node/parallel/test-assert-checktag.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-deep-with-error.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-deep.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-fail-deprecation.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-fail.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-first-line.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert-if-error.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
+node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
+node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
+node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>
+node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-api	TypeError: spawnPromisified is not a function
+node	node/parallel/test-assert-fail-deprecation.js	missing-api	TypeError: expectWarning is not a function
+node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed
+node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
+node	node/parallel/test-assert-if-error.js	behavior-mismatch	AssertionError: 'assert.ifError is not a function' strictEqual 'ifError got unwanted exception: test error
 node	node/parallel/test-assert-partial-deep-equal.js	missing-builtin-or-dependency	Error: No such built-in module: node:vm
-node	node/parallel/test-assert-typedarray-deepequal.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-assert.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
+node	node/parallel/test-assert-typedarray-deepequal.js	missing-api	TypeError: assert.deepEqual is not a function
+node	node/parallel/test-assert.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-alloc.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-arraybuffer.js	behavior-mismatch	AssertionError: undefined strictEqual {}
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
@@ -50,7 +50,6 @@ node	node/parallel/test-buffer-readdouble.js	missing-api	TypeError: Buffer.alloc
 node	node/parallel/test-buffer-readfloat.js	missing-api	TypeError: buffer.readFloatBE is not a function
 node	node/parallel/test-buffer-readint.js	missing-api	TypeError: buffer[fn] is not a function
 node	node/parallel/test-buffer-readuint.js	missing-api	TypeError: buffer[fn] is not a function
-node	node/parallel/test-buffer-resizable.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
 node	node/parallel/test-buffer-safe-unsafe.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
 node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception
 node	node/parallel/test-buffer-sharedarraybuffer.js	behavior-mismatch	AssertionError: <Buffer> deepStrictEqual <Buffer 88 13 a0 0f 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00>
@@ -210,7 +209,7 @@ node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find 
 node	node/parallel/test-process-really-exit.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-process-redirect-warnings-env.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-process-redirect-warnings.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-process-ref-unref.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
+node	node/parallel/test-process-ref-unref.js	missing-api	TypeError: process.ref is not a function
 node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'node')
 node	node/parallel/test-process-remove-all-signal-listeners.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-process-setgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
@@ -287,13 +286,12 @@ node	node/parallel/test-timers-unrefed-in-beforeexit.js	missing-api	TypeError: s
 node	node/parallel/test-timers-unrefed-in-callback.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-timers-user-call.js	behavior-mismatch	TypeError: Function.prototype.apply was called on 10, which is a number and not a function
 node	node/parallel/test-timers.js	timeout	fixture timed out
-node	node/parallel/test-url-domain-ascii-unicode.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-url-fileurltopath.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-url-format-invalid-input.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-url-format-whatwg.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
-node	node/parallel/test-url-format.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
+node	node/parallel/test-url-domain-ascii-unicode.js	missing-api	TypeError: domainToASCII is not a function
+node	node/parallel/test-url-format-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.format is not a function
+node	node/parallel/test-url-format-whatwg.js	missing-api	TypeError: url.format is not a function
+node	node/parallel/test-url-format.js	missing-api	TypeError: url.format is not a function
 node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/url' from
-node	node/parallel/test-url-parse-format.js	missing-builtin-or-dependency	Error: No such built-in module: node:test
+node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.parse is not a function
 node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-pathtofileurl.js	behavior-mismatch	AssertionError: 'file://

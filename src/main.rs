@@ -81,6 +81,9 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let source = v8::String::new(scope, include_str!("builtins.js"))?;
     let origin = crate::origin(scope, "oden3:builtins", false)?;
     let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("test_builtin.js"))?;
+    let origin = crate::origin(scope, "oden3:test", false)?;
+    let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -88,7 +91,7 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let step = Local::<v8::Function>::try_from(init.call(
         scope,
         nil,
-        &[host.into(), js_argv.into(), builtins],
+        &[host.into(), js_argv.into(), builtins, test_builtin],
     )?)
     .ok()?;
     esm::install(scope, step);

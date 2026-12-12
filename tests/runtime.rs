@@ -73,6 +73,44 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn node_test_runs_async_cases_and_propagates_failures() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { test, describe, it } = require('node:test');
+      assert.strictEqual(require('node:module').isBuiltin('test'), false);
+      assert.strictEqual(require('node:module').isBuiltin('node:test'), true);
+      const seen = [];
+      describe('group', () => {
+        it('promise case', async t => {
+          await new Promise(resolve => setTimeout(resolve, 5));
+          await t.test('nested', () => seen.push('nested'));
+        });
+        it('callback case', (_, done) => setImmediate(() => { seen.push('callback'); done(); }));
+        it.skip('skipped', () => assert.fail());
+      });
+      test('sequence', () => assert.deepStrictEqual(seen, ['nested', 'callback']));
+      process.on('exit', () => assert.deepStrictEqual(seen, ['nested', 'callback']));
+    "#,
+    );
+    assert!(stderr(&output).is_empty());
+    f.write(
+        "fail.mjs",
+        r#"
+      import test, { it } from 'node:test';
+      if (test !== it) throw Error('different exports');
+      test('async failure', async () => { throw Error('case failed'); });
+      it('unfinished', () => new Promise(() => {}));
+    "#,
+    );
+    let output = f.run(&["fail.mjs"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("not ok - async failure\nError: case failed"));
+    assert!(stderr(&output).contains("Test did not finish before the event loop became idle"));
+}
+
+#[test]
 fn event_emitter_listener_lifecycle() {
     let f = Fixture::new();
     f.check(
