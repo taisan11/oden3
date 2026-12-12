@@ -412,6 +412,9 @@
       const limit = concurrency === true ? Math.max(builtins.os.availableParallelism() - 1, 1) : concurrency || 1;
       const serializedPatterns = JSON.stringify([names, skips].map(patterns =>
         patterns.map(pattern => [pattern.source, pattern.flags])));
+      const execArgv = process.execArgv.filter((arg, i, argv) =>
+        arg !== '-e' && arg !== '--eval' && !arg.startsWith('--eval=') &&
+        argv[i - 1] !== '-e' && argv[i - 1] !== '--eval');
       async function work(_, workerIndex) {
         while (index < files.length && !stream.destroyed && !signal?.aborted) {
           await runFile(files[index++], workerIndex + 1);
@@ -421,7 +424,7 @@
         const file = builtins.path.resolve(cwd, path);
         const token = builtins.crypto.randomUUID();
         const prefix = eventPrefix(token);
-        const child = builtins.child_process.spawn(process.execPath, [file, ...args], {
+        const child = builtins.child_process.spawn(process.execPath, [...execArgv, file, ...args], {
           cwd,
           env: { ...process.env, NODE_TEST_CONTEXT: 'child-v8', ODEN3_TEST_EVENTS: token,
             NODE_TEST_WORKER_ID: String(workerId), ODEN3_TEST_ONLY: only ? '1' : '0',

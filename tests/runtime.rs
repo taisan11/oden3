@@ -1255,6 +1255,30 @@ fn node_test_run_streams_file_results_without_failing_the_caller() {
 }
 
 #[test]
+fn node_test_cli_forwards_runtime_flags_to_child_processes() {
+    let f = Fixture::new();
+    f.write(
+        "flags.js",
+        r#"
+        const { strictEqual, deepStrictEqual } = require('node:assert');
+        require('node:test').test('runtime flags', () => {
+          strictEqual(typeof gc, 'function');
+          deepStrictEqual(process.execArgv, ['--expose-gc', '--no-warnings']);
+        });
+        "#,
+    );
+    let output = f.run(&[
+        "--expose-gc",
+        "--no-warnings",
+        "--test",
+        "--test-reporter=tap",
+        "flags.js",
+    ]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("ok 1 - runtime flags"));
+}
+
+#[test]
 fn node_test_root_after_can_close_a_live_interval() {
     let f = Fixture::new();
     f.write(
