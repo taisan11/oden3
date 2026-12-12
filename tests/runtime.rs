@@ -1819,6 +1819,23 @@ fn synchronous_module_hooks_chain_and_load_sources() {
 }
 
 #[test]
+fn esm_named_imports_follow_commonjs_reexports() {
+    let f = Fixture::new();
+    f.write("entry.cjs", "module.exports = require('./middle.cjs');");
+    f.write("middle.cjs", "module.exports = require('./impl.cjs');");
+    f.write(
+        "impl.cjs",
+        "exports.answer = 42; if (false) module.exports = require('./entry.cjs');",
+    );
+    f.write(
+        "main.mjs",
+        "import { answer } from './entry.cjs'; if (answer !== 42) throw Error('reexport');",
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn esm_import_meta_is_bound_to_the_defining_module() {
     let f = Fixture::new();
     f.write(

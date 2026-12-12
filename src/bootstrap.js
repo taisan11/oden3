@@ -610,15 +610,29 @@
   }
 
   let parseCommonJS;
-  function commonJSExports(source) {
+  function commonJSExports(id, source) {
     if (!parseCommonJS) {
       const lexer = { exports: {} };
       host('compile', 'oden3:cjs-module-lexer', host('cjsLexerSource'))(lexer.exports, undefined, lexer);
       parseCommonJS = lexer.exports.parse;
     }
-    let names;
-    try { names = parseCommonJS(source).exports; } catch { names = []; }
-    return ['module.exports', ...names.filter(name => name !== 'module.exports' && name !== 'default')];
+    const names = new Set(['module.exports']);
+    const seen = new Set([id]);
+    function collect(id, source) {
+      let parsed;
+      try { parsed = parseCommonJS(source); } catch { return; }
+      for (const name of parsed.exports) if (name !== 'default') names.add(name);
+      for (const request of parsed.reexports) {
+        let target;
+        try { target = resolveModule(request, id, 'require'); } catch { continue; }
+        if (seen.has(target.id) || target.id.startsWith('node:')) continue;
+        seen.add(target.id);
+        const descriptor = moduleSource(target.id, 'require', target.format, target.attributes);
+        if (descriptor.format === 'commonjs') collect(target.id, descriptor.source);
+      }
+    }
+    collect(id, source);
+    return Array.from(names);
   }
 
   function resolveImport(request, referrer, ErrorType, conditions) {
@@ -693,7 +707,7 @@
       case 'requireModuleError': throw moduleError(name, 'Cannot synchronously require ES module ' + referrer);
       case 'resolveImportMeta': return resolveImport(name, referrer, TypeError);
       case 'builtinExports': return Object.keys(builtins[name]);
-      case 'commonJSExports': return commonJSExports(referrer.source);
+      case 'commonJSExports': return commonJSExports(name, referrer.source);
       case 'commonJSExport': {
         const value = referrer;
         if (name === 'module.exports') return value;
