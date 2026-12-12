@@ -1704,11 +1704,6 @@
     destroy() {}
   }
 
-  if (builtins.http) {
-    if (!builtins.http.Agent) builtins.http.Agent = Agent;
-    if (!builtins.http.globalAgent) builtins.http.globalAgent = new Agent();
-  }
-
   const https = {
     Agent,
     globalAgent: new Agent(),

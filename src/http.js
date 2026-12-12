@@ -390,7 +390,6 @@
   let globalConfig;
   let startupConfig;
   const httpAgent = new Agent({ keepAlive: true });
-  const httpsAgent = new Agent({ keepAlive: true }, 'https:');
   function setGlobalProxyFromEnv(env = process.env) {
     const old = globalConfig;
     const next = proxyConfig(env, true);
@@ -430,11 +429,9 @@
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw error('ERR_SOCKET_BAD_PORT', 'Invalid HTTP port', RangeError);
     if (/[\\/?#@\s]/.test(rawHost)) throw invalid('Invalid request hostname');
     const hostname = unbracket(rawHost).toLowerCase();
-    const fallback = protocol === 'http:' ? httpAgent : httpsAgent;
-    const configured = protocol === 'http:' ? builtins.http.globalAgent : builtins.https.globalAgent;
-    const agent = options.agent === false ? new Agent({ proxyEnv: null }, protocol) : options.agent ?? configured;
+    const agent = options.agent === false ? new Agent({ proxyEnv: null }, protocol) : options.agent ?? builtins.http.globalAgent;
     if (!(agent instanceof Agent)) throw error('ERR_INVALID_ARG_TYPE', 'agent must be an Agent', TypeError);
-    const proxy = selectProxy(agent === fallback ? globalConfig : agent.config, protocol, hostname, port);
+    const proxy = selectProxy(agent === httpAgent ? globalConfig : agent.config, protocol, hostname, port);
     const headers = new Headers(options.headers, !!proxy);
     const method = String(options.method ?? 'GET').toUpperCase();
     if (!token.test(method)) throw error('ERR_INVALID_HTTP_TOKEN', 'Invalid HTTP method', TypeError);
@@ -574,9 +571,6 @@
     };
   }
 
-  class HttpsAgent extends Agent {
-    constructor(options) { super(options, 'https:'); }
-  }
   builtins.http = {
     ...moduleFor('http:', Agent, httpAgent), Server, ServerResponse, IncomingMessage, ClientRequest,
     STATUS_CODES: statuses,
@@ -589,7 +583,6 @@
     createServer: (options, listener) => new Server(typeof options === 'function' ? options : listener),
     setGlobalProxyFromEnv,
   };
-  builtins.https = moduleFor('https:', HttpsAgent, httpsAgent);
   let useProxy = process.env.NODE_USE_ENV_PROXY === '1';
   for (let i = 0; i < process.execArgv.length; i++) {
     const flag = process.execArgv[i];

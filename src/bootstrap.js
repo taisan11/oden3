@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installTcp, installHttp, execArgv, makeServe, installNetwork) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork) {
   'use strict';
 
   const ticks = [];
@@ -423,14 +423,13 @@
       },
     },
   };
-  installTcp(host, builtins);
+  installNetwork(host, builtins, invalidArgumentValue);
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
   const { makeServerRequest, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
   Object.assign(globalThis, fetchGlobals);
   Object.defineProperty(globalThis, 'Oden', {
     value: { serve: makeServe(host, web, makeServerRequest) }, writable: true, configurable: true,
   });
-  installNetwork(host, builtins, invalidArgumentValue);
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);
   delete builtins.url.bindSearchParams;

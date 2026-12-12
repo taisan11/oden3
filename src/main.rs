@@ -134,7 +134,6 @@ pub(crate) struct Runtime {
     fetch: builtins::fetch::Fetch,
     servers: builtins::serve::Servers,
     http: builtins::http::Http,
-    tcp: builtins::tcp::Tcp,
     web: builtins::web::Web,
     vm: builtins::vm::Vm,
     workers: builtins::worker_threads::Workers,
@@ -216,7 +215,6 @@ pub(crate) fn run_isolate(
         fetch: Default::default(),
         servers: Default::default(),
         http: Default::default(),
-        tcp: Default::default(),
         web: Default::default(),
         vm: Default::default(),
         workers: Default::default(),
@@ -401,9 +399,6 @@ fn run(
     let source = v8::String::new(scope, include_str!("network.js"))?;
     let origin = crate::origin(scope, "oden3:network", false)?;
     let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("tcp.js"))?;
-    let origin = crate::origin(scope, "oden3:tcp", false)?;
-    let tcp = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let source = v8::String::new(scope, include_str!("http.js"))?;
     let origin = crate::origin(scope, "oden3:http", false)?;
     let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
@@ -428,7 +423,6 @@ fn run(
             node_streams,
             compression_crypto,
             async_hooks,
-            tcp,
             http,
             js_exec_args.into(),
             serve,
