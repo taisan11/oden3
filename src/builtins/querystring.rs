@@ -37,7 +37,7 @@ fn unescape(input: &[u16]) -> Vec<u16> {
     String::from_utf8_lossy(&bytes).encode_utf16().collect()
 }
 
-fn unescape_strict(mut input: &[u16]) -> Option<Vec<u16>> {
+pub(super) fn unescape_strict(mut input: &[u16]) -> Option<Vec<u16>> {
     let mut decoded = Vec::with_capacity(input.len());
     while let Some(start) = input.iter().position(|&unit| unit == PERCENT) {
         decoded.extend(&input[..start]);
@@ -54,6 +54,25 @@ fn unescape_strict(mut input: &[u16]) -> Option<Vec<u16>> {
     }
     decoded.extend(input);
     Some(decoded)
+}
+
+pub(super) fn escape(input: &[u16], preserve_slash: bool) -> Option<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let input = String::from_utf16(input).ok()?;
+    let mut encoded = String::with_capacity(input.len());
+    for byte in input.bytes() {
+        if byte.is_ascii_alphanumeric()
+            || b"-_.!~*'()".contains(&byte)
+            || (preserve_slash && byte == b'/')
+        {
+            encoded.push(byte.into());
+        } else {
+            encoded.push('%');
+            encoded.push(HEX[(byte >> 4) as usize].into());
+            encoded.push(HEX[(byte & 15) as usize].into());
+        }
+    }
+    Some(encoded)
 }
 
 fn find(input: &[u16], delimiter: &[u16]) -> Option<usize> {
@@ -89,11 +108,17 @@ pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
-    if args.get(1).is_true() {
-        let input = units(scope, args.get(2))?;
+    let input = units(scope, args.get(2))?;
+    let op = args.get(1).uint32_value(scope)?;
+    if op == 1 {
         return js_units(scope, &unescape(&input));
     }
-    let input = units(scope, args.get(2))?;
+    if op == 2 {
+        return Some(match escape(&input, false) {
+            Some(value) => crate::js_string(scope, &value),
+            None => v8::null(scope).into(),
+        });
+    }
     let separator = units(scope, args.get(3))?;
     let equals = units(scope, args.get(4))?;
     let limit = args.get(5).number_value(scope)? as usize;

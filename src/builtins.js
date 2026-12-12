@@ -34,7 +34,12 @@
   path.win32 = win32.win32 = win32;
 
   function unescapeQuery(value) {
-    return host('querystring', true, value);
+    return host('querystring', 1, value);
+  }
+  function escapeQuery(value) {
+    const encoded = host('querystring', 2, value);
+    if (encoded === null) throw new URIError('URI malformed');
+    return encoded;
   }
   function parseQuery(value, separator = '&', equals = '=', options) {
     if (typeof value !== 'string' || !value) return Object.create(null);
@@ -46,7 +51,7 @@
       try { return decode(encoded); } catch { return unescapeQuery(encoded); }
     };
     const limit = Number.isFinite(max) && max > 0 && max < 0xffffffff ? Math.ceil(max) : Infinity;
-    return host('querystring', false, value, separator, equals, limit, decodePart);
+    return host('querystring', 0, value, separator, equals, limit, decodePart);
   }
   function stringifyQuery(object, separator = '&', equals = '=', options) {
     if (object === null || typeof object !== 'object') return '';
@@ -63,20 +68,20 @@
   }
   const querystring = {
     parse: parseQuery, decode: parseQuery, stringify: stringifyQuery, encode: stringifyQuery,
-    escape: encodeURIComponent, unescape: unescapeQuery,
+    escape: escapeQuery, unescape: unescapeQuery,
   };
 
   class URL {
     #parts;
     constructor(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      const parts = host('url', String(input), base === undefined ? undefined : String(base));
+      const parts = host('url', 0, String(input), base === undefined ? undefined : String(base));
       if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: String(input) });
       this.#parts = parts;
     }
     static canParse(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      return host('url', String(input), base === undefined ? undefined : String(base)) !== null;
+      return host('url', 0, String(input), base === undefined ? undefined : String(base)) !== null;
     }
     static parse(input, base) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
@@ -101,15 +106,20 @@
   function fileURLToPath(input) {
     const url = typeof input === 'string' ? new URL(input) : input;
     if (!(url instanceof URL)) throw invalidArgument('path', 'a string or URL', typeof url);
-    if (url.protocol !== 'file:') throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
-    if (url.hostname) throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
-    if (/%2f/i.test(url.pathname)) throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
-    return decodeURIComponent(url.pathname);
+    const result = host('url', 2, url.pathname, Boolean(url.hostname), url.protocol === 'file:');
+    switch (result) {
+      case 1: throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
+      case 2: throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
+      case 3: throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+      case 4: throw new URIError('URI malformed');
+      default: return result;
+    }
   }
   function pathToFileURL(filename) {
     const resolved = path.resolve(filename);
-    return new URL('file://' + resolved.split('/').map(encodeURIComponent).join('/') +
-      (filename.endsWith('/') && resolved !== '/' ? '/' : ''));
+    const href = host('url', 1, resolved, filename.endsWith('/'));
+    if (href === null) throw new URIError('URI malformed');
+    return new URL(href);
   }
   const url = { URL, fileURLToPath, pathToFileURL };
 

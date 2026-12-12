@@ -389,10 +389,15 @@ fn small_node_builtins() {
       assert.strictEqual(qs.parse('name=a+b', '&', '=', {
         decodeURIComponent: (part) => part.toUpperCase(),
       }).NAME, 'A%20B');
+      assert.strictEqual(qs.escape('é &'), '%C3%A9%20%26');
+      assert.throws(() => qs.escape('\ud800'), URIError);
       assert.strictEqual(new URL('../x?q=1#top', 'https://example.org/a/b').href, 'https://example.org/x?q=1#top');
       assert.strictEqual(URL.canParse('not a URL'), false);
       const file = url.pathToFileURL(__filename);
       assert.strictEqual(url.fileURLToPath(file), __filename);
+      assert.strictEqual(url.pathToFileURL('/é #?%/').href, 'file:///%C3%A9%20%23%3F%25/');
+      assert.throws(() => url.fileURLToPath('file:///a%2Fb'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+      assert.throws(() => url.fileURLToPath('file:///%ff'), URIError);
       assert.strictEqual(fs.existsSync(file), true);
       let calls = 0;
       fs.exists(file, (value) => { assert.strictEqual(value, true); ++calls; });

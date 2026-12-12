@@ -1,6 +1,7 @@
 pub mod buffer;
 pub mod path;
 pub mod querystring;
+pub mod url;
 
 use v8::{Local, PinScope, Value};
 

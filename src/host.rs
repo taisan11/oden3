@@ -126,6 +126,7 @@ fn invoke<'s>(
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
+        "url" => return crate::builtins::url::dispatch(scope, args),
         "clock" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed().as_secs_f64();
             v8::Number::new(scope, elapsed * 1000.0).into()
@@ -293,37 +294,6 @@ fn invoke<'s>(
         "exists" => {
             let path = string(scope, value)?;
             v8::Boolean::new(scope, Path::new(&path).exists()).into()
-        }
-        "url" => {
-            let input = string(scope, value)?;
-            let base = args.get(2);
-            let parsed = if base.is_undefined() {
-                url::Url::parse(&input)
-            } else {
-                url::Url::parse(&string(scope, base)?).and_then(|base| base.join(&input))
-            };
-            match parsed {
-                Ok(url) => {
-                    let parts = [
-                        url.as_str(),
-                        url.origin().ascii_serialization().as_str(),
-                        url.scheme(),
-                        url.username(),
-                        url.password().unwrap_or_default(),
-                        url.host_str().unwrap_or_default(),
-                        url.port()
-                            .map(|port| port.to_string())
-                            .as_deref()
-                            .unwrap_or_default(),
-                        url.path(),
-                        url.query().unwrap_or_default(),
-                        url.fragment().unwrap_or_default(),
-                    ]
-                    .map(|part| js_string(scope, part));
-                    v8::Array::new_with_elements(scope, &parts).into()
-                }
-                Err(_) => v8::null(scope).into(),
-            }
         }
         "realpath" | "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir"
         | "stat" => {
