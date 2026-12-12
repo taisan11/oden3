@@ -181,7 +181,7 @@ node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is n
 node	node/parallel/test-url-pathtofileurl.js	behavior-mismatch	AssertionError: 'file://
 node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
 node	node/parallel/test-url-revokeobjecturl.js	behavior-mismatch	AssertionError: TypeError: URL.revokeObjectURL is not a function
-node	node/parallel/test-util-format.js	behavior-mismatch	TypeError: Cannot destructure property 'numericSeparator' of 'util.inspect.defaultOptions' as it is undefined.
+node	node/parallel/test-util-format.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
 node	node/parallel/test-util-inspect-getters-accessing-this.js	behavior-mismatch	AssertionError: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
 node	node/parallel/test-util-inspect-namespace.js	missing-api	TypeError: SourceTextModule is not a constructor
 node	node/parallel/test-util-inspect-proxy.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
@@ -245,9 +245,8 @@ direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement o
 direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined
 direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/node-inspect-tests/import.test.mjs	behavior-mismatch	Error: no assertion failures: '{ a: 1 }' strictEqual '{\n  a: 1\n}
 bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js	missing-api	Error: no assertion failures: util.formatWithOptions is not a function
-bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js	behavior-mismatch	Error: no assertion failures: Cannot destructure property 'numericSeparator' of 'util.inspect.defaultOptions' as it is undefined.
+bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-getters-accessing-this.test.js	behavior-mismatch	Error: no assertion failures: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-proxy.test.js	behavior-mismatch	Error: no assertion failures: getPrototypeOf
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	missing-api	does not provide an export named 'MessageChannel'

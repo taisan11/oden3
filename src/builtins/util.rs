@@ -80,12 +80,28 @@ struct Inspector<'s> {
     depth: f64,
     limit: Local<'s, Value>,
     width: f64,
+    colors: bool,
     remaining: usize,
     active: Vec<Local<'s, Value>>,
     refs: Vec<Local<'s, Value>>,
 }
 
 impl<'s> Inspector<'s> {
+    fn style(
+        &self,
+        scope: &mut PinScope<'s, '_>,
+        item: Local<'s, Value>,
+        text: Text,
+    ) -> Option<Text> {
+        if !self.colors {
+            return Some(text);
+        }
+        let op = v8::Integer::new(scope, 4).into();
+        let text = js_units(scope, &text)?;
+        let styled = call(scope, self.adapt, &[op, item, text])?;
+        units(scope, styled)
+    }
+
     fn info(
         &self,
         scope: &mut PinScope<'s, '_>,
@@ -104,11 +120,13 @@ impl<'s> Inspector<'s> {
     ) -> Option<Text> {
         self.remaining = self.remaining.saturating_sub(1);
         if let Ok(string) = Local::<v8::String>::try_from(item) {
-            return Some(quoted(&code_units(scope, string)));
+            let text = quoted(&code_units(scope, string));
+            return self.style(scope, item, text);
         }
         let scalar = self.info(scope, 0, item)?;
         if !scalar.is_undefined() {
-            return units(scope, scalar);
+            let text = units(scope, scalar)?;
+            return self.style(scope, item, text);
         }
         let reference =
             |items: &[Local<'s, Value>]| items.iter().position(|value| value.strict_equals(item));
@@ -159,11 +177,21 @@ impl<'s> Inspector<'s> {
                     let mut output = if tag == 4 { quoted(&label) } else { label };
                     append(&mut output, ": ");
                     let value = entry.get_index(scope, 2)?;
-                    output.extend(if entry.length() == 4 {
+                    let rendered = if entry.length() == 4 {
                         units(scope, value)?
                     } else {
                         self.repr(scope, value, level + 1)?
-                    });
+                    };
+                    if value.is_native_error() {
+                        for unit in rendered {
+                            output.push(unit);
+                            if unit == 10 {
+                                output.extend(std::iter::repeat_n(32, 2));
+                            }
+                        }
+                    } else {
+                        output.extend(rendered);
+                    }
                     output
                 }
             });
@@ -185,7 +213,12 @@ impl<'s> Inspector<'s> {
         } else {
             125
         };
-        Some(collection(open, close, entries, level, self.width))
+        let width = if info.get_index(scope, 3)?.is_true() && open.contains(&10) {
+            0.0
+        } else {
+            self.width
+        };
+        Some(collection(open, close, entries, level, width))
     }
 }
 
@@ -201,6 +234,7 @@ pub fn dispatch<'s>(
             depth: args.get(4).number_value(scope)?,
             limit: args.get(5),
             width: args.get(6).number_value(scope)?,
+            colors: args.get(7).boolean_value(scope),
             remaining: 16_384,
             active: Vec::new(),
             refs: Vec::new(),
