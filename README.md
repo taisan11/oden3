@@ -29,7 +29,7 @@ On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **224/488 original fixtures pass** (198/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **235/500** pass. The remaining 265 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **226/488 original fixtures pass** (200/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **237/500** pass. The remaining 263 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ### Node.js main test port
 
@@ -132,7 +132,7 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 
 - Global `fetch`, `Request`, `Response`, and `Headers` follow the [WinterTC Minimum Common API](https://min-common-api.proposal.wintertc.org/) and [WHATWG Fetch](https://fetch.spec.whatwg.org/) model. HTTP and HTTPS run on Tokio via reqwest with Rustls; responses stream as bytes. Supports redirects, `data:` URLs, abort signals, string/binary/Blob/form uploads, and response body readers including JSON and common form encodings.
 - Other globals include `Event`, `EventTarget`, `DOMException`, `AbortController`, `AbortSignal`, `TextEncoder`, `TextDecoder`, `atob`/`btoa`, `Blob`/`File`/`FormData`, Web Streams, `structuredClone` for ordinary V8-serializable values with optional `ArrayBuffer` transfers, and `crypto.getRandomValues`/`crypto.randomUUID`.
-- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, proxy configuration, subresource integrity, stream uploads via `fetch`, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
+- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, subresource integrity, stream uploads via `fetch`, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
 
 ### HTTP server
 
@@ -160,4 +160,4 @@ and waits for active responses to finish. An optional `signal` starts the same
 shutdown when aborted. A handler can initiate shutdown, but should not await it
 before returning its own response.
 
-Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, Node's `http`/`net` modules, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.
+Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.
