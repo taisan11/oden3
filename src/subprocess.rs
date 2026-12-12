@@ -133,10 +133,18 @@ impl Process {
         self.stderr = None;
     }
 
-    pub fn poll(&mut self) -> io::Result<Update> {
+    pub fn poll(&mut self, read_stdout: bool, read_stderr: bool) -> io::Result<Update> {
         let status = self.child.try_wait()?;
-        let stdout = drain(&mut self.stdout);
-        let stderr = drain(&mut self.stderr);
+        let stdout = if read_stdout {
+            drain(&mut self.stdout)
+        } else {
+            Vec::new()
+        };
+        let stderr = if read_stderr {
+            drain(&mut self.stderr)
+        } else {
+            Vec::new()
+        };
         Ok(Update {
             status,
             stdout,
@@ -156,7 +164,7 @@ impl Process {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         loop {
-            let update = self.poll()?;
+            let update = self.poll(true, true)?;
             let overflow = [&mut stdout, &mut stderr]
                 .into_iter()
                 .zip([&update.stdout, &update.stderr])

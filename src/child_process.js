@@ -1,6 +1,7 @@
-(function (host, process, timers, EventEmitter, Buffer) {
+(function (host, process, timers, EventEmitter, Buffer, stream) {
   'use strict';
 
+  const { Readable, Writable } = stream;
   const defaultMaxBuffer = 1024 * 1024;
   function normalize(file, args, options, forceShell = false) {
     if (typeof file !== 'string' || !file || file.includes('\0')) throw new TypeError('Invalid executable');
@@ -64,31 +65,20 @@
   }
 
   function readable(onBytes) {
-    const pipe = new EventEmitter();
-    let encoding;
-    let pending = Buffer.alloc(0);
-    pipe.setEncoding = (value) => { encoding = value; return pipe; };
-    pipe.destroy = () => { pipe.destroyed = true; return pipe; };
+    const pipe = new Readable({ read() {} });
+    if (onBytes) pipe.resume();
     return {
       pipe,
+      wantsData: () => pipe.destroyed || pipe.readableLength < pipe.readableHighWaterMark,
       push(bytes) {
         if (!bytes.length) return;
-        let chunk = Buffer.from(bytes);
+        const chunk = Buffer.from(bytes);
         onBytes?.(chunk);
-        if (pipe.destroyed) return;
-        if (encoding === 'utf8' || encoding === 'utf-8') {
-          if (pending.length) chunk = Buffer.concat([pending, chunk]);
-          const split = chunk.length - host('buffer', 'utf8Tail', chunk.subarray(-4));
-          pending = chunk.subarray(split);
-          chunk = chunk.subarray(0, split);
-        }
-        if (chunk.length) pipe.emit('data', encoding ? chunk.toString(encoding) : chunk);
+        if (!pipe.destroyed) pipe.push(chunk);
       },
       end() {
         if (pipe.destroyed) return;
-        if (pending.length) pipe.emit('data', pending.toString(encoding));
-        pipe.emit('end');
-        pipe.emit('close');
+        pipe.push(null);
       },
     };
   }
@@ -119,22 +109,17 @@
       return { child, kill };
     }
     if (stdio[0] === 'pipe') {
-      const stdin = child.stdin = new EventEmitter();
-      const write = (chunk, encoding, end, callback) => {
-        if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
-        const data = typeof chunk === 'string' ? Buffer.from(chunk, encoding) : chunk;
-        const written = id !== undefined && host('childWrite', id, data, end);
-        if (callback) process.nextTick(callback, written ? undefined : new Error('Child stdin is closed'));
-        if (end && written) process.nextTick(() => stdin.emit('finish'));
-        return written;
+      const closeInput = () => {
+        if (id !== undefined) host('childWrite', id, Buffer.alloc(0), true);
       };
-      stdin.write = (chunk, encoding, callback) => write(chunk, encoding, false, callback);
-      stdin.end = (chunk = '', encoding, callback) => {
-        if (typeof chunk === 'function') [chunk, callback] = ['', chunk];
-        write(chunk, encoding, true, callback);
-        return stdin;
-      };
-      stdin.destroy = () => stdin.end();
+      child.stdin = new Writable({
+        write(chunk, encoding, callback) {
+          const written = id !== undefined && host('childWrite', id, chunk, false);
+          callback(written ? null : Object.assign(new Error('Child stdin is closed'), { code: 'EPIPE' }));
+        },
+        final(callback) { closeInput(); callback(); },
+        destroy(error, callback) { closeInput(); callback(error); },
+      });
     }
     const out = stdio[1] === 'pipe' ? readable(onStdout) : null;
     const err = stdio[2] === 'pipe' ? readable(onStderr) : null;
@@ -144,7 +129,7 @@
     let exited = false;
     const timer = timers.setInterval(() => {
       let result;
-      try { result = host('childPoll', id); }
+      try { result = host('childPoll', id, out?.wantsData() ?? true, err?.wantsData() ?? true); }
       catch (error) {
         timers.clearInterval(timer);
         id = undefined;
@@ -160,13 +145,25 @@
         child.exitCode = status;
         child.signalCode = signal;
         child.emit('exit', status, signal);
+        process.nextTick(() => {
+          out?.pipe.resume();
+          err?.pipe.resume();
+        });
       }
       if (done) {
         timers.clearInterval(timer);
         id = undefined;
+        child.stdin?.destroy();
+        const pipes = [out, err].filter(output => output && !output.pipe.closed);
+        let pending = pipes.length;
+        if (!pending) child.emit('close', status, signal);
+        for (const output of pipes) {
+          output.pipe.once('close', () => {
+            if (--pending === 0) child.emit('close', status, signal);
+          });
+        }
         out?.end();
         err?.end();
-        child.emit('close', status, signal);
       }
     }, 2);
     return { child, kill };

@@ -1,4 +1,9 @@
 # runner	path
+node	node/parallel/test-stream-backpressure.js
+node	node/parallel/test-stream-passthrough-drain.js
+node	node/parallel/test-string-decoder-end.js
+node	node/parallel/test-zlib-create-raw.js
+node	node/parallel/test-event-emitter-prepend.js
 node	node/parallel/test-buffer-arraybuffer.js
 node	node/parallel/test-buffer-constants.js
 node	node/parallel/test-buffer-isascii.js

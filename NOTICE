@@ -32,3 +32,13 @@ Web Streams
 src/vendor/web-streams-polyfill contains the unmodified polyfill.js from
 web-streams-polyfill 4.2.0 (https://github.com/MattiasBuelens/web-streams-polyfill).
 Its MIT license is included in that directory.
+
+Node Streams and StringDecoder
+==============================
+
+src/vendor/readable-stream contains the runtime subset of readable-stream 4.8.0
+(https://github.com/nodejs/readable-stream). Its files are unmodified; oden3
+provides an embedded CommonJS loader and supplies its own runtime dependencies.
+src/vendor/string_decoder is based on string_decoder 1.3.0
+(https://github.com/nodejs/string_decoder) with compatibility changes for
+binary views, Base64url and decoder reuse. Each directory contains its license.

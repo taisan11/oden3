@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto) {
   'use strict';
 
   const ticks = [];
@@ -152,7 +152,7 @@
   };
 
   const { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
-    validateAbortOptions, abortError, setWebEvents } =
+    validateAbortOptions, abortError, setWebEvents, installFileStreams } =
     makeBuiltins(host, argv, timers, nextTick);
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
@@ -176,7 +176,6 @@
   };
   const testBuiltin = makeTestBuiltin(process, timers);
   builtins.test = testBuiltin.test;
-  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer);
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer);
@@ -233,6 +232,10 @@
   timerPromises.scheduler = new Scheduler(schedulerToken);
   builtins['timers/promises'] = timers.promises = timerPromises;
   installStreams();
+  installNodeStreams(builtins);
+  installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
+  installFileStreams(builtins.stream);
+  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
   Object.assign(globalThis, makeFetch(host, web));
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);

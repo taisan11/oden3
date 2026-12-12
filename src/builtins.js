@@ -861,178 +861,90 @@
   fs.realpath.native = fs.realpath;
   fs.realpathSync.native = fs.realpathSync;
 
-  class FileStream extends EventEmitter {
-    constructor(name, options, flags) {
-      super();
-      const fd = options.fd;
-      this.path = fd == null ? filePath(name) : name;
-      this.fd = fd ?? null;
-      this.pending = fd == null;
-      this.destroyed = false;
-      this.autoClose = options.autoClose !== false;
-      this.emitClose = options.emitClose !== false;
-      this.opened = (async () => {
-        if (fd == null) {
-          this.fd = await fileMethods.open(true, this.path, options.flags ?? flags, options.mode);
-          this.pending = false;
-          this.emit('open', this.fd);
+  function installFileStreams({ Readable, Writable }) {
+    function initialize(stream, name, options, flags) {
+      stream.fd = options.fd ?? null;
+      stream.path = stream.fd === null ? filePath(name) : name;
+      stream.pending = stream.fd === null;
+      stream.autoClose = options.autoClose !== false;
+      stream._openFile = async () => {
+        if (stream.fd === null) {
+          stream.fd = await fileMethods.open(true, stream.path, options.flags ?? flags, options.mode);
+          stream.pending = false;
+          stream.emit('open', stream.fd);
         }
-        this.emit('ready');
-        return this.fd;
-      })();
+        stream.emit('ready');
+      };
     }
-    destroy(error) {
-      if (this.destroyed) return this;
-      this.destroyed = true;
-      this.opened
-        .then(async (fd) => {
-          if (this.autoClose) {
-            this.fd = null;
-            await fileMethods.close(true, fd);
-          }
-        })
-        .then(() => this.finishClose(error), (failure) => this.finishClose(error ?? failure));
-      return this;
+    function construct(callback) {
+      this._openFile().then(() => callback(), callback);
     }
-    finishClose(error) {
-      nextTick(() => {
-        if (error) this.emit('error', error);
-        if (this.emitClose) this.emit('close');
-      });
-    }
-  }
-  class ReadStream extends FileStream {
-    constructor(name, options = {}) {
-      if (typeof options === 'string') options = { encoding: options };
-      const start = options.start == null ? null : fileNumber('start', options.start);
-      const end = options.end == null ? Infinity : fileNumber('end', options.end, start ?? 0);
-      const size = options.highWaterMark ?? 64 * 1024;
-      fileNumber('highWaterMark', size, 1, 0x7fffffff);
-      super(name, options, 'r');
-      this.bytesRead = 0;
-      this.readable = true;
-      this.readableFlowing = false;
-      this._streamEncoding = options.encoding;
-      let utf8Tail = Buffer.alloc(0);
-      this._readNext = async () => {
-        if (this._reading || this.destroyed || !this.readableFlowing || !this.readable) return;
-        this._reading = true;
-        try {
-          const fd = await this.opened;
-          while (!this.destroyed && this.readableFlowing) {
-            const position = start === null ? null : start + this.bytesRead;
-            const length = Math.min(size, end - (position ?? this.bytesRead) + 1);
-            const chunk = Buffer.alloc(Math.max(0, length));
-            const read = length > 0 ? await readFd(true, fd, chunk, 0, length, position) : 0;
-            if (this.destroyed) break;
-            if (!read) {
-              this.readable = false;
-              if (utf8Tail.length) this.emit('data', utf8Tail.toString('utf8'));
-              this.emit('end');
-              if (this.autoClose) this.destroy();
-              break;
-            }
-            this.bytesRead += read;
-            const encoding = this._streamEncoding && encodingName(this._streamEncoding);
-            let data = chunk.subarray(0, read);
-            if (encoding === 'utf8') {
-              if (utf8Tail.length) data = Buffer.concat([utf8Tail, data]);
-              const split = data.length - host('buffer', 'utf8Tail', data.subarray(-4));
-              utf8Tail = Buffer.from(data.subarray(split));
-              data = data.subarray(0, split);
-            } else if (utf8Tail.length) {
-              this.emit('data', utf8Tail.toString('utf8'));
-              utf8Tail = Buffer.alloc(0);
-            }
-            if (data.length) this.emit('data', encoding ? data.toString(encoding) : data);
-          }
-        } catch (error) {
-          this.destroy(error);
-        } finally {
-          this._reading = false;
+    function destroy(error, callback) {
+      const close = async () => {
+        await this._fileOperation?.catch(() => {});
+        if (this.autoClose && this.fd !== null) {
+          const fd = this.fd;
+          this.fd = null;
+          await fileMethods.close(true, fd);
         }
       };
-      this.opened.catch((error) => this.destroy(error));
+      close().then(() => callback(error), failure => callback(error || failure));
     }
-    on(name, listener) {
-      super.on(name, listener);
-      if (name === 'data' && !this._reading) this.resume();
-      return this;
-    }
-    addListener(name, listener) { return this.on(name, listener); }
-    pause() { this.readableFlowing = false; return this; }
-    resume() { this.readableFlowing = true; nextTick(() => this._readNext()); return this; }
-    setEncoding(encoding) { this._streamEncoding = encodingName(encoding); return this; }
-    pipe(destination, options) {
-      this.on('data', (data) => { if (!destination.write(data)) this.pause(); });
-      destination.on('drain', () => this.resume());
-      if (options?.end !== false) this.once('end', () => destination.end());
-      destination.emit('pipe', this);
-      return destination;
-    }
-  }
-  class WriteStream extends FileStream {
-    constructor(name, options = {}) {
-      if (typeof options === 'string') options = { encoding: options };
-      const start = options.start === undefined ? null : fileNumber('start', options.start);
-      super(name, options, 'w');
-      this.bytesWritten = 0;
-      this.writable = true;
-      this._streamEncoding = options.encoding;
-      this._start = start;
-      this._writes = this.opened;
-      this._writes.catch((error) => this.destroy(error));
-    }
-    write(data, encoding, callback) {
-      if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
-      if (!this.writable || this.destroyed) {
-        const error = Object.assign(new Error('write after end'), { code: 'ERR_STREAM_WRITE_AFTER_END' });
-        if (callback) nextTick(() => callback(error));
-        this.destroy(error);
-        return false;
+    class ReadStream extends Readable {
+      constructor(name, options = {}) {
+        if (typeof options === 'string') options = { encoding: options };
+        const start = options.start == null ? null : fileNumber('start', options.start);
+        const end = options.end == null ? Infinity : fileNumber('end', options.end, start ?? 0);
+        super({
+          highWaterMark: options.highWaterMark ?? 64 * 1024,
+          encoding: options.encoding, emitClose: options.emitClose,
+          autoDestroy: options.autoClose !== false, construct, destroy,
+        });
+        initialize(this, name, options, 'r');
+        this.bytesRead = 0;
+        this._read = (size) => {
+          const position = start === null ? null : start + this.bytesRead;
+          const length = Math.min(Math.max(1, size), end - (position ?? this.bytesRead) + 1);
+          if (length <= 0) return void this.push(null);
+          const chunk = Buffer.alloc(length);
+          this._fileOperation = readFd(true, this.fd, chunk, 0, length, position);
+          this._fileOperation.then(read => {
+            if (this.destroyed) return;
+            this.bytesRead += read;
+            this.push(read ? chunk.subarray(0, read) : null);
+          }, error => this.destroy(error));
+        };
       }
-      const bytes = fileBytes(data, encoding ?? this._streamEncoding);
-      this._writes = this._writes.then(async (fd) => {
-        if (!this.destroyed) {
-          if (this._start === null) {
-            await fileMethods.writeFile(true, fd, bytes);
-            this.bytesWritten += bytes.length;
-          } else {
+    }
+    class WriteStream extends Writable {
+      constructor(name, options = {}) {
+        if (typeof options === 'string') options = { encoding: options };
+        const start = options.start === undefined ? null : fileNumber('start', options.start);
+        super({
+          highWaterMark: options.highWaterMark, defaultEncoding: options.encoding,
+          emitClose: options.emitClose, autoDestroy: options.autoClose !== false, construct, destroy,
+        });
+        initialize(this, name, options, 'w');
+        this.bytesWritten = 0;
+        this._write = (bytes, encoding, callback) => {
+          this._fileOperation = (async () => {
             for (let offset = 0; offset < bytes.length;) {
-              const written = await writeFd(true, fd, bytes, offset, bytes.length - offset, this._start + this.bytesWritten);
+              const position = start === null ? null : start + this.bytesWritten;
+              const written = await writeFd(true, this.fd, bytes, offset, bytes.length - offset, position);
               if (!written) throw new Error('Unable to write to file');
               offset += written;
               this.bytesWritten += written;
             }
-          }
-        }
-        return fd;
-      });
-      this._writes.then(() => { if (callback) nextTick(callback); }, (error) => {
-        if (callback) nextTick(() => callback(error));
-        this.destroy(error);
-      });
-      return true;
+          })();
+          this._fileOperation.then(() => callback(), callback);
+        };
+      }
     }
-    end(data, encoding, callback) {
-      if (typeof data === 'function') [data, callback] = [undefined, data];
-      else if (typeof encoding === 'function') [encoding, callback] = [undefined, encoding];
-      if (data != null) this.write(data, encoding);
-      if (callback) this.once('finish', callback);
-      if (!this.writable) return this;
-      this.writable = false;
-      this._writes.then(() => {
-        if (this.destroyed) return;
-        this.emit('finish');
-        if (this.autoClose) this.destroy();
-      }, (error) => this.destroy(error));
-      return this;
-    }
+    fs.ReadStream = ReadStream;
+    fs.WriteStream = WriteStream;
+    fs.createReadStream = (name, options) => new ReadStream(name, options);
+    fs.createWriteStream = (name, options) => new WriteStream(name, options);
   }
-  fs.ReadStream = ReadStream;
-  fs.WriteStream = WriteStream;
-  fs.createReadStream = (name, options) => new ReadStream(name, options);
-  fs.createWriteStream = (name, options) => new WriteStream(name, options);
 
   let defaultMaxListeners = 10;
   let webEvents;
@@ -1771,5 +1683,5 @@
     }, assert, 'assert/strict': assertStrict,
   };
   return { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
-    validateAbortOptions, abortError, setWebEvents: (web) => { webEvents = web; } };
+    validateAbortOptions, abortError, installFileStreams, setWebEvents: (web) => { webEvents = web; } };
 })

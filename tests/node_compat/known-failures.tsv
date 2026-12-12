@@ -29,7 +29,6 @@ node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error
 node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
-node	node/parallel/test-event-emitter-prepend.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
 node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
@@ -41,7 +40,7 @@ node	node/parallel/test-fs-readfilesync-pipe-large.js	upstream-harness	TypeError
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-fs-syncwritestream.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
+node	node/parallel/test-fs-syncwritestream.js	missing-api	TypeError: Only pipe, inherit and ignore stdio are supported
 node	node/parallel/test-fs-watch-recursive-sync-write.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-fs-watch-stop-async.js	missing-api	TypeError: fs.watchFile is not a function
 node	node/parallel/test-fs-watch-stop-sync.js	missing-api	TypeError: fs.watchFile is not a function
