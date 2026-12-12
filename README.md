@@ -29,7 +29,7 @@ On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **232/488 original fixtures pass** (206/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **243/500** pass. The remaining 257 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **234/488 original fixtures pass** (207/390 Node.js and Node-vendored Web Platform Tests, 27/98 Bun). With additional fixtures, **245/500** pass. The remaining 255 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ### Node.js main test port
 
@@ -52,29 +52,29 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail | Unexpected pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | abort | 10 | 8 | 1 | 0 | 1 | 0 | 0 |
-| async-hooks | 94 | 30 | 42 | 15 | 7 | 0 | 0 |
-| client-proxy | 77 | 0 | 75 | 0 | 2 | 0 | 0 |
-| es-module | 224 | 42 | 118 | 58 | 6 | 0 | 0 |
+| async-hooks | 94 | 40 | 32 | 15 | 7 | 0 | 0 |
+| client-proxy | 77 | 41 | 3 | 0 | 33 | 0 | 0 |
+| es-module | 224 | 45 | 115 | 58 | 6 | 0 | 0 |
 | internet | 37 | 0 | 0 | 0 | 37 | 0 | 0 |
-| known_issues | 19 | 0 | 0 | 1 | 1 | 16 | 1 |
-| message | 11 | 1 | 7 | 3 | 0 | 0 | 0 |
+| known_issues | 19 | 0 | 0 | 1 | 1 | 15 | 2 |
+| message | 11 | 5 | 3 | 3 | 0 | 0 | 0 |
 | module-hooks | 62 | 42 | 16 | 4 | 0 | 0 | 0 |
-| parallel | 5,376 | 579 | 2,406 | 1,176 | 1,215 | 0 | 0 |
+| parallel | 5,376 | 895 | 2,073 | 1,176 | 1,232 | 0 | 0 |
 | pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
 | pummel | 71 | 9 | 39 | 4 | 19 | 0 | 0 |
 | report | 22 | 0 | 17 | 5 | 0 | 0 | 0 |
 | sea | 46 | 0 | 4 | 0 | 42 | 0 | 0 |
-| sequential | 128 | 3 | 68 | 18 | 39 | 0 | 0 |
+| sequential | 128 | 14 | 55 | 18 | 41 | 0 | 0 |
 | sqlite | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
-| system-ca | 9 | 0 | 1 | 8 | 0 | 0 | 0 |
-| test-runner | 115 | 0 | 95 | 3 | 17 | 0 | 0 |
+| system-ca | 9 | 0 | 0 | 8 | 1 | 0 | 0 |
+| test-runner | 115 | 18 | 77 | 3 | 17 | 0 | 0 |
 | test426 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
 | tick-processor | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
 | trace_events | 17 | 0 | 14 | 1 | 2 | 0 | 0 |
 | wasi | 27 | 0 | 27 | 0 | 0 | 0 | 0 |
 | wasm-allocation | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | wpt | 26 | 0 | 23 | 1 | 2 | 0 | 0 |
-| **Recorded baseline total** | **6,424** | **712** | **3,016** | **1,306** | **1,373** | **16** | **1** |
+| **Recorded baseline total** | **6,424** | **1,124** | **2,536** | **1,306** | **1,441** | **15** | **2** |
 
 The ESM loader supports JSON import attributes, JavaScript and JSON data URLs, distinct file URL query/fragment identities, and statically detected CommonJS named exports. `module.registerHooks()` supports synchronous resolve/load chains for import and require, including hook redirects, virtual modules, and deregistration. Require can load synchronous ESM through hooks; without hooks, the previous `ERR_REQUIRE_ESM` behavior remains. Asynchronous `module.register()` hooks and WASM imports are not implemented. Only the two module-suite baselines were refreshed.
 
