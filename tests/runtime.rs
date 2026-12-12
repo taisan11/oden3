@@ -1335,6 +1335,20 @@ fn node_test_cli_filters_space_separated_ancestor_names() {
 }
 
 #[test]
+fn node_test_runs_ancestor_after_each_before_local_after() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { afterEach, test } = require('node:test');
+        const order = [];
+        afterEach(() => order.push('afterEach'));
+        test('case', t => t.after(() => order.push('t.after')));
+        process.on('exit', () => assert.deepStrictEqual(order, ['afterEach', 't.after']));
+        "#,
+    );
+}
+
+#[test]
 fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
     let f = Fixture::new();
     f.write(

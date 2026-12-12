@@ -876,14 +876,14 @@
     } catch (error) { failure = { error }; }
     entry.passed = !failure;
     entry.finished = true;
-    try { await runHooks(entry, 'after', entry.context, true); }
-    catch (error) { failure ??= { error }; }
     if (!entry.tests) {
       for (const ancestor of parents.reverse()) {
         try { await runHooks(ancestor, 'afterEach', entry.context, true); }
         catch (error) { failure ??= { error }; }
       }
     }
+    try { await runHooks(entry, 'after', entry.context, true); }
+    catch (error) { failure ??= { error }; }
     try { entry.mock?.reset(); }
     catch (error) { failure ??= { error }; }
     entry.controller.abort();
