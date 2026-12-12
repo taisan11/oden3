@@ -34,7 +34,7 @@ impl Write for Output {
 }
 
 macro_rules! codecs {
-    ($($name:ident),+ $(,)?) => {
+    ($($name:ident: $decoder:literal),+ $(,)?) => {
         enum Codec { $($name($name<Output>)),+ }
         impl Codec {
             fn process(&mut self, data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
@@ -44,7 +44,7 @@ macro_rules! codecs {
                             codec.write_all(data)?;
                         }
                         if finish { codec.try_finish()?; }
-                        else if flush { codec.flush()?; }
+                        else if flush || ($decoder && !data.is_empty()) { codec.flush()?; }
                         Ok(mem::take(&mut codec.get_mut().data))
                     }),+
                 }
@@ -53,12 +53,12 @@ macro_rules! codecs {
     };
 }
 codecs!(
-    ZlibEncoder,
-    ZlibDecoder,
-    GzEncoder,
-    MultiGzDecoder,
-    DeflateEncoder,
-    DeflateDecoder
+    ZlibEncoder: false,
+    ZlibDecoder: true,
+    GzEncoder: false,
+    MultiGzDecoder: true,
+    DeflateEncoder: false,
+    DeflateDecoder: true,
 );
 
 impl Codec {

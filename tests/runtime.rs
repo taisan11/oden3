@@ -1570,6 +1570,16 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
           zlib.createGzip(), zlib.createGunzip(),
           new Writable({ write(chunk, encoding, callback) { pieces.push(chunk); callback(); } }));
         assert.deepStrictEqual(Buffer.concat(pieces), input);
+        const deflated = zlib.deflateSync(input);
+        const inflate = zlib.createInflate();
+        const pending = [];
+        inflate.on('data', chunk => pending.push(chunk));
+        const ended = require('node:stream/promises').finished(inflate);
+        await new Promise((resolve, reject) => inflate.write(deflated.subarray(0, -4),
+          error => error ? reject(error) : resolve()));
+        assert.deepStrictEqual(Buffer.concat(pending), input);
+        inflate.end(deflated.subarray(-4));
+        await ended;
         console.log('crypto and compression ok');
       })();
     "#,
