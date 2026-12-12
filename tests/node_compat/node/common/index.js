@@ -2,6 +2,7 @@
 
 const assert = require('node:assert/strict');
 const { inspect } = require('node:util');
+const path = require('node:path');
 const calls = [];
 
 function mustCall(fn = () => {}, expected = 1) {
@@ -29,4 +30,16 @@ function verifyCalls() {
   }
 }
 
-module.exports = { mustCall, mustNotCall, invalidArgTypeHelper, verifyCalls, hasCrypto: false };
+function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
+
+const tmpdir = path.resolve(process.cwd(), 'tmp');
+module.exports = {
+  mustCall, mustNotCall, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
+  skipIf32Bits() {
+    if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');
+  },
+  isWindows: process.platform === 'win32',
+  isLinux: process.platform === 'linux',
+  isMacOS: process.platform === 'darwin',
+  hasCrypto: false,
+};

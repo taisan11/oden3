@@ -83,6 +83,187 @@
     },
   };
   path.posix = path;
+  path.toNamespacedPath = (value) => value;
+
+  function windowsParts(value) {
+    value = str(value).replaceAll('/', '\\');
+    const unc = /^\\\\[^\\]+\\+[^\\]+/.exec(value);
+    const drive = /^[A-Za-z]:/.exec(value);
+    const device = (unc?.[0] || drive?.[0] || '').replace(/\\{2,}/g, (slashes, offset) => offset === 0 ? '\\\\' : '\\');
+    const rest = value.slice((unc || drive)?.[0].length ?? 0);
+    const absolute = unc !== null || rest.startsWith('\\');
+    return { device, absolute, root: device + (absolute ? '\\' : ''), rest };
+  }
+  const win32 = {
+    sep: '\\', delimiter: ';', posix: path,
+    isAbsolute: (value) => windowsParts(value).absolute,
+    normalize(value) {
+      const { device, absolute, root, rest } = windowsParts(value);
+      let body = normalizeParts(rest.replaceAll('\\', '/'), !absolute).replaceAll('/', '\\');
+      if (!body && !absolute) body = '.';
+      if (body && /[\\/]$/.test(value)) body += '\\';
+      if (!device && !absolute && /^[A-Za-z]:/.test(body)) body = '.\\' + body;
+      return root + body;
+    },
+    join(...values) {
+      const parts = values.map(str).filter(Boolean);
+      const joined = parts.join('\\');
+      return win32.normalize(/^[\\/]{2}[^\\/]/.test(parts[0]) ? joined : joined.replace(/^[\\/]{2,}/, '\\'));
+    },
+    resolve(...values) {
+      let device = '';
+      let absolute = false;
+      let rest = '';
+      for (let i = values.length - 1; i >= -1; i--) {
+        const { device: candidate, absolute: rooted, rest: tail } = windowsParts(i < 0 ? host('cwd') : values[i]);
+        if (candidate && device && candidate.toLowerCase() !== device.toLowerCase()) continue;
+        if (candidate && !device) device = candidate;
+        if (!absolute) {
+          rest = tail + '\\' + rest;
+          absolute = rooted;
+        }
+        if (absolute && device) break;
+      }
+      return device + (absolute || device ? '\\' : '') +
+        normalizeParts(rest.replaceAll('\\', '/'), !(absolute || device)).replaceAll('/', '\\');
+    },
+    basename(value, suffix) {
+      return basename(windowsParts(value).rest.replaceAll('\\', '/'), suffix);
+    },
+    extname(value) { return extname(win32.basename(value)); },
+    dirname(value) {
+      const parsed = win32.parse(value);
+      return parsed.dir || '.';
+    },
+    parse(value) {
+      const { root, rest } = windowsParts(value);
+      const body = rest.replace(/^\\/, '').replace(/\\+$/, '');
+      const index = body.lastIndexOf('\\');
+      const base = body.slice(index + 1);
+      const ext = extname(base);
+      const pathStart = value.slice(0, value.length - rest.length + (rest.startsWith('\\') ? 1 : 0));
+      const dir = index < 0 ? root : pathStart + value.slice(pathStart.length, pathStart.length + index);
+      return { root: root && (pathStart || root), dir, base, ext, name: base.slice(0, base.length - ext.length) };
+    },
+    format({ root = '', dir = '', base, name = '', ext = '' }) {
+      const folder = dir || root;
+      return folder + (folder && folder !== root ? '\\' : '') +
+        (base || name + (ext && !ext.startsWith('.') ? '.' : '') + ext);
+    },
+    relative(from, to) {
+      const a = win32.resolve(from).split('\\');
+      const b = win32.resolve(to).split('\\');
+      let i = 0;
+      while (i < a.length && i < b.length && a[i].toLowerCase() === b[i].toLowerCase()) i++;
+      return i === 0 ? b.join('\\') : a.slice(i).filter(Boolean).map(() => '..').concat(b.slice(i).filter(Boolean)).join('\\');
+    },
+    toNamespacedPath(value) {
+      if (typeof value !== 'string' || !value) return value;
+      const resolved = win32.resolve(value);
+      if (/^\\\\[^?.]/.test(resolved)) return '\\\\?\\UNC\\' + resolved.slice(2);
+      if (/^[A-Za-z]:\\/.test(resolved)) return '\\\\?\\' + resolved;
+      return value;
+    },
+  };
+  path.win32 = win32.win32 = win32;
+
+  function unescapeQuery(value) {
+    try { return decodeURIComponent(value); } catch {
+      const bytes = [];
+      for (const part of value.match(/%[0-9a-f]{2}|[^%]+|%/gi) || []) {
+        if (/^%[0-9a-f]{2}$/i.test(part)) bytes.push(parseInt(part.slice(1), 16));
+        else for (const byte of host('encode', part)) bytes.push(byte);
+      }
+      return host('decode', Uint8Array.from(bytes));
+    }
+  }
+  function parseQuery(value, separator = '&', equals = '=', options) {
+    const result = Object.create(null);
+    if (typeof value !== 'string' || !value) return result;
+    separator = separator || '&';
+    equals = equals || '=';
+    const max = typeof options?.maxKeys === 'number' ? options.maxKeys : 1000;
+    const decode = options?.decodeURIComponent || querystring.unescape;
+    const decodePart = (encoded) => {
+      encoded = encoded.replaceAll('+', '%20');
+      try { return decode(encoded); } catch { return unescapeQuery(encoded); }
+    };
+    const limit = Number.isFinite(max) && max > 0 && max < 0xffffffff ? Math.ceil(max) : undefined;
+    for (const part of value.split(separator, limit)) {
+      if (!part) continue;
+      const index = part.indexOf(equals);
+      const key = decodePart(index < 0 ? part : part.slice(0, index));
+      const decoded = decodePart(index < 0 ? '' : part.slice(index + equals.length));
+      if (!Object.hasOwn(result, key)) result[key] = decoded;
+      else if (Array.isArray(result[key])) result[key].push(decoded);
+      else result[key] = [result[key], decoded];
+    }
+    return result;
+  }
+  function stringifyQuery(object, separator = '&', equals = '=', options) {
+    if (object === null || typeof object !== 'object') return '';
+    const encode = options?.encodeURIComponent || querystring.escape;
+    const pairs = [];
+    for (const key of Object.keys(object)) {
+      const values = Array.isArray(object[key]) ? object[key] : [object[key]];
+      for (const value of values) {
+        const text = ['string', 'boolean', 'bigint'].includes(typeof value) || Number.isFinite(value) ? String(value) : '';
+        pairs.push(encode(key) + (equals || '=') + encode(text));
+      }
+    }
+    return pairs.join(separator || '&');
+  }
+  const querystring = {
+    parse: parseQuery, decode: parseQuery, stringify: stringifyQuery, encode: stringifyQuery,
+    escape: encodeURIComponent, unescape: unescapeQuery,
+  };
+
+  class URL {
+    #parts;
+    constructor(input, base) {
+      if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
+      const parts = host('url', String(input), base === undefined ? undefined : String(base));
+      if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: String(input) });
+      this.#parts = parts;
+    }
+    static canParse(input, base) {
+      if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
+      return host('url', String(input), base === undefined ? undefined : String(base)) !== null;
+    }
+    static parse(input, base) {
+      if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
+      const text = String(input);
+      const parent = base === undefined ? undefined : String(base);
+      return URL.canParse(text, parent) ? new URL(text, parent) : null;
+    }
+    get href() { return this.#parts[0]; }
+    get origin() { return this.#parts[1]; }
+    get protocol() { return this.#parts[2] + ':'; }
+    get username() { return this.#parts[3]; }
+    get password() { return this.#parts[4]; }
+    get hostname() { return this.#parts[5]; }
+    get port() { return this.#parts[6]; }
+    get host() { return this.hostname + (this.port ? ':' + this.port : ''); }
+    get pathname() { return this.#parts[7]; }
+    get search() { return this.#parts[8] ? '?' + this.#parts[8] : ''; }
+    get hash() { return this.#parts[9] ? '#' + this.#parts[9] : ''; }
+    toString() { return this.href; }
+    toJSON() { return this.href; }
+  }
+  function fileURLToPath(input) {
+    const url = typeof input === 'string' ? new URL(input) : input;
+    if (!(url instanceof URL)) throw invalidArgument('path', 'a string or URL', typeof url);
+    if (url.protocol !== 'file:') throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
+    if (url.hostname) throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
+    if (/%2f/i.test(url.pathname)) throw Object.assign(new TypeError('File URL path must not include encoded / characters'), { code: 'ERR_INVALID_FILE_URL_PATH' });
+    return decodeURIComponent(url.pathname);
+  }
+  function pathToFileURL(filename) {
+    const resolved = path.resolve(filename);
+    return new URL('file://' + resolved.split('/').map(encodeURIComponent).join('/') +
+      (filename.endsWith('/') && resolved !== '/' ? '/' : ''));
+  }
+  const url = { URL, fileURLToPath, pathToFileURL };
 
   function encodingName(encoding = 'utf8', strict = true) {
     switch (String(encoding || 'utf8').toLowerCase()) {
@@ -220,10 +401,22 @@
       await host('writeAsync', str(filename), fileBytes(data, options));
     },
   };
+  function existsSync(filename) {
+    try {
+      if (filename instanceof URL) filename = fileURLToPath(filename);
+      return typeof filename === 'string' && host('exists', filename);
+    } catch {
+      return false;
+    }
+  }
   const fs = {
     readFileSync: (filename, options) => decodeRead(host('read', str(filename)), options),
     writeFileSync: (filename, data, options) => host('write', str(filename), fileBytes(data, options)),
-    existsSync: (filename) => typeof filename === 'string' && host('exists', filename),
+    existsSync,
+    exists(filename, callback) {
+      if (typeof callback !== 'function') throw invalidArgument('callback', 'a function', typeof callback);
+      timers.setImmediate(() => callback(existsSync(filename)));
+    },
     readdirSync: (filename) => host('readdir', str(filename)),
     mkdirSync: (filename, options) => host('mkdir', str(filename), options?.recursive === true),
     statSync(filename) {
@@ -553,7 +746,8 @@
     EOL: platform === 'win32' ? '\r\n' : '\n',
   };
   const builtins = {
-    console, process, path, 'path/posix': path, fs, 'fs/promises': promises, timers,
+    console, process, path, 'path/posix': path, 'path/win32': win32, fs, 'fs/promises': promises, timers,
+    querystring, url,
     events: EventEmitter, util, os, buffer: { Buffer }, assert, 'assert/strict': assertStrict,
   };
   return { builtins, path, process, Buffer };

@@ -19,7 +19,13 @@ function describe(name, fn) {
 
 function expect(actual) {
   return {
+    toBe(expected) { assert.strictEqual(actual, expected); },
+    toEqual(expected) { assert.deepStrictEqual(actual, expected); },
+    toBeTrue() { assert.strictEqual(actual, true); },
+    toBeFalse() { assert.strictEqual(actual, false); },
+    toBeUndefined() { assert.strictEqual(actual, undefined); },
     toThrow(expected) {
+      if (expected === undefined) return assert.throws(actual);
       assert.throws(actual, (error) => {
         const message = String(error?.message ?? error);
         return typeof expected === 'string' ? message.includes(expected) : expected.test(message);
@@ -28,4 +34,4 @@ function expect(actual) {
   };
 }
 
-module.exports = { describe, test, expect };
+module.exports = { describe, test, it: test, expect };

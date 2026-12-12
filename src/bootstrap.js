@@ -52,6 +52,7 @@
 
   const { builtins, path, process, Buffer } = makeBuiltins(host, argv, timers, nextTick);
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
+  globalThis.URL = builtins.url.URL;
 
   const cache = Object.create(null);
   let main;

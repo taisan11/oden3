@@ -73,6 +73,36 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn small_node_builtins() {
+    let f = Fixture::new();
+    f.check(r#"
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const path = require('node:path');
+      const qs = require('node:querystring');
+      const url = require('node:url');
+      assert.strictEqual(path.win32, require('node:path/win32'));
+      assert.strictEqual(path.win32.normalize('C:/one/../two'), 'C:\\two');
+      assert.strictEqual(path.win32.relative('C:/one', 'c:/two'), '..\\two');
+      assert.strictEqual(path.win32.join('\\\\server\\share', 'one', '..', 'two'), '\\\\server\\share\\two');
+      const parsed = qs.parse('__proto__=safe&a=one+two&a=%ff');
+      assert.strictEqual(Object.getPrototypeOf(parsed), null);
+      assert.deepStrictEqual(parsed.a, ['one two', '�']);
+      assert.strictEqual(qs.stringify(parsed), '__proto__=safe&a=one%20two&a=%EF%BF%BD');
+      assert.strictEqual(new URL('../x?q=1#top', 'https://example.org/a/b').href, 'https://example.org/x?q=1#top');
+      assert.strictEqual(URL.canParse('not a URL'), false);
+      const file = url.pathToFileURL(__filename);
+      assert.strictEqual(url.fileURLToPath(file), __filename);
+      assert.strictEqual(fs.existsSync(file), true);
+      let calls = 0;
+      fs.exists(file, (value) => { assert.strictEqual(value, true); ++calls; });
+      fs.exists(new URL('https://example.org'), (value) => { assert.strictEqual(value, false); ++calls; });
+      assert.strictEqual(calls, 0);
+      setImmediate(() => assert.strictEqual(calls, 2));
+    "#);
+}
+
+#[test]
 fn commonjs_resolution_and_cache() {
     let f = Fixture::new();
     f.write(
