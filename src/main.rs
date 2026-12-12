@@ -1,5 +1,6 @@
 mod async_jobs;
 mod builtins;
+mod cli;
 mod esm;
 mod host;
 mod subprocess;
@@ -37,6 +38,7 @@ struct CliOptions {
     exec_argv: Vec<String>,
     script: Option<std::ffi::OsString>,
     rest: Vec<std::ffi::OsString>,
+    package_run: Option<Option<String>>,
 }
 
 fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptions), String> {
@@ -49,6 +51,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         exec_argv: Vec::new(),
         script: None,
         rest: Vec::new(),
+        package_run: None,
     };
     let mut parsing_flags = true;
     while let Some(arg) = args.next() {
@@ -64,6 +67,11 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         if text == "--" {
             parsing_flags = false;
             continue;
+        }
+        if text == "--run" {
+            opts.package_run = Some(None);
+            opts.rest.extend(args);
+            break;
         }
         if text == "--abort-on-uncaught-exception" {
             opts.abort_on_uncaught_exception = true;
@@ -180,6 +188,7 @@ pub(crate) fn run_isolate(
         }
     }
     isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+    isolate.set_capture_stack_trace_for_uncaught_exceptions(true, 10);
     isolate.set_promise_reject_callback(on_rejection);
     isolate.set_host_import_module_dynamically_callback(esm::dynamic_import);
     isolate.set_host_initialize_import_meta_object_callback(esm::initialize_import_meta);
@@ -260,6 +269,10 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if opts.package_run.is_some() {
+        initialize_v8();
+        return ExitCode::from(cli::run_package_script(opts.rest.into_iter()));
+    }
     let exec_path = std::env::current_exe().unwrap_or_else(|_| executable.into());
     let mut argv = vec![exec_path.to_string_lossy().into_owned()];
     if opts.eval_code.is_none() {
@@ -286,8 +299,7 @@ fn main() -> ExitCode {
     if !opts.v8_flags.is_empty() {
         v8::V8::set_flags_from_string(&opts.v8_flags.join(" "));
     }
-    v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
-    v8::V8::initialize();
+    initialize_v8();
     let (code, _) = run_isolate(
         argv,
         opts.eval_code,
@@ -299,6 +311,12 @@ fn main() -> ExitCode {
         None,
     );
     ExitCode::from(code)
+}
+
+
+fn initialize_v8() {
+    v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
+    v8::V8::initialize();
 }
 
 #[path = "vendor/node_streams.rs"]
@@ -418,7 +436,21 @@ fn run(
             if ran_task {
                 scope.get_slot_mut::<Runtime>().unwrap().io.poll();
             }
-            step.call(scope, nil, &[ticks])?;
+            {
+                v8::tc_scope!(let scope, scope);
+                if step.call(scope, nil, &[ticks]).is_none() {
+                    let error = scope.exception()?;
+                    let runtime = scope.get_slot::<Runtime>().unwrap();
+                    if runtime.is_main_thread
+                        && !runtime.abort_on_uncaught_exception
+                        && report_tick_error(scope, error).is_some()
+                    {
+                        return Some(1);
+                    }
+                    scope.rethrow();
+                    return None;
+                }
+            }
             scope.perform_microtask_checkpoint();
             if !step.call(scope, nil, &[])?.is_true() && !ran_task {
                 break;
@@ -558,6 +590,54 @@ fn format_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> String {
 
 fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
     eprintln!("{}", format_error(scope, error));
+}
+
+fn report_tick_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> Option<()> {
+    let trace = v8::Exception::get_stack_trace(scope, error)?;
+    if trace.get_frame_count() == 0 {
+        return None;
+    }
+    let frame = trace.get_frame(scope, 0)?;
+    let file = frame.get_script_name(scope)?.to_rust_string_lossy(scope);
+    if file.starts_with("oden3:") {
+        return None;
+    }
+    let source = frame.get_script_source(scope)?.to_rust_string_lossy(scope);
+    let line = frame.get_line_number();
+    let column = frame.get_column();
+    let line_source = source.lines().nth(line.checked_sub(1)?)?;
+    if column == 0 || column > line_source.encode_utf16().count() + 1 {
+        return None;
+    }
+    let stack = format_error(scope, error);
+    eprintln!("{file}:{line}");
+    eprintln!("{line_source}");
+    let indent: String = line_source
+        .encode_utf16()
+        .take(column - 1)
+        .map(|unit| if unit == 9 { '\t' } else { ' ' })
+        .collect();
+    eprintln!("{indent}^");
+    eprintln!();
+    for line in stack.lines() {
+        if line.trim_start().starts_with("at ") && line.contains("oden3:bootstrap:") {
+            if let Some(location) = line
+                .split_once("oden3:bootstrap:")
+                .map(|(_, location)| location.trim_end_matches(')'))
+            {
+                eprintln!(
+                    "    at process.processTicksAndRejections (node:internal/process/task_queues:{location})"
+                );
+            }
+            break;
+        }
+        eprintln!("{line}");
+    }
+    eprintln!(
+        "\nNode.js compatibility runtime (oden3 {})",
+        env!("CARGO_PKG_VERSION")
+    );
+    Some(())
 }
 
 extern "C" fn on_rejection(message: v8::PromiseRejectMessage) {

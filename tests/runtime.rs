@@ -1595,6 +1595,82 @@ fn process_builtins_and_event_loop() {
 }
 
 #[test]
+fn console_assert_formats_failed_checks() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      console.assert(true, 'ignored');
+      console.assert(false);
+      console.assert(false, Symbol('hello'));
+      console.assert(false, 'expected %d', 42);
+    "#,
+    );
+    assert_eq!(stdout(&output), "");
+    assert_eq!(
+        stderr(&output),
+        "Assertion failed\nAssertion failed: Symbol(hello)\nAssertion failed: expected 42\n"
+    );
+}
+
+#[test]
+fn package_script_listing_and_missing_script() {
+    let f = Fixture::new();
+    f.write("package.json", r#"{"scripts":{"b":"exit 4","a":"exit 0"}}"#);
+    let output = f.run(&["--no-warnings", "--run"]);
+    let listing = "Available scripts are:\n  b: exit 4\n  a: exit 0\n";
+    assert_eq!(output.status.code(), Some(9));
+    assert_eq!(stderr(&output), listing);
+    let output = f.run(&["--run", "missing"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).starts_with("Missing script: \"missing\" for "));
+    assert!(stderr(&output).ends_with(listing));
+    assert_eq!(
+        f.run(&["--run", "b", "--no-warnings"]).status.code(),
+        Some(4)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn package_script_forwards_literal_arguments_from_package_directory() {
+    let f = Fixture::new();
+    f.write("package.json", r#"{"scripts":{"test":"printf '%s\\n'"}}"#);
+    fs::create_dir(f.0.join("sub")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(f.0.join("sub"))
+        .args(["--run", "test", "--", "two words", "a'b", "$(printf bad)"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "two words\na'b\n$(printf bad)\n");
+}
+
+#[test]
+fn inspect_error_properties_without_invoking_accessors() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const { inspect } = require('node:util');
+      const err = new Error('outer', { cause: new TypeError('inner') });
+      err.detail = 'custom';
+      const output = inspect(err);
+      check(output.includes("detail: 'custom'"), 'enumerable property');
+      check(output.includes('[cause]: TypeError: inner'), 'non-enumerable cause');
+      Object.defineProperty(err, 'cause', { get() { throw new Error('getter called'); } });
+      check(inspect(err).includes('[cause]: [Getter]'), 'cause accessor');
+      const cyc = new Error('cycle');
+      cyc.cause = cyc;
+      check(inspect(cyc).includes('[Circular *1]'), 'circular cause');
+      inspect.defaultOptions.colors = true;
+      check(inspect(42) === '\x1b[33m42\x1b[39m', 'default ANSI color');
+      inspect.styles.number = 'green';
+      check(inspect(42) === '\x1b[32m42\x1b[39m', 'custom style');
+      check(inspect(42, { colors: false }) === '42', 'per-call option');
+    "#,
+    );
+}
+
+#[test]
 fn error_stacks_and_exit_status() {
     let f = Fixture::new();
     let errors = [
@@ -1624,6 +1700,28 @@ fn error_stacks_and_exit_status() {
         assert!(stderr(&output).contains(expected), "{}", stderr(&output));
         assert!(stderr(&output).contains("main.js:"), "{}", stderr(&output));
     }
+
+    f.write("main.js", "process.nextTick(() => {\n  missingName;\n});\n");
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = stderr(&output);
+    assert!(
+        diagnostic.contains("main.js:2\n  missingName;\n  ^\n"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("process.processTicksAndRejections"),
+        "{diagnostic}"
+    );
+
+    f.write("main.js", "require('node:fs').createReadStream('missing');");
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("Error: ENOENT"),
+        "{}",
+        stderr(&output)
+    );
 
     f.write("main.js", "const p = Promise.reject('handled'); queueMicrotask(() => p.catch(() => console.log('handled'))); process.exitCode = 7;");
     let output = f.run(&["main.js"]);

@@ -232,6 +232,7 @@ bun-esm	bun/path/resolve.test.js
 bun-esm	bun/path/win32-exists.test.js
 bun-esm	bun/path/zero-length-strings.test.js
 bun-esm	bun/process/call-constructor.test.js
+bun-esm	bun/util/node-inspect-tests/import.test.mjs
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-long-running.test.mjs
 direct	bun/process-nexttick.mjs
 node	node/parallel/test-fs-write-file-sync.js

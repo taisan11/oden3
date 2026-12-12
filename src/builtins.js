@@ -1224,12 +1224,16 @@
   };
 
   function inspectAdapter(op, item, limit) {
+    const error = item instanceof Error;
     if (op === 0) {
       if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
       if (typeof item === 'bigint') return String(item) + 'n';
       if (typeof item === 'number' && Object.is(item, -0)) return '-0';
       if (item === null || typeof item !== 'object') return String(item);
-      if (item instanceof Error) return item.stack || String(item);
+      if (error && !Object.hasOwn(item, 'cause') &&
+          !Object.keys(item).some((key) => !['name', 'message', 'stack'].includes(key))) {
+        return item.stack || String(item);
+      }
       if (item instanceof RegExp) return String(item);
       if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
       return;
@@ -1245,7 +1249,9 @@
     const array = Array.isArray(item);
     const map = item instanceof Map;
     const set = item instanceof Set;
-    const keys = Reflect.ownKeys(item).filter((key) => Object.prototype.propertyIsEnumerable.call(item, key));
+    const keys = Reflect.ownKeys(item).filter((key) =>
+      (!error || !['name', 'message', 'stack', 'cause'].includes(key)) &&
+      Object.prototype.propertyIsEnumerable.call(item, key));
     const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
     const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
     const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
@@ -1254,7 +1260,7 @@
       const accessor = descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
         descriptor?.set ? '[Setter]' : null;
       if (label === undefined) return accessor ? [0, accessor] : [1, descriptor?.value];
-      const tag = typeof key === 'symbol' || /^[a-z_$][\w$]*$/i.test(key) ? 3 : 4;
+      const tag = typeof key === 'symbol' || (error && key === 'cause') || /^[a-z_$][\w$]*$/i.test(key) ? 3 : 4;
       return accessor ? [tag, label, accessor, true] : [tag, label, descriptor?.value];
     }
     function* entries() {
@@ -1290,16 +1296,33 @@
         const key = keys[i];
         if (!array || !indexKey(key)) yield property(key, String(key));
       }
+      if (error && Object.hasOwn(item, 'cause')) yield property('cause', '[cause]');
     }
     const iterator = entries();
     return [() => iterator.next().value,
-      () => array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' : '{', array];
+      () => array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
+        error ? (item.stack || String(item)) + ' {' : '{', array, error];
   }
   function inspect(value, options = {}) {
-    const depth = options?.depth === null ? Infinity : options?.depth ?? 2;
-    const limit = options?.maxArrayLength === null ? Infinity : Math.max(0, options?.maxArrayLength ?? 100);
-    return host('util', true, value, inspectAdapter, depth, limit, options?.breakLength ?? 80);
+    const { depth, maxArrayLength, breakLength, compact, colors } = { ...inspectDefaults, ...options };
+    const adapter = colors ? (op, item, limit) => {
+      if (op !== 4) return inspectAdapter(op, item, limit);
+      const style = item === null ? 'null' : typeof item;
+      const color = inspect.colors[inspect.styles[style]];
+      return color ? '\x1b[' + color[0] + 'm' + limit + '\x1b[' + color[1] + 'm' : limit;
+    } : inspectAdapter;
+    return host('util', true, value, adapter, depth === null ? Infinity : depth,
+      maxArrayLength === null ? Infinity : Math.max(0, maxArrayLength),
+      compact === false ? 0 : breakLength, colors);
   }
+  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false };
+  Object.defineProperty(inspect, 'defaultOptions', {
+    enumerable: true, get: () => inspectDefaults,
+    set: (options) => Object.assign(inspectDefaults, options),
+  });
+  inspect.styles = { string: 'green', number: 'yellow', bigint: 'yellow',
+    boolean: 'yellow', undefined: 'grey', null: 'bold', symbol: 'green' };
+  inspect.colors = { bold: [1, 22], grey: [90, 39], green: [32, 39], yellow: [33, 39] };
   function formatValue(token, value) {
     switch (token) {
       case undefined: return typeof value === 'string' ? value : inspect(value);
@@ -1687,7 +1710,12 @@
   }
   const log = (...args) => { process.stdout.write(format(...args) + '\n'); };
   const error = (...args) => { process.stderr.write(format(...args) + '\n'); };
-  const console = { log, info: log, error, warn: error };
+  const console = { log, info: log, error, warn: error, assert(condition, ...args) {
+    if (condition) return;
+    if (typeof args[0] === 'string') error('Assertion failed: ' + args[0], ...args.slice(1));
+    else if (args.length) error('Assertion failed:', ...args);
+    else error('Assertion failed');
+  } };
   const os = {
     platform: () => platform, arch: () => process.arch,
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
