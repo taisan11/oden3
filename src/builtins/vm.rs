@@ -2,8 +2,7 @@ use crate::{Runtime, host::string, js_string};
 use std::{
     collections::HashMap,
     sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
         mpsc::{self, RecvTimeoutError},
     },
     time::Duration,
@@ -30,30 +29,42 @@ fn parse_timeout<'s>(scope: &mut PinScope<'s, '_>, val: Local<'s, Value>) -> Opt
     }
 }
 
-fn run_with_timeout<'s>(
+fn run_with_timeout<'s, F>(
     scope: &mut PinScope<'s, '_>,
-    script: Local<'s, v8::Script>,
     timeout_ms: Option<u64>,
-) -> Option<Local<'s, Value>> {
+    f: F,
+) -> Option<Local<'s, Value>>
+where
+    F: FnOnce(&mut PinScope<'s, '_>) -> Option<Local<'s, Value>>,
+{
     let Some(ms) = timeout_ms else {
-        return script.run(scope);
+        return f(scope);
     };
     let handle = scope.thread_safe_handle();
     let (done_tx, done_rx) = mpsc::channel::<()>();
-    let timed_out = Arc::new(AtomicBool::new(false));
-    let timed_out_bg = timed_out.clone();
+    // (finished, timed_out) guarded by a mutex so terminate_execution() can never fire after return.
+    let state = Arc::new(Mutex::new((false, false)));
+    let state_bg = state.clone();
     std::thread::spawn(move || {
         if matches!(
             done_rx.recv_timeout(Duration::from_millis(ms)),
             Err(RecvTimeoutError::Timeout)
         ) {
-            timed_out_bg.store(true, Ordering::Release);
-            handle.terminate_execution();
+            let mut guard = state_bg.lock().unwrap();
+            if !guard.0 {
+                guard.1 = true;
+                handle.terminate_execution();
+            }
         }
     });
-    let result = script.run(scope);
+    let result = f(scope);
+    let timed_out = {
+        let mut guard = state.lock().unwrap();
+        guard.0 = true;
+        guard.1
+    };
     let _ = done_tx.send(());
-    if timed_out.load(Ordering::Acquire) {
+    if timed_out {
         scope.cancel_terminate_execution();
         let msg = v8::String::new(scope, &format!("Script execution timed out after {ms}ms"))?;
         let err = v8::Exception::error(scope, msg);
@@ -117,13 +128,20 @@ pub fn dispatch<'s>(
             vm.contexts.insert(ctx_id, global_ctx);
             Some(v8::Integer::new_from_unsigned(scope, ctx_id).into())
         }
+        "destroyContext" => {
+            let ctx_id = args.get(2).uint32_value(scope)?;
+            scope.get_slot_mut::<Runtime>()?.vm.contexts.remove(&ctx_id);
+            Some(v8::undefined(scope).into())
+        }
         "run" => {
             let id = args.get(2).uint32_value(scope)?;
             let timeout_ms = parse_timeout(scope, args.get(3));
             let unbound = scope.get_slot::<Runtime>()?.vm.scripts.get(&id)?.clone();
-            let unbound = Local::new(scope, unbound);
-            let script = unbound.bind_to_current_context(scope);
-            run_with_timeout(scope, script, timeout_ms)
+            run_with_timeout(scope, timeout_ms, |scope| {
+                let unbound = Local::new(scope, unbound);
+                let script = unbound.bind_to_current_context(scope);
+                script.run(scope)
+            })
         }
         "runInContext" => {
             let id = args.get(2).uint32_value(scope)?;
@@ -139,37 +157,41 @@ pub fn dispatch<'s>(
             };
             let ctx = Local::new(scope, global_ctx);
             let ctx_global = ctx.global(scope);
-            if let Some(sandbox) = sandbox
-                && let Some(keys) =
-                    sandbox.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-            {
-                for i in 0..keys.length() {
-                    if let Some(key) = keys.get_index(scope, i)
-                        && let Some(val) = sandbox.get(scope, key)
-                    {
-                        ctx_global.set(scope, key, val);
+            run_with_timeout(scope, timeout_ms, |scope| {
+                if let Some(sandbox) = sandbox
+                    && let Some(keys) =
+                        sandbox.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+                {
+                    for i in 0..keys.length() {
+                        if let Some(key) = keys.get_index(scope, i)
+                            && let Some(val) = sandbox.get(scope, key)
+                        {
+                            ctx_global.set(scope, key, val);
+                        }
                     }
                 }
-            }
-            let result = {
-                let ctx_scope = &mut v8::ContextScope::new(scope, ctx);
-                let unbound = Local::new(ctx_scope, unbound);
-                let script = unbound.bind_to_current_context(ctx_scope);
-                run_with_timeout(ctx_scope, script, timeout_ms)
-            };
-            if let Some(sandbox) = sandbox
-                && let Some(keys) =
-                    ctx_global.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-            {
-                for i in 0..keys.length() {
-                    if let Some(key) = keys.get_index(scope, i)
-                        && let Some(val) = ctx_global.get(scope, key)
-                    {
-                        sandbox.set(scope, key, val);
+                let result = {
+                    let ctx_scope = &mut v8::ContextScope::new(scope, ctx);
+                    let unbound = Local::new(ctx_scope, unbound);
+                    let script = unbound.bind_to_current_context(ctx_scope);
+                    script.run(ctx_scope)
+                };
+                if result.is_some()
+                    && let Some(sandbox) = sandbox
+                    && let Some(keys) = ctx_global
+                        .get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
+                {
+                    for i in 0..keys.length() {
+                        if let Some(key) = keys.get_index(scope, i) {
+                            let Some(val) = ctx_global.get(scope, key) else {
+                                return None;
+                            };
+                            sandbox.set(scope, key, val);
+                        }
                     }
                 }
-            }
-            result
+                result
+            })
         }
         _ => Some(crate::throw_error(scope, "Unknown vm operation")),
     }

@@ -285,6 +285,9 @@
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
   {
     const vmContexts = new WeakMap();
+    const vmContextRegistry = new FinalizationRegistry((ctxId) => {
+      host('vm', 'destroyContext', ctxId);
+    });
     function parseVmOptions(options) {
       if (typeof options === 'string') return { filename: options, lineOffset: 0, columnOffset: 0, timeout: undefined };
       const opts = options && typeof options === 'object' ? options : {};
@@ -300,6 +303,7 @@
       if (ctxId === undefined) {
         ctxId = host('vm', 'createContext');
         vmContexts.set(contextObject, ctxId);
+        vmContextRegistry.register(contextObject, ctxId);
       }
       return ctxId;
     }
@@ -313,10 +317,18 @@
         return host('vm', 'run', this._id, opts.timeout);
       }
       runInNewContext(contextObject, options) {
-        const ctx = contextObject ?? {};
-        const ctxId = ensureContext(ctx);
         const opts = parseVmOptions(options);
-        return host('vm', 'runInContext', this._id, ctxId, ctx, opts.timeout);
+        if (contextObject == null) {
+          const ctx = {};
+          const ctxId = host('vm', 'createContext');
+          try {
+            return host('vm', 'runInContext', this._id, ctxId, ctx, opts.timeout);
+          } finally {
+            host('vm', 'destroyContext', ctxId);
+          }
+        }
+        const ctxId = ensureContext(contextObject);
+        return host('vm', 'runInContext', this._id, ctxId, contextObject, opts.timeout);
       }
       runInContext(contextifiedObject, options) {
         const ctxId = ensureContext(contextifiedObject);
