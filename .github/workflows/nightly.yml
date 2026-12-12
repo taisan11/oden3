@@ -39,14 +39,22 @@ jobs:
       - name: Smoke test release binary
         shell: bash
         run: "./target/$TARGET/release/$BINARY examples/hello.js Rust"
+      - name: Stage binary and bundled licenses
+        shell: bash
+        run: |
+          mkdir -p package/licenses
+          cp "target/$TARGET/release/$BINARY" package/
+          for library in web-streams-polyfill readable-stream string_decoder; do
+            cp "src/vendor/$library/LICENSE" "package/licenses/$library.txt"
+          done
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash
-        run: tar -czf "$ARCHIVE" -C "target/$TARGET/release" "$BINARY"
+        run: tar -czf "$ARCHIVE" -C package "$BINARY" licenses
       - name: Package Windows binary
         if: runner.os == 'Windows'
         shell: pwsh
-        run: Compress-Archive -LiteralPath "target/$env:TARGET/release/$env:BINARY" -DestinationPath $env:ARCHIVE
+        run: Compress-Archive -LiteralPath "package/$env:BINARY", package/licenses -DestinationPath $env:ARCHIVE
       - uses: actions/upload-artifact@v4
         with:
           name: oden3-${{ matrix.target }}
