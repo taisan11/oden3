@@ -1,4 +1,6 @@
 # runner	path
+bun	bun/async_hooks/async-context/async-context-zlib-brotliCompress.cjs
+bun	bun/async_hooks/async-context/async-context-zlib-brotliDecompress.cjs
 node	node/parallel/test-zlib-brotli.js
 node	node/parallel/test-zlib-brotli-flush.js
 node	node/parallel/test-zlib-brotli-from-brotli.js
@@ -156,6 +158,7 @@ node	node/parallel/test-process-getactiveresources-track-multiple-timers.js
 node	node/parallel/test-process-getactiveresources-track-timer-lifetime.js
 node	node/parallel/test-process-getactiveresources.js
 node	node/parallel/test-process-hrtime-bigint.js
+node	node/parallel/test-process-no-deprecation.js
 node	node/parallel/test-process-hrtime.js
 node	node/parallel/test-process-next-tick.js
 node	node/parallel/test-process-ppid.js
@@ -176,6 +179,7 @@ node	node/parallel/test-timers-clear-null-does-not-throw-error.js
 node	node/parallel/test-timers-clear-object-does-not-throw-error.js
 node	node/parallel/test-timers-clear-timeout-interval-equivalent.js
 node	node/parallel/test-timers-clearImmediate.js
+node	node/parallel/test-timers-clearImmediate-als.js
 node	node/parallel/test-timers-destroyed.js
 node	node/parallel/test-timers-dispose.js
 node	node/parallel/test-timers-enroll-invalid-msecs.js

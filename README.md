@@ -27,7 +27,7 @@ On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **222/488 original fixtures pass** (196/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **231/500** pass. The remaining 269 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **224/488 original fixtures pass** (198/390 Node.js and Node-vendored Web Platform Tests, 26/98 Bun). With additional fixtures, **235/500** pass. The remaining 265 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ### Node.js main test port
 
@@ -41,40 +41,40 @@ python3 tests/node_compat/run-node-main.py target/release/oden3
 
 The full run is opt-in and requires Linux with unprivileged user namespaces, OverlayFS, Python 3, util-linux (`unshare`, `mount`, `prlimit`), and iproute2. It runs scripts directly with oden3, up to eight at a time, with a five-second default deadline, isolated PID and network namespaces, and a disposable writable overlay per test. The runner maps the current user to UID 0 inside its namespace. It isolates test data and local ports, but is not a sandbox for untrusted scripts. It runs sequential and stress groups serially, compares `.out` files for message and PTY tests, provides PTY `.in` input if present, and treats `known_issues` failures as expected. The internet suite is skipped unless `--internet` is passed to the Python runner; that opt-in allows it to use host networking. Use `--help` for worker and timeout overrides.
 
-`tests/node_compat/node-main-known-failures.tsv` records all non-passing outcomes on Linux. Scripts requiring Node CLI flags are blocked rather than run with different semantics. The runner applies `// Env:` values, sets `NODE_TEST_DIR` inside the overlay, and disables upstream's flag-based respawn. Node's `.status` files are kept as upstream metadata, not evaluated by this runner. WPT is counted by its Node wrapper scripts, not by the individual cases the upstream Node-specific discovery harness would expand. The legacy selected WPT runner remains available.
+`tests/node_compat/node-main-known-failures.tsv` records all non-passing outcomes on Linux. The runner passes supported CLI flags through (`--no-deprecation`, `--no-warnings`, `--expose-gc`, and `--expose_gc`) and blocks scripts requiring other flags. It applies `// Env:` values, sets `NODE_TEST_DIR` inside the overlay, and disables upstream's flag-based respawn. Node's `.status` files are kept as upstream metadata, not evaluated by this runner. WPT is counted by its Node wrapper scripts, not by the individual cases the upstream Node-specific discovery harness would expand. The legacy selected WPT runner remains available.
 
-The vendored `common/` tree is unmodified. The original 2-pass baseline was dominated by `common/index.js` failing at `require('net')`. The runner now uses an opt-in `ODEN3_PRELOAD` CommonJS setup file for process metadata, global enumerability, and the small helper-only imports needed by `common/index.js` and `common/tmpdir.js`. Test bodies still get the real runtime modules or fail if a module is missing; the preload does not implement sockets or workers, or advertise OpenSSL support. Tests that explicitly skip for unavailable features are counted as skips, not passes.
+The vendored `common/` tree is unmodified. The original 2-pass baseline was dominated by `common/index.js` failing at `require('net')`. The runner now uses an opt-in `ODEN3_PRELOAD` CommonJS setup file for process metadata, global enumerability, and the small helper-only imports needed by `common/index.js`, `common/tmpdir.js`, and `async-hooks/init-hooks.js`. Test bodies still get the real runtime modules or fail if a module is missing; the preload does not implement sockets or workers, or advertise OpenSSL support. Tests that explicitly skip for unavailable features are counted as skips, not passes.
 
 Linux baseline by directory (counts are runnable entry points, not support files):
 
 | Suite | Scripts | Pass | Fail | Blocked | Skip | Expected fail | Unexpected pass |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | abort | 10 | 1 | 8 | 0 | 1 | 0 | 0 |
-| async-hooks | 94 | 0 | 27 | 66 | 1 | 0 | 0 |
-| client-proxy | 77 | 0 | 74 | 1 | 2 | 0 | 0 |
-| es-module | 224 | 25 | 134 | 59 | 6 | 0 | 0 |
+| async-hooks | 94 | 30 | 42 | 15 | 7 | 0 | 0 |
+| client-proxy | 77 | 0 | 75 | 0 | 2 | 0 | 0 |
+| es-module | 224 | 25 | 135 | 58 | 6 | 0 | 0 |
 | internet | 37 | 0 | 0 | 0 | 37 | 0 | 0 |
 | known_issues | 19 | 0 | 0 | 1 | 1 | 16 | 1 |
 | message | 11 | 1 | 7 | 3 | 0 | 0 | 0 |
 | module-hooks | 62 | 0 | 58 | 4 | 0 | 0 | 0 |
-| parallel | 5,376 | 530 | 2,382 | 1,273 | 1,191 | 0 | 0 |
+| parallel | 5,376 | 579 | 2,406 | 1,176 | 1,215 | 0 | 0 |
 | pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
 | pummel | 71 | 7 | 41 | 4 | 19 | 0 | 0 |
 | report | 22 | 0 | 17 | 5 | 0 | 0 | 0 |
 | sea | 46 | 0 | 4 | 0 | 42 | 0 | 0 |
-| sequential | 128 | 3 | 64 | 24 | 37 | 0 | 0 |
+| sequential | 128 | 3 | 68 | 18 | 39 | 0 | 0 |
 | sqlite | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | system-ca | 9 | 0 | 1 | 8 | 0 | 0 | 0 |
 | test-runner | 115 | 0 | 112 | 3 | 0 | 0 | 0 |
 | test426 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
 | tick-processor | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
-| trace_events | 17 | 0 | 13 | 2 | 2 | 0 | 0 |
+| trace_events | 17 | 0 | 14 | 1 | 2 | 0 | 0 |
 | wasi | 27 | 0 | 27 | 0 | 0 | 0 | 0 |
 | wasm-allocation | 4 | 1 | 2 | 1 | 0 | 0 | 0 |
 | wpt | 26 | 0 | 23 | 1 | 2 | 0 | 0 |
-| **Total** | **6,424** | **574** | **3,029** | **1,463** | **1,341** | **16** | **1** |
+| **Total** | **6,424** | **653** | **3,075** | **1,306** | **1,373** | **16** | **1** |
 
-Most frequent remaining categories: 1,637 missing builtins/dependencies, 1,462 blocked by CLI flags, 1,298 upstream runtime skips, 485 assertion mismatches, 377 missing APIs/behaviors, and 327 syntax/module-format failures. The most frequently missing imports included HTTP, net, worker_threads, and vm.
+Most frequent remaining categories: 1,646 missing builtins/dependencies, 1,330 upstream runtime skips, 1,305 blocked by CLI flags, 498 assertion mismatches, 385 missing APIs/behaviors, and 335 syntax/module-format failures. The most frequently missing imports included HTTP, net, worker_threads, and vm.
 
 Excluded whole groups (counts are upstream tracked file entries, not test scripts):
 
@@ -115,7 +115,8 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
   - `querystring`: parse and stringify query strings, including repeated keys and custom delimiters.
   - `url`: global and builtin `URL` support parsing and serialization, with live `URLSearchParams` and setters for `href`, `pathname`, `search` and `hash`. Includes IDNA domain conversion, `urlToHttpOptions`, and `url.format` for WHATWG URLs. `pathToFileURL` and `fileURLToPath` use the host platform's path format. Legacy URL parsing and formatting are not fully supported.
   - `timers`: `setTimeout`, `setInterval`, `setImmediate`, and their clear functions. Handles support `ref()`, `unref()`, `hasRef()`, and disposal; timeout handles also support `refresh()` and numeric coercion. `timers/promises` adds abortable promise timers, interval iteration, and `scheduler.wait`/`scheduler.yield`. Ordering across timers, immediates, and I/O does not reproduce all Node.js event-loop phases.
-  - `events`: `EventEmitter` lifecycle events, listener limits and warnings, `errorMonitor`, promise-based `events.once` and async iteration via `events.on`. Static listener inspection and limit helpers also accept Web `EventTarget`. `events.on` does not support watermarks/backpressure yet.
+  - `events`: `EventEmitter` lifecycle events, `EventEmitterAsyncResource`, listener limits and warnings, `errorMonitor`, promise-based `events.once` and async iteration via `events.on`. Static listener inspection and limit helpers also accept Web `EventTarget`. `events.on` does not support watermarks/backpressure yet.
+  - `async_hooks`: `AsyncLocalStorage`, `AsyncResource`, execution and trigger identifiers, and `createHook` for promises, timers, immediates, next ticks, microtasks, and explicit resources. Node's internal bindings and native provider coverage are not implemented.
   - `node:test`: serial execution of synchronous, promise-based, and callback-based tests, suites, and subtests. Includes skip/todo and test timeouts; does not provide the Node CLI test runner, hooks, mocks, concurrency, or TAP reporting.
   - `util`: basic `format`, `inspect`, and `promisify`, plus the global `TextEncoder` and `TextDecoder` classes. Inspection handles objects, sparse arrays, Maps, Sets, and circular references, and truncates very large object graphs.
   - `os`: `platform`, `arch`, `hostname`, `homedir`, `tmpdir`, `type`, `availableParallelism`, `endianness`, and read-only `EOL`.

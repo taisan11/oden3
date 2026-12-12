@@ -1,4 +1,4 @@
-(function (host, argv, timers, nextTick) {
+(function (host, argv, timers, nextTick, execArgv) {
   'use strict';
 
   function makePath(windows) {
@@ -1623,7 +1623,7 @@
     if (typeof callback === 'function') Reflect.apply(callback, target, []);
   }
   const process = Object.assign(new Process(), {
-    argv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
+    argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
     cwd: () => host('cwd'),
     chdir(directory) {
@@ -1663,14 +1663,16 @@
         if (typeof detail === 'string') warning.detail = detail;
         Error.captureStackTrace(warning, constructor || process.emitWarning);
       }
+      if (warning.name === 'DeprecationWarning' && process.noDeprecation) return;
       nextTick(() => {
-        if (!process.emit('warning', warning)) {
+        if (!process.emit('warning', warning) && !execArgv.includes('--no-warnings')) {
           process.stderr.write((warning.code ? '[' + warning.code + '] ' : '') +
             warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n');
         }
       });
     },
   });
+  if (execArgv.includes('--no-deprecation')) process.noDeprecation = true;
   function finishExit() {
     if (!process._exiting) {
       process._exiting = true;

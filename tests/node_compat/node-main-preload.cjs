@@ -71,7 +71,9 @@ const commonOverrides = {
   },
 };
 const tmpdirOverrides = { worker_threads: workerThreads };
+const initHooks = path.join(process.env.NODE_TEST_DIR, 'async-hooks', 'init-hooks.js');
 module.exports = (filename) => {
   if (filename === path.join(commonDir, 'index.js')) return commonOverrides;
   if (filename === path.join(commonDir, 'tmpdir.js')) return tmpdirOverrides;
+  if (filename === initHooks) return tmpdirOverrides;
 };

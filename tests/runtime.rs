@@ -73,6 +73,206 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn async_hooks_tracks_resources_and_propagates_local_storage() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+      import { AsyncLocalStorage, AsyncResource, createHook, executionAsyncId,
+        executionAsyncResource, triggerAsyncId } from 'node:async_hooks';
+      import assert from 'node:assert/strict';
+      const storage = new AsyncLocalStorage({ defaultValue: 'default' });
+      const events = [];
+      let id;
+      const hook = createHook({
+        trackPromises: false,
+        init(asyncId, type, trigger, resource) {
+          assert.notStrictEqual(type, 'PROMISE');
+          if (type !== 'custom') return;
+          assert.strictEqual(trigger, executionAsyncId());
+          assert.strictEqual(resource.asyncId(), asyncId);
+          id = asyncId;
+          events.push('init');
+        },
+        before(asyncId) { if (asyncId === id) events.push('before'); },
+        after(asyncId) { if (asyncId === id) events.push('after'); },
+        destroy(asyncId) { if (asyncId === id) events.push('destroy'); },
+      }).enable();
+
+      const root = executionAsyncId();
+      const resource = storage.run('captured', () => new AsyncResource('custom'));
+      assert.throws(() => resource.runInAsyncScope(() => {
+        assert.strictEqual(storage.getStore(), 'captured');
+        assert.strictEqual(executionAsyncResource(), resource);
+        assert.strictEqual(executionAsyncId(), id);
+        assert.strictEqual(triggerAsyncId(), root);
+        throw Error('restore');
+      }), /restore/);
+      assert.strictEqual(storage.getStore(), 'default');
+      assert.strictEqual(executionAsyncId(), root);
+      resource.emitDestroy().emitDestroy();
+
+      const out = [];
+      await Promise.all(['first', 'second'].map(value => storage.run(value, async () => {
+        await Promise.resolve();
+        await new Promise(resolve => setTimeout(resolve, 1));
+        await new Promise(resolve => process.nextTick(resolve));
+        await new Promise(resolve => queueMicrotask(resolve));
+        assert.strictEqual(storage.getStore(), value);
+        out.push(value);
+      })));
+      assert.deepStrictEqual(out.sort(), ['first', 'second']);
+      assert.strictEqual(storage.getStore(), 'default');
+      assert.deepStrictEqual(events, ['init', 'before', 'after', 'destroy']);
+      hook.disable();
+      "#,
+    );
+    let output = fixture.run(&["--no-deprecation", "--expose-gc", "main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+}
+
+#[test]
+fn async_hooks_tracks_native_promise_lifecycle() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { createHook, executionAsyncId, triggerAsyncId } = require('async_hooks');
+      const tracked = new Map();
+      const byPromise = new WeakMap();
+      const hook = createHook({
+        init(id, type, trigger, resource) {
+          if (type !== 'PROMISE') return;
+          tracked.set(id, ['init', trigger]);
+          byPromise.set(resource, id);
+        },
+        before(id) { tracked.get(id)?.push('before'); },
+        after(id) { tracked.get(id)?.push('after'); },
+        promiseResolve(id) { tracked.get(id)?.push('resolve'); },
+      }).enable();
+      const parent = Promise.resolve(42);
+      const child = parent.then(value => {
+        assert.strictEqual(value, 42);
+        assert.strictEqual(executionAsyncId(), byPromise.get(child));
+        assert.strictEqual(triggerAsyncId(), byPromise.get(parent));
+      });
+      setImmediate(() => {
+        hook.disable();
+        assert.deepStrictEqual(tracked.get(byPromise.get(child)),
+          ['init', byPromise.get(parent), 'before', 'resolve', 'after']);
+      });
+      "#,
+    );
+}
+
+#[test]
+fn unhandled_rejection_restores_the_rejecting_async_context() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage, createHook } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      const tracked = process.argv[2] === 'tracked';
+      if (tracked) createHook({ init() {} }).enable();
+      let reject;
+      const promise = storage.run('creator', () => new Promise((_, fail) => { reject = fail; }));
+      let called = false;
+      process.on('unhandledRejection', (error, rejected) => {
+        assert.strictEqual(rejected, promise);
+        assert.strictEqual(error, 'failure');
+        assert.strictEqual(storage.getStore(), 'rejecter');
+        called = true;
+      });
+      storage.run('rejecter', () => reject('failure'));
+      setImmediate(() => {
+        assert.strictEqual(called, true);
+        assert.strictEqual(storage.getStore(), undefined);
+      });
+      "#,
+    );
+    for mode in ["tracked", "untracked"] {
+        let output = fixture.run(&["--no-deprecation", "main.js", mode]);
+        assert!(output.status.success(), "{mode}: {}", stderr(&output));
+    }
+}
+
+#[test]
+fn async_local_storage_disable_releases_the_current_store() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      const other = new AsyncLocalStorage();
+      other.enterWith('preserved');
+      const ref = (() => {
+        const store = {};
+        storage.enterWith(store);
+        storage.disable();
+        return new WeakRef(store);
+      })();
+      setImmediate(() => {
+        gc();
+        assert.strictEqual(storage.getStore(), undefined);
+        assert.strictEqual(other.getStore(), 'preserved');
+        assert.strictEqual(ref.deref(), undefined);
+      });
+      "#,
+    );
+    let output = fixture.run(&["--expose-gc", "main.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn async_local_storage_scope_preserves_other_stores_on_disposal() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { AsyncLocalStorage } = require('node:async_hooks');
+      const storage = new AsyncLocalStorage();
+      const other = new AsyncLocalStorage();
+      storage.enterWith('original');
+      {
+        using scope = storage.withScope('scoped');
+        assert.strictEqual(storage.getStore(), 'scoped');
+        other.enterWith('independent');
+      }
+      assert.strictEqual(storage.getStore(), 'original');
+      assert.strictEqual(other.getStore(), 'independent');
+      "#,
+    );
+}
+
+#[test]
+fn async_hooks_can_cancel_an_immediate_during_init() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { createHook } = require('node:async_hooks');
+      let immediateId;
+      let destroys = 0;
+      const hook = createHook({
+        init(id, type, trigger, resource) {
+          if (type !== 'Immediate') return;
+          immediateId = id;
+          clearImmediate(resource);
+        },
+        destroy(id) { if (id === immediateId) destroys++; },
+      }).enable();
+      setImmediate(() => assert.fail('cancelled callback ran'));
+      setTimeout(() => {
+        assert.strictEqual(destroys, 1);
+        hook.disable();
+      }, 5);
+      "#,
+    );
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

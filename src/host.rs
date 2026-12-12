@@ -34,6 +34,21 @@ fn invoke<'s>(
         "util" => return crate::builtins::util::dispatch(scope, args),
         "web" => return crate::builtins::web::dispatch(scope, args),
         "zlib" => return crate::builtins::zlib::dispatch(scope, args),
+        "getAsyncContext" => scope.get_continuation_preserved_embedder_data(),
+        "setAsyncContext" => {
+            scope.set_continuation_preserved_embedder_data(value);
+            return None;
+        }
+        "setPromiseHooks" => {
+            let [init, before, after, resolve] =
+                [1, 2, 3, 4].map(|index| Local::<v8::Function>::try_from(args.get(index)).ok());
+            scope.set_promise_hooks(init, before, after, resolve);
+            return None;
+        }
+        "queueMicrotask" => {
+            scope.enqueue_microtask(value.try_into().ok()?);
+            return None;
+        }
         "uptime" => {
             let elapsed = scope.get_slot::<Runtime>()?.start.elapsed();
             v8::Number::new(scope, elapsed.as_secs_f64()).into()
