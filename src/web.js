@@ -118,6 +118,8 @@
     #onabort = null;
     #handler = (event) => this.#onabort?.call(this, event);
     #steps = new Set();
+    #sources = null;
+    #dependents = new Set();
     constructor(token) {
       super();
       if (token !== signalToken) throw new TypeError('Illegal constructor');
@@ -159,16 +161,22 @@
       const aborted = inputs.find((input) => input.aborted);
       if (aborted) abortSignal(signal, aborted.reason);
       else {
+        const sources = new Set();
+        for (const input of inputs) {
+          for (const source of input.#sources ?? [input]) sources.add(source);
+        }
+        signal.#sources = sources;
         const weak = new WeakRef(signal);
-        const remove = inputs.map((input) => onAbort(input, () => {
-          const child = weak.deref();
-          if (child) abortSignal(child, input.reason);
-        }));
+        const remove = Array.from(sources, (source) => {
+          source.#dependents.add(weak);
+          return () => source.#dependents.delete(weak);
+        });
         const key = {};
         dependentSignals.register(signal, remove, key);
         onAbort(signal, () => {
           dependentSignals.unregister(key);
           for (const off of remove) off();
+          sources.clear();
         });
       }
       return signal;
@@ -176,13 +184,22 @@
     static {
       abortSignal = (signal, reason = new DOMException('This operation was aborted', 'AbortError')) => {
         if (signal.#aborted) return;
-        signal.#aborted = true;
-        signal.#reason = reason;
-        for (const step of signal.#steps) step();
-        signal.#steps.clear();
-        const event = new Event('abort');
-        trustEvent(event);
-        signal.dispatchEvent(event);
+        const pending = [signal];
+        for (const weak of signal.#dependents) {
+          const dependent = weak.deref();
+          if (dependent && !dependent.#aborted) pending.push(dependent);
+        }
+        for (const affected of pending) {
+          affected.#aborted = true;
+          affected.#reason = reason;
+        }
+        for (const affected of pending) {
+          for (const step of affected.#steps) step();
+          affected.#steps.clear();
+          const event = new Event('abort');
+          trustEvent(event);
+          affected.dispatchEvent(event);
+        }
       };
       onAbort = (signal, step) => {
         signal.#steps.add(step);

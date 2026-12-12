@@ -392,6 +392,13 @@ fn wintertc_fetch_data_and_web_globals() {
         const combined = AbortSignal.any([controller.signal, AbortSignal.timeout(1000)]);
         let count = 0;
         const order = [];
+        const nested = AbortSignal.any([combined, controller.signal]);
+        controller.signal.addEventListener('abort', () => {
+          assert.strictEqual(combined.reason, 'reason');
+          assert.strictEqual(nested.reason, 'reason');
+          order.push('source');
+        });
+        nested.addEventListener('abort', () => order.push('nested'));
         combined.onabort = () => assert.fail('replaced abort handler');
         combined.addEventListener('abort', event => {
           assert.strictEqual(event.isTrusted, true);
@@ -404,7 +411,7 @@ fn wintertc_fetch_data_and_web_globals() {
         controller.abort('reason');
         assert.strictEqual(combined.reason, 'reason');
         assert.strictEqual(count, 1);
-        assert.deepStrictEqual(order, ['handler', 'listener']);
+        assert.deepStrictEqual(order, ['source', 'handler', 'listener', 'nested']);
         target.dispatchEvent(new Event('change'));
         const blobReader = new Blob(['hi']).stream().getReader({ mode: 'byob' });
         assert.deepStrictEqual([...(await blobReader.read(new Uint8Array(2))).value], [104, 105]);
