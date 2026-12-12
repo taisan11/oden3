@@ -1514,6 +1514,13 @@ fn node_streams_backpressure_composition_and_decoding() {
         assert.strictEqual(decoder.write(Uint8Array.of(0xf0, 0x9f)), '');
         assert.strictEqual(decoder.end(), '�');
         assert.strictEqual(decoder.end(new DataView(Uint8Array.of(65).buffer)), 'A');
+        for (const bytes of [[0xe0, 0x80, 65], [0xed, 0xa0, 65], [0xf4, 0x90, 0x80, 65], [0xe1, 0x80, 65]]) {
+          const input = Buffer.from(bytes);
+          for (let i = 1; i < input.length; i++) {
+            assert.strictEqual(decoder.write(input.subarray(0, i)) + decoder.end(input.subarray(i)),
+              input.toString('utf8'));
+          }
+        }
         console.log('streams and decoder ok');
       })();
     "#,
