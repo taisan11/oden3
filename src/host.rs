@@ -126,6 +126,7 @@ fn invoke<'s>(
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
+        "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
         "timer" => return crate::builtins::timers::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "clock" => {
@@ -296,8 +297,7 @@ fn invoke<'s>(
             let path = string(scope, value)?;
             v8::Boolean::new(scope, Path::new(&path).exists()).into()
         }
-        "realpath" | "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir"
-        | "stat" => {
+        "read" | "write" | "readAsync" | "writeAsync" | "mkdir" | "readdir" | "stat" => {
             let path = string(scope, value)?;
             if matches!(op.as_str(), "readAsync" | "writeAsync") {
                 let file_op = if op == "readAsync" {
@@ -314,8 +314,6 @@ fn invoke<'s>(
                 return Some(resolver.get_promise(scope).into());
             }
             let result = match op.as_str() {
-                "realpath" => fs::canonicalize(&path)
-                    .map(|path| Some(js_string(scope, &path.to_string_lossy()))),
                 "read" => fs::read(&path).map(|bytes| byte_array(scope, bytes)),
                 "write" => fs::write(&path, bytes(scope, args.get(2))?).map(|()| None),
                 "mkdir" => {
@@ -524,7 +522,11 @@ fn result_value<'s>(
     }
 }
 
-fn file_error<'s>(scope: &mut PinScope<'s, '_>, path: &str, error: io::Error) -> Local<'s, Value> {
+pub(crate) fn file_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    path: &str,
+    error: io::Error,
+) -> Local<'s, Value> {
     let code = match error.kind() {
         io::ErrorKind::NotFound => "ENOENT",
         io::ErrorKind::PermissionDenied => "EACCES",

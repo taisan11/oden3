@@ -1,6 +1,7 @@
 pub mod buffer;
 pub mod path;
 pub mod querystring;
+pub mod resolver;
 pub mod timers;
 pub mod url;
 

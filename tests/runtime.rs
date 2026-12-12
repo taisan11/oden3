@@ -770,6 +770,7 @@ fn package_exports_and_scoped_module_types() {
             ".": { "node": { "import": "./entry.js", "require": "./entry.cjs" }, "default": "./private.cjs" },
             "./features/*": "./lib/*.js",
             "./features/private": null,
+            "./ordered": { "default": "./private.cjs", "require": "./entry.cjs" },
             "./invalid": "../outside.js",
             "./missing": "./entry"
         }
@@ -822,6 +823,7 @@ fn package_exports_and_scoped_module_types() {
         r#"
         const assert = require('node:assert/strict');
         assert.equal(require('pkg'), 'require');
+        assert.equal(require('pkg/ordered'), 'private');
         assert.equal(require('shorthand'), 'root');
         assert.throws(() => require('pkg/private.cjs'), {code: 'ERR_PACKAGE_PATH_NOT_EXPORTED'});
         assert.throws(() => require('pkg/features/sum'), {code: 'ERR_REQUIRE_ESM'});

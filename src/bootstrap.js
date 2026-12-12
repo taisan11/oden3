@@ -183,20 +183,7 @@
   let main;
   let globalPaths;
   const readText = (filename) => host('decode', host('read', filename));
-  const isFile = (filename) => host('kind', filename) === 1;
-  const isDirectory = (filename) => host('kind', filename) === 2;
-  function loadAsFile(filename) {
-    if (isFile(filename)) return filename;
-    for (const ext of ['.js', '.json']) {
-      if (isFile(filename + ext)) return filename + ext;
-    }
-  }
-  function loadIndex(dirname) {
-    for (const ext of ['.js', '.json']) {
-      const filename = path.join(dirname, 'index' + ext);
-      if (isFile(filename)) return filename;
-    }
-  }
+
   function parseJSON(filename) {
     try {
       return JSON.parse(readText(filename).replace(/^\uFEFF/, ''));
@@ -205,155 +192,26 @@
       throw error;
     }
   }
-  function manifest(dirname) {
-    const filename = path.join(dirname, 'package.json');
-    return isFile(filename) ? parseJSON(filename) : undefined;
-  }
-  function* ancestors(dirname) {
-    for (let dir = dirname;; dir = path.dirname(dir)) {
-      yield dir;
-      if (dir === path.dirname(dir)) break;
-    }
-  }
-  function scopeOf(dirname) {
-    for (const dir of ancestors(dirname)) {
-      if (path.basename(dir) === 'node_modules') break;
-      const pkg = manifest(dir);
-      if (pkg !== undefined) return { dir, pkg };
-    }
-  }
   function isModule(filename) {
-    return filename.endsWith('.mjs') ||
-      (filename.endsWith('.js') && scopeOf(path.dirname(filename))?.pkg?.type === 'module');
+    return host('resolveModule', 'type', filename);
   }
   function moduleError(code, message) {
     const error = new Error(message);
     error.code = code;
     return error;
   }
-  function badSegments(value) {
-    return value.split('/').some((part) => /^(?:\.{1,2}|node_modules)$/i.test(part));
-  }
-  function exportTarget(target, conditions, dir, star) {
-    if (target === null) return null;
-    if (typeof target === 'string') {
-      const filename = star === undefined ? target : target.replaceAll('*', () => star);
-      if (!target.startsWith('./') || badSegments(filename.slice(2)) ||
-          /[%\\]/.test(filename)) {
-        throw moduleError('ERR_INVALID_PACKAGE_TARGET', 'Invalid exports target ' + target + ' in ' + dir);
-      }
-      return path.join(dir, filename);
-    }
-    if (Array.isArray(target)) {
-      let last;
-      for (const item of target) {
-        try {
-          const found = exportTarget(item, conditions, dir, star);
-          if (found !== undefined && found !== null) return found;
-          if (found === null) last = null;
-        } catch (error) {
-          if (error.code !== 'ERR_INVALID_PACKAGE_TARGET') throw error;
-          last = error;
-        }
-      }
-      if (last) throw last;
-      return last ?? null;
-    }
-    if (target && typeof target === 'object') {
-      for (const key of Object.keys(target)) {
-        if (key === 'default' || conditions.includes(key)) {
-          const found = exportTarget(target[key], conditions, dir, star);
-          if (found !== undefined) return found;
-        }
-      }
-      return;
-    }
-    throw moduleError('ERR_INVALID_PACKAGE_TARGET', 'Invalid exports target in ' + dir);
-  }
-  function packageExport(exports, subpath, dir, mode) {
-    const keys = exports && typeof exports === 'object' && !Array.isArray(exports)
-      ? Object.keys(exports) : [];
-    const subpaths = keys.some((key) => key.startsWith('.'));
-    let target, star;
-    if (subpaths) {
-      if (keys.some((key) => !key.startsWith('.'))) {
-        throw moduleError('ERR_INVALID_PACKAGE_CONFIG', 'Cannot mix exports subpaths and conditions in ' + dir);
-      }
-      if (!subpath.includes('*') && Object.hasOwn(exports, subpath)) {
-        target = exports[subpath];
-      } else {
-        const patterns = keys.filter((key) => key.indexOf('*') >= 0 && key.indexOf('*') === key.lastIndexOf('*'))
-          .sort((a, b) => b.indexOf('*') - a.indexOf('*') || b.length - a.length);
-        for (const key of patterns) {
-          const [prefix, suffix] = key.split('*');
-          if (subpath.startsWith(prefix) && subpath.endsWith(suffix) &&
-              subpath.length >= key.length) {
-            star = subpath.slice(prefix.length, subpath.length - suffix.length);
-            target = exports[key];
-            break;
-          }
-        }
-      }
-    } else if (subpath === '.') target = exports;
-    const filename = target === undefined ? undefined : exportTarget(target, ['node', mode], dir, star);
-    if (!filename) {
-      throw moduleError('ERR_PACKAGE_PATH_NOT_EXPORTED', 'Package subpath ' + subpath + ' is not exported by ' + dir);
-    }
-    if (!isFile(filename)) {
-      throw moduleError(mode === 'import' ? 'ERR_MODULE_NOT_FOUND' : 'MODULE_NOT_FOUND',
-        'Cannot find exported module ' + filename);
-    }
-    return filename;
-  }
-  function loadAsDirectory(dirname, pkg = manifest(dirname)) {
-    if (!isDirectory(dirname)) return;
-    if (typeof pkg?.main === 'string' && pkg.main) {
-      const target = path.resolve(dirname, pkg.main);
-      const found = loadAsFile(target) || loadIndex(target);
-      if (found) return found;
-    }
-    return loadIndex(dirname);
-  }
-  function resolvePackage(request, dirname, mode, candidate) {
-    const parts = request.split('/');
-    const count = request.startsWith('@') ? 2 : 1;
-    const name = parts.slice(0, count).join('/');
-    const subpath = parts.length > count ? './' + parts.slice(count).join('/') : '.';
-    if (parts.length < count || parts.slice(0, count).some((part) => !part || part.startsWith('.')) ||
-        /[%\\]/.test(name) || (subpath !== '.' && (badSegments(subpath.slice(2)) || /[%\\]/.test(subpath)))) return;
-    const own = scopeOf(dirname);
-    if (own?.pkg?.name === name && own.pkg.exports != null) {
-      return packageExport(own.pkg.exports, subpath, own.dir, mode);
-    }
-    const roots = nodeModulePaths(dirname);
-    if (mode === 'require') roots.push(...globalPaths);
-    for (const root of roots) {
-      const folder = path.join(root, name);
-      const pkg = manifest(folder);
-      if (pkg?.exports != null) return packageExport(pkg.exports, subpath, folder, mode);
-      const found = mode === 'import'
-        ? (subpath === '.' ? loadAsDirectory(folder, pkg) :
-          isFile(path.join(folder, subpath)) && path.join(folder, subpath))
-        : candidate(path.join(root, request));
-      if (found) return found;
-    }
-  }
   function nodeModulePaths(dirname) {
-    return Array.from(ancestors(path.resolve(dirname)))
-      .filter((dir) => path.basename(dir) !== 'node_modules')
-      .map((dir) => path.join(dir, 'node_modules'));
+    return host('resolveModule', 'paths', String(dirname));
   }
   function isBuiltin(request) {
     return typeof request === 'string' &&
       request !== 'test' &&
       Object.hasOwn(builtins, request.startsWith('node:') ? request.slice(5) : request);
   }
-  function isRelative(request) {
-    return request === '.' || request === '..' || request.startsWith('./') || request.startsWith('../');
-  }
+
   function lookupPaths(request, dirname) {
     if (isBuiltin(request)) return null;
-    if (isRelative(request)) return [dirname || '.'];
+    if (typeof request === 'string' && host('resolveModule', 'relative', request)) return [dirname || '.'];
     return dirname ? [...nodeModulePaths(dirname), ...globalPaths] : globalPaths.slice();
   }
   function validateRequest(request) {
@@ -378,18 +236,13 @@
       throw error;
     }
 
-    let found;
-    const candidate = (filename) =>
-      (!request.endsWith('/') && loadAsFile(filename)) || loadAsDirectory(filename);
-    if (isRelative(request) || path.isAbsolute(request)) {
-      found = candidate(path.resolve(dirname, request));
-    } else {
-      found = resolvePackage(request, dirname, 'require', candidate);
-    }
-    if (found) return host('realpath', found);
-    const error = new Error(`Cannot find module '${request}' from '${dirname}'`);
-    error.code = 'MODULE_NOT_FOUND';
-    throw error;
+    return resolveFile('require', request, dirname, globalPaths);
+  }
+
+  function resolveFile(mode, request, from, roots) {
+    const result = host('resolveModule', mode, request, from, roots);
+    if (Array.isArray(result)) throw moduleError(result[0], result[1]);
+    return result;
   }
 
   function makeRequire(dirname, parent) {
@@ -473,16 +326,7 @@
   function resolveImport(request, referrer) {
     if (isBuiltin(request)) return request.startsWith('node:') ? request : 'node:' + request;
     if (request.startsWith('node:')) return resolve(request, path.dirname(referrer));
-    if (path.isAbsolute(request) || request.startsWith('./') || request.startsWith('../')) {
-      const filename = path.resolve(path.dirname(referrer), request);
-      if (!request.endsWith('/') && isFile(filename)) return host('realpath', filename);
-    } else {
-      const filename = resolvePackage(request, path.dirname(referrer), 'import');
-      if (filename) return host('realpath', filename);
-    }
-    const error = new Error(`Cannot import module '${request}' from '${referrer}'`);
-    error.code = 'ERR_MODULE_NOT_FOUND';
-    throw error;
+    return resolveFile('import', request, referrer);
   }
 
   function dispatchUncaught(error) {
