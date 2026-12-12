@@ -169,7 +169,14 @@ fn target<'s>(
     dir: &Path,
     mode: &str,
     star: Option<&str>,
+    depth: usize,
 ) -> Option<Target> {
+    if depth >= 512 {
+        let message = js_string(scope, "Maximum call stack size exceeded");
+        let error = v8::Exception::range_error(scope, message.try_into().ok()?);
+        scope.throw_exception(error);
+        return None;
+    }
     if value.is_null() {
         return Some(Target::Null);
     }
@@ -190,7 +197,7 @@ fn target<'s>(
         let mut last = Target::Null;
         for i in 0..array.length() {
             let value = array.get_index(scope, i)?;
-            match target(scope, value, dir, mode, star)? {
+            match target(scope, value, dir, mode, star, depth + 1)? {
                 next @ Target::Path(_) => return Some(next),
                 Target::Unmatched => {}
                 next => last = next,
@@ -202,7 +209,7 @@ fn target<'s>(
         for key in keys(scope, object)? {
             if key == "default" || key == "node" || key == mode {
                 let value = property(scope, value, &key)?;
-                let found = target(scope, value, dir, mode, star)?;
+                let found = target(scope, value, dir, mode, star, depth + 1)?;
                 if !matches!(found, Target::Unmatched) {
                     return Some(found);
                 }
@@ -273,7 +280,7 @@ fn exports<'s>(
     }
     Some(
         match selected
-            .map(|value| target(scope, value, dir, mode, star))
+            .map(|value| target(scope, value, dir, mode, star, 0))
             .unwrap_or(Some(Target::Unmatched))?
         {
             Target::Path(path) if path.is_file() => Ok(Some(path)),

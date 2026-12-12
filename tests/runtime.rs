@@ -806,6 +806,14 @@ fn package_exports_and_scoped_module_types() {
     f.write("app/legacy/package.json", r#"{"type":"commonjs"}"#);
     f.write("app/legacy/index.js", "module.exports = 'nested';");
     f.write(
+        "node_modules/deep/package.json",
+        &format!(
+            r#"{{"exports":{}"./index.js"{}}}"#,
+            "[".repeat(80_000),
+            "]".repeat(80_000)
+        ),
+    );
+    f.write(
         "app/main.js",
         r#"
         import assert from 'node:assert/strict';
@@ -834,6 +842,7 @@ fn package_exports_and_scoped_module_types() {
         assert.throws(() => require('pkg/features/sum'), {code: 'ERR_REQUIRE_ESM'});
         assert.throws(() => require('pkg/invalid'), {code: 'ERR_INVALID_PACKAGE_TARGET'});
         assert.throws(() => require('pkg/missing'), {code: 'MODULE_NOT_FOUND'});
+        assert.throws(() => require('deep'), RangeError);
         assert.throws(() => require('./app/main.js'), {code: 'ERR_REQUIRE_ESM'});
         import('pkg').then((ns) => {
             assert.equal(ns.default, 42);
