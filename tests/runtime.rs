@@ -347,6 +347,21 @@ fn wintertc_fetch_data_and_web_globals() {
         assert.strictEqual(Response.redirect('https://example.com').headers.get('location'), 'https://example.com/');
         assert.deepStrictEqual(await Response.json({ a: 1 }).json(), { a: 1 });
         assert.throws(() => new Response('', { status: 204 }), TypeError);
+        const body = new ReadableStream({ start(controller) {
+          controller.enqueue(new Uint8Array([1]));
+          controller.enqueue(new Uint8Array([2]));
+          controller.close();
+        } });
+        const bodyReader = body.getReader();
+        assert.throws(() => new Response(body), TypeError);
+        await bodyReader.read();
+        bodyReader.releaseLock();
+        assert.throws(() => new Response(body), TypeError);
+        const fresh = new ReadableStream({ start(controller) {
+          controller.enqueue(new Uint8Array([3]));
+          controller.close();
+        } });
+        assert.deepStrictEqual([...await new Response(fresh).bytes()], [3]);
 
         assert.strictEqual(atob('I A=='), ' ');
         assert.strictEqual(btoa('\xff'), '/w==');

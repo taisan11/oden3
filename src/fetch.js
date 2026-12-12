@@ -105,7 +105,10 @@
     return [join(parts), 'multipart/form-data; boundary=' + boundary];
   }
   function bodyInit(value) {
-    if (value instanceof ReadableStream) return [value, null];
+    if (value instanceof ReadableStream) {
+      if (value.locked || value._disturbed) throw new TypeError('Body stream is unusable');
+      return [value, null];
+    }
     if (value instanceof Blob) return [blobBytes(value), value.type || null];
     if (value instanceof FormData) return multipart(value);
     if (value instanceof URLSearchParams) return [utf8(value), 'application/x-www-form-urlencoded;charset=UTF-8'];
