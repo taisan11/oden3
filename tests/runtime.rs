@@ -767,6 +767,9 @@ fn module_builtin_create_require() {
       const target = path.join(__dirname, 'peer', '日本語.js');
       const req = mod.createRequire(pathToFileURL(target));
       assert.strictEqual(req('./value'), require('./peer/value'));
+      const directory = path.dirname(target) + path.sep;
+      assert.strictEqual(mod.createRequire(pathToFileURL(directory))('./value'), req('./value'));
+      assert.strictEqual(mod.createRequire(directory)('./value'), req('./value'));
       assert.strictEqual(req.cache, require.cache);
       assert.strictEqual(req.main, require.main);
       assert.deepStrictEqual(req.resolve.paths('./value'), [path.dirname(target)]);
