@@ -86,11 +86,10 @@ node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api
 node	node/parallel/test-process-binding-util.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-process-chdir-errormessage.js	behavior-mismatch	AssertionError: Error: ENOENT:
-node	node/parallel/test-process-chdir.js	missing-api	reading 'icu'
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-process-constrained-memory.js	missing-api	TypeError: process.constrainedMemory is not a function
 node	node/parallel/test-process-cpuUsage.js	missing-api	TypeError: process.cpuUsage is not a function
-node	node/parallel/test-process-dlopen-error-message-crash.js	behavior-mismatch	AssertionError: 'TypeError' strictEqual 'Error
+node	node/parallel/test-process-dlopen-error-message-crash.js	missing-fixture	access 'test/addons/not-a-binding'
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
 node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'inspector')
 node	node/parallel/test-process-env-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
@@ -100,7 +99,7 @@ node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-process-env-tz.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
 node	node/parallel/test-process-euid-egid.js	missing-api	TypeError: process.seteuid is not a function
-node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-builtin-or-dependency	Error: Cannot find module 'v8' from
+node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-api	TypeError: v8.setFlagsFromString is not a function
 node	node/parallel/test-process-exec-argv.js	missing-api	reading 'setEncoding'
 node	node/parallel/test-process-execve-abort.js	missing-api	AssertionError:
 node	node/parallel/test-process-execve-on-exit.js	missing-api	TypeError: process.execve is not a function
@@ -118,14 +117,14 @@ node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: proc
 node	node/parallel/test-process-getactiveresources-track-active-handles.js	behavior-mismatch	AssertionError: 0 strictEqual 16
 node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
 node	node/parallel/test-process-initgroups.js	missing-api	TypeError: process.initgroups is not a function
-node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
-node	node/parallel/test-process-kill-pid.js	behavior-mismatch	AssertionError: TypeError: process.kill is not a function
+node	node/parallel/test-process-kill-null.js	missing-api	Only process existence checks are supported on Unix
+node	node/parallel/test-process-kill-pid.js	behavior-mismatch	The "pid" argument must be a positive process ID
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
 node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
 node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
 node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
-node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'node')
+node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'name')
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
 node	node/parallel/test-process-setgroups.js	missing-api	TypeError: process.setgroups is not a function
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
@@ -215,7 +214,7 @@ bun-esm	bun/path/parse-format.test.js	behavior-mismatch	Error: path.parse: gener
 bun-esm	bun/path/posix-relative-on-windows.test.js	upstream-harness	Error: path.posix.relative: test.skipIf is not a function
 bun-esm	bun/path/to-namespaced-path.test.js	module-interop	SyntaxError: The requested module './common/fixtures.js' does not provide an export named 'default
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/process/process-nexttick.test.js	missing-api	TypeError: Cannot read properties of undefined (reading 'bun')
+bun-esm	bun/process/process-nexttick.test.js	upstream-harness	Async tests are not supported by this shim
 direct	bun/process/process-on.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 direct	bun/process/process-stdin.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 direct	bun/process/process-stdio.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
@@ -242,11 +241,11 @@ direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement o
 direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined
 direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js	missing-api	Error: no assertion failures: util.formatWithOptions is not a function
+bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js	behavior-mismatch	'4000' strictEqual '4_000'
 bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-getters-accessing-this.test.js	behavior-mismatch	Error: no assertion failures: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-proxy.test.js	behavior-mismatch	Error: no assertion failures: getPrototypeOf
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	missing-api	does not provide an export named 'MessageChannel'
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	'[Function]' strictEqual '[Function (anonymous)]'
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/util/parse_args/parse-args.test.mjs	module-interop	SyntaxError: The requested module 'node:util' does not provide an export named 'parseArgs
 direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module

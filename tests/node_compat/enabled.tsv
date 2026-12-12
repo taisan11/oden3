@@ -140,6 +140,7 @@ node	node/parallel/test-path-win32-exists.js
 node	node/parallel/test-path-zero-length-strings.js
 node	node/parallel/test-path.js
 node	node/parallel/test-process-argv-0.js
+node	node/parallel/test-process-chdir.js
 node	node/parallel/test-process-default.js
 node	node/parallel/test-process-dlopen-undefined-exports.js
 node	node/parallel/test-process-domain-segfault.js
