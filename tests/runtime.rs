@@ -964,6 +964,35 @@ fn filesystem_write_stream_starts_at_requested_offset() {
 }
 
 #[test]
+fn filesystem_read_stream_carries_utf8_across_chunks() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      const prefix = 'A💩éZ';
+      const bytes = Buffer.concat([Buffer.from(prefix), Buffer.from([0xe2, 0x82])]);
+      fs.writeFileSync('input', bytes);
+      (async () => {
+        for (const size of [1, 2]) {
+          let text = '';
+          const stream = fs.createReadStream('input', { highWaterMark: size, encoding: 'utf-8' });
+          if (size === 2) stream.setEncoding('utf8');
+          await new Promise((resolve, reject) => {
+            stream.on('data', chunk => { assert.notStrictEqual(chunk, ''); text += chunk; });
+            stream.on('end', resolve).on('error', reject);
+          });
+          assert.strictEqual(text, prefix + '�');
+          assert.strictEqual(stream.bytesRead, bytes.length);
+        }
+        console.log('utf8 stream ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "utf8 stream ok\n");
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(

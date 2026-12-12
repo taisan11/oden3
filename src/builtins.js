@@ -782,6 +782,7 @@
       this.readable = true;
       this.readableFlowing = false;
       this._streamEncoding = options.encoding;
+      let utf8Tail = Buffer.alloc(0);
       this._readNext = async () => {
         if (this._reading || this.destroyed || !this.readableFlowing || !this.readable) return;
         this._reading = true;
@@ -795,13 +796,24 @@
             if (this.destroyed) break;
             if (!read) {
               this.readable = false;
+              if (utf8Tail.length) this.emit('data', utf8Tail.toString('utf8'));
               this.emit('end');
               if (this.autoClose) this.destroy();
               break;
             }
             this.bytesRead += read;
-            const data = chunk.subarray(0, read);
-            this.emit('data', this._streamEncoding ? data.toString(this._streamEncoding) : data);
+            const encoding = this._streamEncoding && encodingName(this._streamEncoding);
+            let data = chunk.subarray(0, read);
+            if (encoding === 'utf8') {
+              if (utf8Tail.length) data = Buffer.concat([utf8Tail, data]);
+              const split = data.length - host('buffer', 'utf8Tail', data.subarray(-4));
+              utf8Tail = Buffer.from(data.subarray(split));
+              data = data.subarray(0, split);
+            } else if (utf8Tail.length) {
+              this.emit('data', utf8Tail.toString('utf8'));
+              utf8Tail = Buffer.alloc(0);
+            }
+            if (data.length) this.emit('data', encoding ? data.toString(encoding) : data);
           }
         } catch (error) {
           this.destroy(error);
