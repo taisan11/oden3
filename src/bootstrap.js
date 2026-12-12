@@ -715,7 +715,11 @@
         catch { return undefined; }
       }
       case 'importBuiltin': return builtins[name];
-      case 'importCommonJS': return load(name, undefined, false, referrer);
+      case 'importSynthetic':
+        if (referrer.format === 'json' && !path.isAbsolute(name)) {
+          return JSON.parse(referrer.source.replace(/^\uFEFF/, ''));
+        }
+        return load(name, undefined, false, referrer);
     }
     if (microtaskFailed) throw microtaskError;
     if (operation === 'destroyAsyncResources') return asyncHooks.flushDestroy();

@@ -1871,6 +1871,45 @@ fn esm_load_cache_distinguishes_import_types_for_one_url() {
 }
 
 #[test]
+fn esm_json_and_commonjs_are_distinct_at_file_urls_with_queries() {
+    let f = Fixture::new();
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import { registerHooks } from 'node:module';
+        const url = new URL('./dual.cjs?hook', import.meta.url).href;
+        registerHooks({
+            resolve(name, context, next) {
+                return name === 'dual' ? { url, shortCircuit: true } : next(name, context);
+            },
+            load(name, context, next) {
+                if (name !== url) return next(name, context);
+                return context.importAttributes?.type === 'json'
+                    ? { format: 'json', source: '{"json":42}', shortCircuit: true }
+                    : { format: 'commonjs', source: 'exports.answer = 9;', shortCircuit: true };
+            }
+        });
+        const order = process.argv[2] === 'json-first' ? ['json', 'cjs'] : ['cjs', 'json'];
+        for (const format of order) {
+            if (format === 'json') {
+                const ns = await import('dual', { with: { type: 'json' } });
+                assert.deepEqual(ns.default, { json: 42 });
+            } else {
+                const ns = await import('dual');
+                assert.deepEqual(ns.default, { answer: 9 });
+                assert.equal(ns.answer, 9);
+            }
+        }
+    "#,
+    );
+    for order in ["json-first", "cjs-first"] {
+        let output = f.run(&["main.mjs", order]);
+        assert!(output.status.success(), "{}", stderr(&output));
+    }
+}
+
+#[test]
 fn esm_data_urls_keep_query_text_in_module_source() {
     let f = Fixture::new();
     f.write(

@@ -340,7 +340,7 @@ fn evaluate_synthetic<'s>(
     let value = if kind == "builtin" {
         bridge(scope, "importBuiltin", name.strip_prefix("node:")?, None)?
     } else {
-        bridge_value(scope, "importCommonJS", &name, descriptor.into())?
+        bridge_value(scope, "importSynthetic", &name, descriptor.into())?
     };
     for key in keys {
         let export = if kind == "builtin" {
