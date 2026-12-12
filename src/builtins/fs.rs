@@ -332,7 +332,9 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
                 if same_copy_file(from, to)? {
                     return Err(io::Error::from(io::ErrorKind::InvalidInput));
                 }
-                Some(File::open(from)?)
+                let file = File::open(from)?;
+                let permissions = file.metadata()?.permissions();
+                Some((file, permissions))
             } else {
                 None
             };
@@ -347,10 +349,10 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             }
             #[cfg(not(windows))]
             fs::remove_file(to)?;
-            if let Some(mut file) = file {
-                let mut dest = OpenOptions::new().write(true).create_new(true).open(to)?;
+            if let Some((mut file, permissions)) = file {
+                let mut dest = create_copy_destination(to, &permissions)?;
                 io::copy(&mut file, &mut dest)?;
-                return dest.set_permissions(source.permissions());
+                return dest.set_permissions(permissions);
             }
         }
         if let Some(source_link) = source_link {
@@ -362,6 +364,16 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
         }
     }
     Ok(())
+}
+
+fn create_copy_destination(path: &Path, permissions: &fs::Permissions) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    options.mode(permissions.mode() & 0o777);
+    #[cfg(not(unix))]
+    let _ = permissions;
+    options.open(path)
 }
 
 fn same_copy_file(from: &Path, to: &Path) -> io::Result<bool> {
@@ -802,4 +814,17 @@ fn path_text(path: PathBuf) -> Output {
         &path
     };
     Output::Text(path.to_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_destination_is_private_at_creation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("dest");
+        let file = create_copy_destination(&path, &fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(file.metadata().unwrap().mode() & 0o177, 0);
+    }
 }
