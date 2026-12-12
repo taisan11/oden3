@@ -12,6 +12,14 @@ tests/node_compat/node/wpt contains unmodified Web Platform Tests copied from
 test/fixtures/wpt at the same Node.js revision. See tests/node_compat/node/wpt/LICENSE.md
 for the WPT contributors' 3-Clause BSD license.
 
+Node.js main (51647ddd843bfb314474f7255260c35199f0f8e7)
+https://github.com/nodejs/node/tree/51647ddd843bfb314474f7255260c35199f0f8e7/test
+
+tests/node_compat/node-main vendors Node's JS suite, including its original
+common and fixture trees and the tools/pseudo-tty.py helper. The pinned files
+are unmodified. See node-main/LICENSE and the licenses in its fixture trees.
+The port's selection and excluded groups are documented in the root README.
+
 Bun v1.2.20 (6ad208bc32e01c20e35e286a3194be60565254fa)
 https://github.com/oven-sh/bun/tree/6ad208bc32e01c20e35e286a3194be60565254fa/test/js/node
 https://github.com/oven-sh/bun/blob/6ad208bc32e01c20e35e286a3194be60565254fa/LICENSE.md

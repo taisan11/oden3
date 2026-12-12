@@ -22,7 +22,19 @@ impl Workspace {
         ));
         fs::create_dir(&path).unwrap();
         let workspace = Self(path);
-        copy_tree(source, &workspace.0).unwrap();
+        for entry in fs::read_dir(source).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_name() == "node-main" {
+                continue;
+            }
+            let target = workspace.0.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                fs::create_dir(&target).unwrap();
+                copy_tree(&entry.path(), &target).unwrap();
+            } else {
+                fs::copy(entry.path(), target).unwrap();
+            }
+        }
         workspace
     }
 }
@@ -89,9 +101,14 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
 fn upstream_compatibility() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
     let mut passed = 0;
+    let mut original_passed = 0;
     let mut expected_failures = 0;
     let mut regressions = Vec::new();
     let mut fixtures = BTreeSet::new();
+    let post_original: BTreeSet<_> = include_str!("node_compat/post-original.txt")
+        .lines()
+        .filter(|line| !line.starts_with('#') && !line.is_empty())
+        .collect();
 
     for (manifest, expected_failure) in [
         (include_str!("node_compat/enabled.tsv"), false),
@@ -112,6 +129,7 @@ fn upstream_compatibility() {
                 None if !expected_failure => {
                     println!("PASS  {fixture}");
                     passed += 1;
+                    original_passed += usize::from(!post_original.contains(fixture));
                 }
                 Some(failure) if expected_failure && failure.contains(fields[3]) => {
                     println!("XFAIL {fixture}: {}", fields[2]);
@@ -128,5 +146,22 @@ fn upstream_compatibility() {
         "{passed}/{} passed, {expected_failures} expected failures",
         fixtures.len()
     );
+    assert!(post_original.is_subset(&fixtures));
+    let original = fixtures.len() - post_original.len();
+    assert_eq!(original, 488);
+    println!("Original fixtures: {original_passed}/{original}");
     assert!(regressions.is_empty(), "{}", regressions.join("\n"));
+}
+
+#[test]
+#[ignore = "full Node main corpus requires Linux isolation; see README"]
+#[cfg(target_os = "linux")]
+fn node_main_compatibility() {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat/run-node-main.py");
+    let status = Command::new("python3")
+        .arg(source)
+        .arg(env!("CARGO_BIN_EXE_oden3"))
+        .status()
+        .expect("run Node main harness with Python 3");
+    assert!(status.success(), "Node main compatibility: {status}");
 }

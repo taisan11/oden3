@@ -42,6 +42,8 @@ struct Runtime {
     modules: esm::Modules,
     children: std::collections::HashMap<u32, subprocess::Process>,
     next_child_id: u32,
+    #[cfg(unix)]
+    umask: libc::mode_t,
 }
 
 fn main() -> ExitCode {
@@ -68,6 +70,13 @@ fn main() -> ExitCode {
     .chain(args.map(|arg| arg.to_string_lossy().into_owned()))
     .collect::<Vec<_>>();
 
+    #[cfg(unix)]
+    let umask = unsafe {
+        // Read the inherited mask before V8 and Tokio start threads.
+        let mask = libc::umask(0);
+        libc::umask(mask);
+        mask
+    };
     v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
     v8::V8::initialize();
     let mut isolate = v8::Isolate::new(Default::default());
@@ -95,6 +104,8 @@ fn main() -> ExitCode {
         modules: esm::Modules::default(),
         children: Default::default(),
         next_child_id: 0,
+        #[cfg(unix)]
+        umask,
     });
 
     v8::scope!(let scope, &mut isolate);
@@ -180,6 +191,11 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     )?)
     .ok()?;
     esm::install(scope, step);
+    if let Some(preload) = std::env::var_os("ODEN3_PRELOAD") {
+        let operation = js_string(scope, "preload");
+        let preload = js_string(scope, &preload.to_string_lossy());
+        step.call(scope, nil, &[operation, preload])?;
+    }
     let entry_promise = if esm::is_module(scope, entry)? {
         Some(esm::run_entry(scope, entry)?)
     } else {

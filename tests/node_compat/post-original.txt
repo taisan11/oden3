@@ -1,0 +1,13 @@
+# Fixtures added after the original 488 (baseline manifests at 6dbb8ec).
+bun/async_hooks/async-context/async-context-zlib-brotliCompress.cjs
+bun/async_hooks/async-context/async-context-zlib-brotliDecompress.cjs
+node/parallel/test-stream-backpressure.js
+node/parallel/test-stream-passthrough-drain.js
+node/parallel/test-string-decoder-end.js
+node/parallel/test-zlib-brotli-flush.js
+node/parallel/test-zlib-brotli-from-brotli.js
+node/parallel/test-zlib-brotli-from-string.js
+node/parallel/test-zlib-brotli-kmaxlength-rangeerror.js
+node/parallel/test-zlib-brotli.js
+node/parallel/test-zlib-create-raw.js
+node/parallel/test-zlib-invalid-arg-value-brotli-compress.js

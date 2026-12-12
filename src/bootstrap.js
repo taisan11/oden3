@@ -307,8 +307,13 @@
     return result;
   }
 
+  let preloadRequire;
   function makeRequire(dirname, parent) {
     const require = (request) => {
+      if (preloadRequire && typeof request === 'string') {
+        const overrides = preloadRequire(parent?.filename);
+        if (overrides && Object.hasOwn(overrides, request)) return overrides[request];
+      }
       const id = resolve(request, dirname);
       if (!path.isAbsolute(id)) return builtins[id.startsWith('node:') ? id.slice(5) : id];
       return load(id, parent, false);
@@ -417,6 +422,11 @@
       return process.listenerCount('unhandledRejection') > 0 && process.emit('unhandledRejection', name, referrer);
     }
     switch (operation) {
+      case 'preload': {
+        const setup = load(resolve(name, process.cwd()), undefined, false);
+        if (typeof setup === 'function') preloadRequire = setup;
+        return;
+      }
       case 'entry': return invoke(load, undefined, [argv[1], null]);
       case 'isModule': return isModule(name);
       case 'resolveImport': return resolveImport(name, referrer);
