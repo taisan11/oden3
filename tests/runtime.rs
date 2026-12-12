@@ -854,6 +854,32 @@ fn buffer_numeric_methods_and_copy() {
 }
 
 #[test]
+fn buffer_writes_searches_and_swaps() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const { Buffer } = require('node:buffer');
+      const assert = require('node:assert/strict');
+      const buf = Buffer.alloc(7, 0xff);
+      assert.strictEqual(buf.write('a€', 0, 3), 1);
+      assert.strictEqual(buf.write('øa', 2, 3, 'ucs2'), 2);
+      assert.strictEqual(buf.toString('hex'), '61fff800ffffff');
+      assert.strictEqual(buf.toString('utf-16le', 2, 5), 'ø');
+      const word = Buffer.from('abba', 'ucs2');
+      assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
+      assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);
+      assert(word.includes(Buffer.from('bb', 'ucs2'), 0, 'ucs2'));
+      assert.strictEqual(word.compare(Buffer.from('bb', 'ucs2'), 0, 4, 2, 6), 0);
+      assert.strictEqual(word.subarray(0, 4).swap32().toString('hex'), '00620061');
+      assert.strictEqual(word.subarray(0, 4).parent, word.buffer);
+      const storage = new SharedArrayBuffer(2);
+      Buffer.from(storage).write('xy');
+      assert.deepStrictEqual([...new Uint8Array(storage)], [120, 121]);
+    "#,
+    );
+}
+
+#[test]
 fn buffer_inspect_and_assert_compatibility() {
     let f = Fixture::new();
     let output = f.check(r#"
