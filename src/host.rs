@@ -1,4 +1,4 @@
-use crate::{Runtime, js_string, origin, throw_error};
+use crate::{Runtime, js_string, origin, subprocess, throw_error};
 use std::{
     fs,
     io::{self, Write},
@@ -128,6 +128,78 @@ fn invoke<'s>(
             v8::Number::new(scope, elapsed * 1000.0).into()
         }
         "exit" => std::process::exit(value.int32_value(scope)?.rem_euclid(256)),
+        "pid" => v8::Integer::new_from_unsigned(scope, std::process::id()).into(),
+        "ppid" => {
+            let status = fs::read_to_string("/proc/self/status").ok();
+            match status
+                .as_deref()
+                .and_then(|status| status.lines().find_map(|line| line.strip_prefix("PPid:")))
+                .and_then(|pid| pid.trim().parse::<u32>().ok())
+            {
+                Some(pid) => v8::Integer::new_from_unsigned(scope, pid).into(),
+                None => v8::undefined(scope).into(),
+            }
+        }
+        "argv0" => js_string(scope, &std::env::args_os().next()?.to_string_lossy()),
+        "childStart" | "childSync" => {
+            let options = child_options(scope, value)?;
+            let mut child = match subprocess::Process::start(&options) {
+                Ok(child) => child,
+                Err(err) => {
+                    let error = file_error(scope, &options.file, err);
+                    return Some(scope.throw_exception(error));
+                }
+            };
+            let pid = child.pid();
+            if op == "childStart" {
+                let runtime = scope.get_slot_mut::<Runtime>()?;
+                let id = runtime.next_child_id;
+                runtime.next_child_id = id.wrapping_add(1);
+                runtime.children.insert(id, child);
+                let fields =
+                    [id, pid].map(|value| v8::Integer::new_from_unsigned(scope, value).into());
+                v8::Array::new_with_elements(scope, &fields).into()
+            } else {
+                let input = bytes(scope, args.get(2))?;
+                let timeout = args.get(3).number_value(scope)? as u64;
+                let max_buffer = args.get(4).number_value(scope)? as usize;
+                match child.collect(input, timeout, max_buffer) {
+                    Ok((update, error)) => child_update(scope, update, Some(pid), error)?,
+                    Err(err) => {
+                        let error = file_error(scope, &options.file, err);
+                        scope.throw_exception(error)
+                    }
+                }
+            }
+        }
+        "childKill" | "childWrite" | "childPoll" => {
+            let id = value.uint32_value(scope)?;
+            if op == "childKill" {
+                let discard = args.get(2).is_true();
+                let child = scope.get_slot_mut::<Runtime>()?.children.get_mut(&id)?;
+                let killed = child.kill();
+                if discard {
+                    child.discard_output();
+                }
+                v8::Boolean::new(scope, killed).into()
+            } else if op == "childWrite" {
+                let data = bytes(scope, args.get(2))?;
+                let end = args.get(3).is_true();
+                let child = scope.get_slot_mut::<Runtime>()?.children.get_mut(&id)?;
+                let written = child.write(data, end);
+                v8::Boolean::new(scope, written).into()
+            } else {
+                let runtime = scope.get_slot_mut::<Runtime>()?;
+                let update = runtime.children.get_mut(&id)?.poll();
+                if !matches!(&update, Ok(update) if !update.done) {
+                    runtime.children.remove(&id);
+                }
+                match update {
+                    Ok(update) => child_update(scope, update, None, None)?,
+                    Err(error) => throw_error(scope, &error.to_string()),
+                }
+            }
+        }
         "cwd" => match std::env::current_dir() {
             Ok(path) => js_string(scope, &path.to_string_lossy()),
             Err(err) => throw_error(scope, &err.to_string()),
@@ -318,6 +390,88 @@ fn invoke<'s>(
         _ => throw_error(scope, "Unknown host operation"),
     };
     Some(result)
+}
+
+fn child_options(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<subprocess::Options> {
+    let array = Local::<v8::Array>::try_from(value).ok()?;
+    let file = array.get_index(scope, 0)?;
+    let file = string(scope, file)?;
+    let args = Local::<v8::Array>::try_from(array.get_index(scope, 1)?).ok()?;
+    let args = (0..args.length())
+        .map(|i| {
+            let value = args.get_index(scope, i)?;
+            string(scope, value)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let cwd = array.get_index(scope, 2)?;
+    let cwd = if cwd.is_null() {
+        None
+    } else {
+        Some(string(scope, cwd)?)
+    };
+    let env = Local::<v8::Array>::try_from(array.get_index(scope, 3)?).ok()?;
+    let env = (0..env.length())
+        .map(|i| {
+            let pair = Local::<v8::Array>::try_from(env.get_index(scope, i)?).ok()?;
+            let key = pair.get_index(scope, 0)?;
+            let value = pair.get_index(scope, 1)?;
+            Some((string(scope, key)?, string(scope, value)?))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let stdio = Local::<v8::Array>::try_from(array.get_index(scope, 4)?).ok()?;
+    let stdio = [0, 1, 2].map(|i| {
+        let value = stdio.get_index(scope, i)?;
+        string(scope, value)
+    });
+    let [Some(stdin), Some(stdout), Some(stderr)] = stdio else {
+        return None;
+    };
+    let argv0 = array.get_index(scope, 5)?;
+    let argv0 = if argv0.is_null() {
+        None
+    } else {
+        Some(string(scope, argv0)?)
+    };
+    Some(subprocess::Options {
+        file,
+        args,
+        cwd,
+        env,
+        stdio: [stdin, stdout, stderr],
+        argv0,
+    })
+}
+
+fn child_update<'s>(
+    scope: &mut PinScope<'s, '_>,
+    update: subprocess::Update,
+    pid: Option<u32>,
+    error: Option<&str>,
+) -> Option<Local<'s, Value>> {
+    let status = update.status.and_then(|status| status.code());
+    let signal = update.status.and_then(subprocess::signal);
+    let status = match status {
+        Some(status) => v8::Integer::new(scope, status).into(),
+        None => v8::null(scope).into(),
+    };
+    let signal = match signal {
+        Some(signal) => js_string(scope, &signal),
+        None => v8::null(scope).into(),
+    };
+    let stdout = byte_array(scope, update.stdout)?;
+    let stderr = byte_array(scope, update.stderr)?;
+    let done = v8::Boolean::new(scope, update.done).into();
+    let value = if let Some(pid) = pid {
+        let pid = v8::Integer::new_from_unsigned(scope, pid).into();
+        let error = match error {
+            Some(error) => js_string(scope, error),
+            None => v8::null(scope).into(),
+        };
+        v8::Array::new_with_elements(scope, &[pid, status, signal, stdout, stderr, done, error])
+    } else {
+        v8::Array::new_with_elements(scope, &[status, signal, stdout, stderr, done])
+    };
+    Some(value.into())
 }
 
 fn compile_commonjs<'s>(

@@ -836,7 +836,8 @@
   }
   Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
   const process = Object.assign(new Process(), {
-    argv, env, platform, arch: host('arch'), execPath: argv[0], nextTick,
+    argv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
+    ppid: host('ppid'),
     cwd: () => host('cwd'),
     stdout: stream('stdout'), stderr: stream('stderr'),
     _exiting: false,

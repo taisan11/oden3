@@ -15,5 +15,6 @@ process.emit = function (name, ...values) {
 const fixture = process.argv[2];
 if (fixture.endsWith('/test-buffer-tostring-4gb.js')) common.skip('requires a buffer over 4 GiB');
 if (fixture.endsWith('/test-assert-checktag.js') && !common.hasCrypto) common.skip('requires crypto');
+if (fixture.endsWith('/test-process-getgroups.js') && !process.getgroups) common.skip('requires process.getgroups');
 process.argv.splice(1, 2, require('node:path').resolve(fixture));
 require('./' + fixture);

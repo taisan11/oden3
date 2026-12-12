@@ -25,7 +25,7 @@ General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The 
 
 `cargo test --release --locked --test node_compat -- --nocapture` runs vendored Node.js and Bun fixtures on oden3. Neither upstream runtime is needed. Each fixture gets a fresh working copy, a cleared environment, and a five-second deadline. The enabled fixtures are in `tests/node_compat/enabled.tsv`; `tests/node_compat/known-failures.tsv` records short reason categories and expected diagnostics. Failures include differences in runtime behavior, upstream harness dependencies, and unsupported TypeScript; they are not all missing Node APIs. The manifests reflect Linux x86-64 results. See `NOTICE` for the upstream revisions and fixture adaptations.
 
-Baseline: **100/486 fixtures pass** (83/388 Node.js, 17/98 Bun). The remaining 386 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
+Baseline: **102/486 fixtures pass** (85/388 Node.js, 17/98 Bun). The remaining 384 are recorded in the known-failure manifest, including the Node.js fixture requiring an allocation over 4 GiB.
 
 ## 対応範囲 / Supported subset
 
@@ -35,7 +35,8 @@ Baseline: **100/486 fixtures pass** (83/388 Node.js, 17/98 Bun). The remaining 3
 - Builtins accept bare and `node:` names:
   - `console`: `log`, `info`, `warn`, `error`.
   - `module`: `createRequire` from absolute paths and file URLs, `isBuiltin`, and the list of builtins implemented by oden3. CommonJS also exposes `require.resolve.paths` and searches `NODE_PATH` after local `node_modules`.
-  - `process`: `argv`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, and `stdout.write` / `stderr.write`. Supports event listeners, `beforeExit` on idle, `exit` on normal or explicit exit, and asynchronous warnings via `emitWarning`. Changing `env` affects the JavaScript object only.
+  - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `platform`, `arch`, `execPath`, `nextTick`, and `stdout.write` / `stderr.write`. Supports event listeners, `beforeExit` on idle, `exit` on normal or explicit exit, and asynchronous warnings via `emitWarning`. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
+  - `child_process`: `spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, and `fork` for oden3 scripts. Supports pipe, inherit, and ignore for standard I/O; pipes expose basic event and write APIs, not full Node streams. `fork` does not provide IPC or support Node CLI flags. Explicit child termination only supports `SIGKILL` (the default for this subset); timeout and output-limit cancellation terminate only the direct child. `exec` and `execSync` run through a shell.
   - `path` (`path/posix`): POSIX path operations, with a basic `path.win32` / `path/win32` for Windows-style strings.
   - `fs`: `readFileSync`, `writeFileSync`, `existsSync`, callback-style `exists`, `readdirSync`, `mkdirSync`, and `statSync`. The existence checks also accept file URLs. `fs.promises` / `fs/promises` provide `readFile` and `writeFile` using a background worker. Other operations use string paths; options are limited.
   - `querystring`: parse and stringify query strings, including repeated keys and custom delimiters.
@@ -49,4 +50,4 @@ Baseline: **100/486 fixtures pass** (83/388 Node.js, 17/98 Bun). The remaining 3
   - `assert` / `assert/strict`: callable assertions, `ok`, equality checks, `deepStrictEqual`, `notDeepStrictEqual`, `throws`, `match`, `doesNotMatch`, `fail`, and `AssertionError`.
 - Timers, `queueMicrotask`, `process.nextTick`, and Promise reactions run until idle. Uncaught exceptions and unhandled Promise rejections report errors and exit with status 1.
 
-Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, network APIs, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables with the permissions of the launching process. Run only trusted scripts.
+Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, network APIs, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables and launch commands with the permissions of the launching process. Run only trusted scripts.

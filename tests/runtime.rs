@@ -73,6 +73,70 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn child_process_commands_and_oden3_children() {
+    let f = Fixture::new();
+    f.write(
+        "child.js",
+        "process.stdout.write(process.env.CHILD_TEST + ':' + process.argv[2]);\n\
+         process.stderr.write('child stderr');\n\
+         process.exitCode = Number(process.argv[3] || 0);",
+    );
+    f.write("parent.js", "process.stdout.write(String(process.ppid));");
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const cp = require('node:child_process');
+      process.env.CHILD_TEST = 'parent env';
+      const result = cp.spawnSync(process.execPath, ['child.js', 'sync', '7']);
+      assert.strictEqual(result.status, 7);
+      assert.strictEqual(result.signal, null);
+      assert.strictEqual(result.stdout.toString(), 'parent env:sync');
+      assert.strictEqual(result.stderr.toString(), 'child stderr');
+      if (process.platform === 'linux') {
+        const { stdout, status } = cp.spawnSync(process.execPath, ['parent.js'], { encoding: 'utf8' });
+        assert.strictEqual(status, 0);
+        assert.strictEqual(Number(stdout), process.pid);
+      }
+      const failed = cp.spawnSync('./missing-command');
+      assert.strictEqual(failed.error.code, 'ENOENT');
+      assert.strictEqual(failed.status, null);
+      assert.strictEqual(cp.execSync('echo shell', { encoding: 'utf8' }).trim(), 'shell');
+      assert.throws(() => cp.execSync('echo shell', { maxBuffer: 1 }), { code: 'ENOBUFS' });
+      const seen = [];
+      const child = cp.fork('child.js', ['fork'], { silent: true, env: { CHILD_TEST: 'custom' } });
+      assert(child.pid > 0);
+      let stdout = '', stderr = '';
+      child.stdout.setEncoding('utf8').on('data', data => { stdout += data; });
+      child.stderr.on('data', data => { stderr += data.toString(); });
+      child.on('exit', (status, signal) => {
+        assert.strictEqual(status, 0);
+        assert.strictEqual(signal, null);
+        seen.push('exit');
+      });
+      child.on('close', () => {
+        assert.strictEqual(stdout, 'custom:fork');
+        assert.strictEqual(stderr, 'child stderr');
+        seen.push('close');
+      });
+      cp.exec('echo async', (error, stdout, stderr) => {
+        assert.strictEqual(error, null);
+        assert.strictEqual(stdout.trim(), 'async');
+        assert.strictEqual(stderr, '');
+        seen.push('exec');
+      });
+      cp.spawn('./missing-command').on('error', error => {
+        assert.strictEqual(error.code, 'ENOENT');
+        seen.push('error');
+      });
+      process.on('exit', () => {
+        assert(seen.indexOf('exit') < seen.indexOf('close'));
+        assert.deepStrictEqual(seen.sort(), ['close', 'error', 'exec', 'exit']);
+      });
+    "#,
+    );
+}
+
+#[test]
 fn node_test_runs_async_cases_and_propagates_failures() {
     let f = Fixture::new();
     let output = f.check(

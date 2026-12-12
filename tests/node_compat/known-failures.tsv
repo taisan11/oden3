@@ -1,6 +1,6 @@
 # runner	path	category	expected diagnostic or status
 node	node/parallel/test-assert-async.js	missing-api	TypeError: assert.rejects is not a function
-node	node/parallel/test-assert-builtins-not-read-from-filesystem.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-assert-builtins-not-read-from-filesystem.js	missing-api	TypeError: assert.ifError is not a function
 node	node/parallel/test-assert-calltracker-calls.js	missing-api	TypeError: assert.CallTracker is not a constructor
 node	node/parallel/test-assert-calltracker-getCalls.js	missing-api	TypeError: assert.CallTracker is not a constructor
 node	node/parallel/test-assert-calltracker-report.js	missing-api	TypeError: assert.CallTracker is not a constructor
@@ -26,7 +26,7 @@ node	node/parallel/test-buffer-compare-offset.js	missing-api	TypeError: a.compar
 node	node/parallel/test-buffer-compare.js	missing-api	TypeError: b.compare is not a function
 node	node/parallel/test-buffer-constants.js	behavior-mismatch	TypeError: Cannot destructure property 'MAX_LENGTH' of 'require(...).constants' as it is undefined.
 node	node/parallel/test-buffer-constructor-deprecation-error.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-buffer-constructor-node-modules-paths.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '
 node	node/parallel/test-buffer-constructor-node-modules.js	missing-fixture	Error: Cannot find module '../common/child_process' from
 node	node/parallel/test-buffer-constructor-outside-node-modules.js	missing-builtin-or-dependency	Error: Cannot find module 'vm' from
 node	node/parallel/test-buffer-copy.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
@@ -89,12 +89,12 @@ node	node/parallel/test-fs-fsync.js	missing-api	TypeError: fs.copyFileSync is no
 node	node/parallel/test-fs-promises-file-handle-sync.js	missing-api	Unhandled promise rejection: TypeError: copyFile is not a function
 node	node/parallel/test-fs-read-file-sync.js	behavior-mismatch	Error: ENOENT: No such file or directory (os error 2),
 node	node/parallel/test-fs-readfilesync-enoent.js	platform-or-upstream-skip	Error: Upstream skipped: Windows specific test.
-node	node/parallel/test-fs-readfilesync-pipe-large.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-fs-readfilesync-pipe-large.js	upstream-harness	TypeError: common.escapePOSIXShell is not a function or its return value is not iterable
 node	node/parallel/test-fs-readv-sync.js	missing-api	TypeError: fs.openSync is not a function
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-fs-syncwritestream.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-fs-syncwritestream.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
 node	node/parallel/test-fs-truncate-sync.js	missing-api	TypeError: fs.openSync is not a function
 node	node/parallel/test-fs-watch-recursive-sync-write.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-fs-watch-stop-async.js	missing-api	TypeError: fs.watchFile is not a function
@@ -109,29 +109,29 @@ node	node/parallel/test-module-circular-dependency-warning.js	upstream-harness	T
 node	node/parallel/test-module-circular-symlinks.js	missing-api	TypeError: fs.symlinkSync is not a function
 node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-loading-deprecated.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-module-loading-error.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-module-loading-error.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/module-loading-error.node' from
 node	node/parallel/test-module-loading-globalpaths.js	behavior-mismatch	TypeError: Cannot destructure property 'COPYFILE_FICLONE' of 'fs.constants' as it is undefined.
-node	node/parallel/test-module-main-extension-lookup.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-module-main-fail.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-module-main-preserve-symlinks-fail.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-module-main-extension-lookup.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-main-fail.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-main-preserve-symlinks-fail.js	behavior-mismatch	AssertionError: null == true
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
 node	node/parallel/test-module-parent-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-parent-setter-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-prototype-mutation.js	missing-builtin-or-dependency	Error: Cannot find module 'diagnostics_channel' from
 node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
-node	node/parallel/test-module-run-main-monkey-patch.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-module-run-main-monkey-patch.js	behavior-mismatch	AssertionError: 1 strictEqual 0
 node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
 node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
 node	node/parallel/test-module-symlinked-peer-modules.js	missing-api	TypeError: fs.symlinkSync is not a function
 node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
-node	node/parallel/test-module-wrap.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-module-wrapper.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-module-wrap.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-wrapper.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-os-checked-function.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-os-eol.js	behavior-mismatch	AssertionError: Missing expected exception
 node	node/parallel/test-os-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-os-homedir-no-envvar.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError: 1 strictEqual 0
 node	node/parallel/test-os-process-priority.js	missing-api	TypeError: Cannot read properties of undefined (reading 'priority')
-node	node/parallel/test-os-userinfo-handles-getter-errors.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
 node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
 node	node/parallel/test-path-glob.js	missing-api	TypeError: path[platform].matchesGlob is not a function
@@ -139,11 +139,10 @@ node	node/parallel/test-path-join.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-makelong.js	behavior-mismatch	AssertionError: '\\\\?\\foo' strictEqual '\\\\?\\foo\\
 node	node/parallel/test-path-normalize.js	behavior-mismatch	AssertionError: '??\\D:\\Test' strictEqual '.\\??\\D:\\Test
 node	node/parallel/test-path-parse-format.js	behavior-mismatch	AssertionError: TypeError: Expected a string
-node	node/parallel/test-path-resolve.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-path-resolve.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-path.js	behavior-mismatch	AssertionError: TypeError: Expected a string
 node	node/parallel/test-process-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-argv-0.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-process-available-memory.js	missing-api	TypeError: process.availableMemory is not a function
 node	node/parallel/test-process-beforeexit-throw-exit.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
@@ -165,15 +164,15 @@ node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	As
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
 node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError: Missing expected exception
 node	node/parallel/test-process-env-tz.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-env.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
 node	node/parallel/test-process-euid-egid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-exception-capture-errors.js	behavior-mismatch	AssertionError: TypeError: process.setUncaughtExceptionCaptureCallback is not a function
 node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-builtin-or-dependency	Error: Cannot find module 'v8' from
 node	node/parallel/test-process-exception-capture-should-abort-on-uncaught.js	missing-api	TypeError: process.hasUncaughtExceptionCaptureCallback is not a function
 node	node/parallel/test-process-exception-capture.js	missing-api	TypeError: process.hasUncaughtExceptionCaptureCallback is not a function
-node	node/parallel/test-process-exec-argv.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-process-execpath.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-process-execve-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-exec-argv.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
+node	node/parallel/test-process-execpath.js	missing-api	TypeError: fs.realpathSync is not a function
+node	node/parallel/test-process-execve-abort.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-execve-on-exit.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-execve-permission-fail.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-execve-permission-granted.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
@@ -181,11 +180,11 @@ node	node/parallel/test-process-execve-socket.js	missing-builtin-or-dependency	E
 node	node/parallel/test-process-execve-validation.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-execve-worker-threads.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-execve.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-exit-code-validation.js	missing-builtin-or-dependency	Error: No such built-in module: node:child_process
+node	node/parallel/test-process-exit-code-validation.js	missing-api	TypeError: debuglog is not a function
 node	node/parallel/test-process-exit-code.js	missing-api	TypeError: require(...).debuglog is not a function
 node	node/parallel/test-process-exit-handler.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-external-stdio-close-spawn.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-process-external-stdio-close.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
+node	node/parallel/test-process-external-stdio-close.js	missing-api	TypeError: child.send is not a function
 node	node/parallel/test-process-features.js	behavior-mismatch	TypeError: Cannot convert undefined or null to object
 node	node/parallel/test-process-getactivehandles.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: fs.open is not a function
@@ -195,30 +194,29 @@ node	node/parallel/test-process-getactiveresources-track-interval-lifetime.js	mi
 node	node/parallel/test-process-getactiveresources-track-multiple-timers.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
 node	node/parallel/test-process-getactiveresources-track-timer-lifetime.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
 node	node/parallel/test-process-getactiveresources.js	missing-api	TypeError: process.getActiveResourcesInfo is not a function
-node	node/parallel/test-process-getgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
 node	node/parallel/test-process-hrtime-bigint.js	missing-api	TypeError: Cannot read properties of undefined (reading 'bigint')
 node	node/parallel/test-process-hrtime.js	missing-api	TypeError: process.hrtime is not a function
 node	node/parallel/test-process-initgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-kill-null.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
 node	node/parallel/test-process-kill-pid.js	behavior-mismatch	AssertionError: TypeError: process.kill is not a function
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
 node	node/parallel/test-process-next-tick.js	behavior-mismatch	AssertionError: TypeError: callback must be a function
 node	node/parallel/test-process-no-deprecation.js	behavior-mismatch	AssertionError: received unexpected warning
-node	node/parallel/test-process-ppid.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
 node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
-node	node/parallel/test-process-really-exit.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-process-redirect-warnings-env.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
-node	node/parallel/test-process-redirect-warnings.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
+node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
+node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
 node	node/parallel/test-process-ref-unref.js	missing-api	TypeError: process.ref is not a function
 node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'node')
-node	node/parallel/test-process-remove-all-signal-listeners.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
 node	node/parallel/test-process-setgroups.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
 node	node/parallel/test-process-title-cli.js	behavior-mismatch	AssertionError: undefined strictEqual 'foo
 node	node/parallel/test-process-uid-gid.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-umask-mask.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
 node	node/parallel/test-process-umask.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from
-node	node/parallel/test-process-uncaught-exception-monitor.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	Error: MyError
 node	node/parallel/test-process-uptime.js	missing-api	TypeError: process.uptime is not a function
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
@@ -232,7 +230,7 @@ node	node/parallel/test-require-extension-over-directory.js	behavior-mismatch	As
 node	node/parallel/test-require-extensions-main.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-extensions-same-filename-as-dir-trailing-slash.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-extensions-same-filename-as-dir.js	missing-fixture	exit status: 1
-node	node/parallel/test-require-invalid-main-no-exports.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	node/parallel/test-require-invalid-main-no-exports.js	missing-api	TypeError: assert.ifError is not a function
 node	node/parallel/test-require-json.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
 node	node/parallel/test-require-mjs.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/es-modules/test-esm-ok.mjs' from
@@ -329,9 +327,9 @@ bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is n
 bun-esm	bun/os/os.test.js	module-interop	SyntaxError: The requested module 'fs' does not provide an export named 'realpathSync
 node	bun/parallel/test-timers-nan-duration-emit-once-per-process.js	missing-api	TypeError: timeout.refresh is not a function
 node	bun/parallel/test-timers-nan-duration-warning-promises.js	missing-builtin-or-dependency	Error: Cannot find module 'timers/promises' from
-node	bun/parallel/test-timers-nan-duration-warning.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	bun/parallel/test-timers-nan-duration-warning.js	behavior-mismatch	AssertionError: '' strictEqual 'TimeoutNaNWarning
 node	bun/parallel/test-timers-negative-duration-warning-emit-once-per-process.js	missing-api	TypeError: timeout.refresh is not a function
-node	bun/parallel/test-timers-negative-duration-warning.js	missing-builtin-or-dependency	Error: Cannot find module 'child_process' from
+node	bun/parallel/test-timers-negative-duration-warning.js	behavior-mismatch	AssertionError: '' strictEqual 'TimeoutNegativeWarning
 node	bun/parallel/test-timers-not-emit-duration-zero.js	missing-api	TypeError: timeout.refresh is not a function
 bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
 bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tests: dirname: path.win32.dirname: '\\\\unc\\share\\' strictEqual '\\\\unc\\share

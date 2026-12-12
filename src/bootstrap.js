@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess) {
   'use strict';
 
   const ticks = [];
@@ -53,6 +53,7 @@
   const { builtins, path, process, Buffer, finishExit } = makeBuiltins(host, argv, timers, nextTick);
   const testBuiltin = makeTestBuiltin(process, timers);
   builtins.test = testBuiltin.test;
+  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer);
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
 

@@ -1,5 +1,6 @@
 mod esm;
 mod host;
+mod subprocess;
 
 use std::{
     process::ExitCode,
@@ -12,6 +13,8 @@ struct Runtime {
     rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
     io: host::AsyncIo,
     modules: esm::Modules,
+    children: std::collections::HashMap<u32, subprocess::Process>,
+    next_child_id: u32,
 }
 
 fn main() -> ExitCode {
@@ -49,6 +52,8 @@ fn main() -> ExitCode {
         rejections: Vec::new(),
         io: host::AsyncIo::default(),
         modules: esm::Modules::default(),
+        children: Default::default(),
+        next_child_id: 0,
     });
 
     v8::scope!(let scope, &mut isolate);
@@ -84,6 +89,9 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let source = v8::String::new(scope, include_str!("test_builtin.js"))?;
     let origin = crate::origin(scope, "oden3:test", false)?;
     let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("child_process.js"))?;
+    let origin = crate::origin(scope, "oden3:child_process", false)?;
+    let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -91,7 +99,13 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let step = Local::<v8::Function>::try_from(init.call(
         scope,
         nil,
-        &[host.into(), js_argv.into(), builtins, test_builtin],
+        &[
+            host.into(),
+            js_argv.into(),
+            builtins,
+            test_builtin,
+            child_process,
+        ],
     )?)
     .ok()?;
     esm::install(scope, step);

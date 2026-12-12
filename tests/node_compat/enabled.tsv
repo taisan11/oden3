@@ -51,6 +51,7 @@ node	node/parallel/test-path-posix-relative-on-windows.js
 node	node/parallel/test-path-relative.js
 node	node/parallel/test-path-win32-exists.js
 node	node/parallel/test-path-zero-length-strings.js
+node	node/parallel/test-process-argv-0.js
 node	node/parallel/test-process-default.js
 node	node/parallel/test-process-dlopen-undefined-exports.js
 node	node/parallel/test-process-domain-segfault.js
@@ -61,6 +62,7 @@ node	node/parallel/test-process-env-windows-error-reset.js
 node	node/parallel/test-process-exit-from-before-exit.js
 node	node/parallel/test-process-exit-recursive.js
 node	node/parallel/test-process-exit.js
+node	node/parallel/test-process-ppid.js
 node	node/parallel/test-process-prototype.js
 node	node/parallel/test-querystring-maxKeys-non-finite.js
 node	node/parallel/test-querystring-multichar-separator.js
