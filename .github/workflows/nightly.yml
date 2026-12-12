@@ -3,6 +3,11 @@ name: Nightly build
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish a GitHub nightly prerelease
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -70,7 +75,7 @@ jobs:
         shell: bash
         run: "./target/$TARGET/release/$BINARY examples/hello.js Rust"
       - name: Stage binary and bundled licenses
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           mkdir -p package/licenses
@@ -79,15 +84,15 @@ jobs:
             cp "src/vendor/$library/LICENSE" "package/licenses/$library.txt"
           done
       - name: Package Unix binary
-        if: github.event_name == 'workflow_dispatch' && runner.os != 'Windows'
+        if: github.event_name != 'pull_request' && runner.os != 'Windows'
         shell: bash
         run: tar -czf "$ARCHIVE" -C package "$BINARY" licenses
       - name: Package Windows binary
-        if: github.event_name == 'workflow_dispatch' && runner.os == 'Windows'
+        if: github.event_name != 'pull_request' && runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -LiteralPath "package/$env:BINARY", package/licenses -DestinationPath $env:ARCHIVE
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name != 'pull_request'
         with:
           name: oden3-${{ matrix.target }}
           path: ${{ env.ARCHIVE }}
@@ -96,7 +101,7 @@ jobs:
 
   publish:
     name: Publish nightly prerelease
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: build
     runs-on: ubuntu-22.04
     permissions:
