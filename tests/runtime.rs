@@ -919,6 +919,16 @@ fn buffer_writes_searches_and_swaps() {
       Buffer.from(storage).write('xy');
       assert.deepStrictEqual([...new Uint8Array(storage)], [120, 121]);
       assert.strictEqual(Buffer.from(storage).lastIndexOf('y', 1), 1);
+      const shared = new SharedArrayBuffer(4 * 1024 * 1024);
+      const whole = Buffer.from(shared);
+      const view = Buffer.from(shared, 2, whole.length - 4);
+      whole.write('ab');
+      whole.write('ab', whole.length - 2);
+      assert.strictEqual(view.indexOf('ab'), -1);
+      assert.strictEqual(view.lastIndexOf('ab'), -1);
+      view.write('ab', view.length - 2);
+      assert.strictEqual(view.indexOf('ab'), view.length - 2);
+      assert.strictEqual(view.lastIndexOf('ab', view.length - 3), -1);
       const haystack = Buffer.alloc(4 * 1024 * 1024, 44).subarray(1);
       const tail = haystack.length - 512;
       haystack[tail - 1] = 0;

@@ -1,5 +1,6 @@
 use super::{code_units, js_units};
 use crate::{host::byte_array, js_string};
+use std::sync::atomic::{AtomicU8, Ordering};
 use v8::{Local, PinScope, Value};
 
 const BASE64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -234,21 +235,24 @@ pub fn dispatch<'s>(
                             (0..=start).rev().find(matches)
                         }
                     };
-                    if input.has_buffer()
-                        && input
-                            .get_backing_store()
-                            .is_some_and(|store| store.is_shared())
+                    if let Some(store) = input
+                        .has_buffer()
+                        .then(|| input.get_backing_store())
+                        .flatten()
+                        .filter(|store| store.is_shared())
                     {
+                        let base = input.byte_offset();
+                        let contents = store.get(base..base.checked_add(length)?)?;
                         search(&mut |i| {
-                            needle[..size].iter().enumerate().all(|(j, &byte)| {
-                                let Ok(index) = u32::try_from(i * width + j) else {
-                                    return false;
-                                };
-                                input
-                                    .get_index(scope, index)
-                                    .and_then(|value| value.uint32_value(scope))
-                                    == Some(u32::from(byte))
-                            })
+                            contents[i * width..i * width + size]
+                                .iter()
+                                .zip(&needle[..size])
+                                .all(|(cell, &byte)| {
+                                    // The backing store can be written by another isolate.
+                                    unsafe { AtomicU8::from_ptr(cell.as_ptr()) }
+                                        .load(Ordering::Relaxed)
+                                        == byte
+                                })
                         })
                     } else {
                         let mut storage = [0; v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
