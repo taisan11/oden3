@@ -1152,6 +1152,432 @@ fn node_test_runs_async_cases_and_propagates_failures() {
 }
 
 #[test]
+fn node_test_runs_hooks_and_restores_local_mocks() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { test, suite, before, after, beforeEach, afterEach, assert: assertions } = require('node:test');
+      const seen = [];
+      const target = { greet(name) { return 'hello ' + name; }, value: 1 };
+      const original = target.greet;
+      before(t => seen.push(t.fullName));
+      beforeEach(t => seen.push('before ' + t.name));
+      afterEach(t => seen.push('after ' + t.name));
+      after(async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        seen.push('root cleanup');
+      });
+      assertions.register('isContext', function (context) {
+        assert.strictEqual(this, context);
+      });
+      suite('group', { concurrency: 2 }, () => {
+        before(() => seen.push('suite setup'));
+        after(() => seen.push('suite cleanup'));
+        test('slow', async t => {
+          t.plan(3);
+          t.assert.isContext(t);
+          const mock = t.mock.method(target, 'greet', () => 'mocked');
+          t.mock.property(target, 'value', 2);
+          t.after(() => { assert.strictEqual(target.value, 2); });
+          t.assert.strictEqual(target.greet('world'), 'mocked');
+          await t.waitFor(() => {
+            if (!seen.includes('fast body')) throw new Error('waiting');
+          }, { interval: 1, timeout: 100 });
+          t.assert.lastCalledWith(mock, 'world');
+        });
+        test('fast', t => {
+          seen.push('fast body');
+          t.skip('skipped after setup');
+        });
+        test.skip('static skip', () => assert.fail('must not run'));
+      });
+      test({ name: 'parent', fn: async t => {
+        await t.test('child', t => {
+          assert.strictEqual(t.fullName, 'parent > child');
+          assert.strictEqual(t.signal.aborted, false);
+        });
+      } });
+      test('deferred plan', t => {
+        t.plan(1, { wait: 100 });
+        setImmediate(() => t.assert.ok(true));
+      });
+      process.on('exit', () => {
+        assert.strictEqual(target.greet, original);
+        assert.strictEqual(target.value, 1);
+        assert.strictEqual(seen[0], '<root>');
+        assert.strictEqual(seen.at(-1), 'root cleanup');
+        assert(!seen.includes('before static skip'));
+        assert(seen.includes('after fast'));
+        assert(seen.indexOf('suite cleanup') > seen.indexOf('after slow'));
+        assert(seen.indexOf('before child') > seen.indexOf('before parent'));
+      });
+    "#,
+    );
+}
+
+#[test]
+fn node_test_run_streams_file_results_without_failing_the_caller() {
+    let f = Fixture::new();
+    f.write(
+        "child.mjs",
+        r#"
+      import { test } from 'node:test';
+      test.only('ordinary test', () => {});
+      test.only('matching expected failure', { expectFailure: /expected error/ }, () => { throw Error('expected error'); });
+      test.only('unexpected success', { expectFailure: true }, () => {});
+      test('skipped', { skip: true, todo: true }, () => { throw Error('not reached'); });
+      test('excluded by only', () => { throw Error('not reached'); });
+    "#,
+    );
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { run } = require('node:test');
+      const stream = run({ files: ['child.mjs'], only: true });
+      const listenerNames = [];
+      stream.on('test:pass', data => listenerNames.push(data.name));
+      (async () => {
+        const events = [];
+        for await (const event of stream) events.push(event);
+        assert.deepStrictEqual(listenerNames, ['ordinary test', 'matching expected failure', 'skipped', 'excluded by only']);
+        assert.strictEqual(events.find(e => e.type === 'test:pass' && e.data.name === 'excluded by only').data.skip, true);
+        const skipped = events.find(e => e.type === 'test:pass' && e.data.name === 'skipped');
+        assert.strictEqual(skipped.data.skip, true);
+        assert.strictEqual(skipped.data.todo, undefined);
+        const failure = events.find(e => e.type === 'test:fail');
+        assert.strictEqual(failure.data.name, 'unexpected success');
+        assert.strictEqual(failure.data.details.error.failureType, 'expectedFailure');
+        assert.strictEqual(failure.data.details.error.code, 'ERR_TEST_FAILURE');
+        assert.strictEqual(events.at(-1).data.success, false);
+      })();
+    "#,
+    );
+}
+
+#[test]
+fn worker_entry_does_not_dispatch_test_cli() {
+    let f = Fixture::new();
+    f.write(
+        "test/cwd.js",
+        "console.log('unexpected cwd test'); require('node:test').test('cwd test', () => {});",
+    );
+    f.write(
+        "main.js",
+        r#"
+        const assert = require('node:assert/strict');
+        const { Worker } = require('node:worker_threads');
+        const worker = new Worker('--test');
+        let failure;
+        worker.on('error', error => { failure = error; });
+        worker.on('exit', code => {
+          assert.strictEqual(code, 1);
+          assert.match(failure?.message ?? '', /ENOENT|no such file/i);
+          console.log('worker load failed');
+        });
+        "#,
+    );
+    let output = f.run(&["main.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "worker load failed\n");
+}
+
+#[test]
+fn node_test_cli_forwards_runtime_flags_to_child_processes() {
+    let f = Fixture::new();
+    f.write(
+        "flags.js",
+        r#"
+        const { strictEqual, deepStrictEqual } = require('node:assert');
+        require('node:test').test('runtime flags', () => {
+          strictEqual(typeof gc, 'function');
+          deepStrictEqual(process.execArgv, ['--expose-gc', '--no-warnings']);
+        });
+        "#,
+    );
+    let output = f.run(&[
+        "--expose-gc",
+        "--no-warnings",
+        "--test",
+        "--test-reporter=tap",
+        "flags.js",
+    ]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("ok 1 - runtime flags"));
+}
+
+#[test]
+fn node_test_root_after_can_close_a_live_interval() {
+    let f = Fixture::new();
+    f.write(
+        "root-after.js",
+        r#"
+        const { before, after, test } = require('node:test');
+        let interval;
+        setTimeout(() => process.exit(1), 2000).unref();
+        before(() => { interval = setInterval(() => {}, 10); });
+        after(() => { clearInterval(interval); console.log('cleaned up'); });
+        test('case', () => {});
+        "#,
+    );
+    let output = f.run(&["--test-timeout=1000", "root-after.js"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stdout(&output).contains("cleaned up"));
+}
+
+#[test]
+fn node_test_suite_timeout_does_not_start_queued_children() {
+    let f = Fixture::new();
+    f.write(
+        "suite-timeout.js",
+        r#"
+        const { after, suite, test } = require('node:test');
+        suite('timed suite', { timeout: 20, concurrency: 1 }, () => {
+          after(() => console.log('suite cleanup'));
+          test('slow case', () => new Promise(resolve => setTimeout(resolve, 80)));
+          test('queued case', () => console.log('ran queued body'));
+        });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-reporter=tap", "suite-timeout.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = stdout(&output);
+    assert!(report.contains("suite cleanup") && report.contains("test timed out after 20ms"));
+    assert!(!report.contains("ran queued body"), "{report}");
+    assert!(report.contains("not ok 1 - queued case"), "{report}");
+    assert!(
+        report.contains("failureType: 'cancelledByParent'"),
+        "{report}"
+    );
+}
+
+#[test]
+fn node_test_queued_cancellations_honor_selection_and_directives() {
+    let f = Fixture::new();
+    f.write(
+        "queued.js",
+        r#"
+        const { suite, test } = require('node:test');
+        const expected = failureType => ({ match: { failureType } });
+        const body = () => console.log('ran queued body');
+        suite('timed suite', { timeout: 20, expectFailure: expected('testTimeoutFailure') }, () => {
+          test.only('slow', { expectFailure: /slow finished/ }, async () => {
+            await new Promise(resolve => setTimeout(resolve, 80));
+            throw new Error('slow finished');
+          });
+          test.only('matching cancellation', { expectFailure: expected('cancelledByParent') }, body);
+          test.only('mismatched cancellation', { expectFailure: /different/ }, body);
+          test.only('skipped child', { skip: 'skip reason' }, body);
+          test.only('todo child', { todo: 'todo reason', expectFailure: /different/ }, body);
+          test('unselected child', { expectFailure: /different/ }, body);
+        });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-only", "--test-reporter=tap", "queued.js"]);
+    let report = stdout(&output);
+    assert_eq!(output.status.code(), Some(1), "{report}");
+    assert!(
+        report.contains("not ok 2 - mismatched cancellation # EXPECTED FAILURE"),
+        "{report}"
+    );
+    assert!(!report.contains("unselected child"), "{report}");
+
+    let output = f.run(&[
+        "--test",
+        "--test-only",
+        "--test-name-pattern=^(slow|matching cancellation|skipped child|todo child)$",
+        "--test-reporter=tap",
+        "queued.js",
+    ]);
+    let report = stdout(&output);
+    assert!(output.status.success(), "{report}");
+    assert!(!report.contains("mismatched cancellation"), "{report}");
+    assert!(!report.contains("ran queued body"), "{report}");
+    assert!(
+        report.contains("ok 1 - matching cancellation # EXPECTED FAILURE"),
+        "{report}"
+    );
+    assert!(
+        report.contains("ok 2 - skipped child # SKIP skip reason"),
+        "{report}"
+    );
+    assert!(
+        report.contains("not ok 3 - todo child # TODO todo reason"),
+        "{report}"
+    );
+    assert!(report.contains("# fail 0\n"), "{report}");
+}
+
+#[test]
+fn node_test_children_inherit_suite_expected_failures() {
+    let f = Fixture::new();
+    f.write(
+        "expected.js",
+        r#"
+        const { after, suite, test } = require('node:test');
+        suite('expected suite', { expectFailure: 'known bug' }, () => {
+          after(() => { throw new Error('suite bug'); });
+          test('expected child', () => { throw new Error('child bug'); });
+        });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-reporter=tap", "expected.js"]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("ok 1 - expected child # EXPECTED FAILURE known bug"));
+}
+
+#[test]
+fn node_test_accepts_an_empty_expected_failure_label() {
+    let f = Fixture::new();
+    f.write(
+        "empty-label.js",
+        r#"
+        const { test } = require('node:test');
+        test('empty label', { expectFailure: '' }, () => { throw new Error('known bug'); });
+        "#,
+    );
+    let output = f.run(&["--test", "--test-reporter=tap", "empty-label.js"]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("ok 1 - empty label # EXPECTED FAILURE\n"));
+}
+
+#[test]
+fn node_test_cli_filters_space_separated_ancestor_names() {
+    let f = Fixture::new();
+    f.write(
+        "full-name.js",
+        r#"
+        const { suite, test } = require('node:test');
+        suite('parent > literal', () => {
+          test('child', t => console.log('matched ' + t.fullName));
+          test('sibling', () => { throw new Error('unmatched'); });
+        });
+        "#,
+    );
+    let output = f.run(&[
+        "--test",
+        "--test-name-pattern=^parent > literal child$",
+        "full-name.js",
+    ]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    assert!(stdout(&output).contains("matched parent > literal > child"));
+}
+
+#[test]
+fn node_test_runs_ancestor_after_each_before_local_after() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { afterEach, test } = require('node:test');
+        const order = [];
+        afterEach(() => order.push('afterEach'));
+        test('case', t => t.after(() => order.push('t.after')));
+        process.on('exit', () => assert.deepStrictEqual(order, ['afterEach', 't.after']));
+        "#,
+    );
+}
+
+#[test]
+fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
+    let f = Fixture::new();
+    f.write(
+        "tests/alpha.test.mjs",
+        r#"
+        import { suite, test } from 'node:test';
+        suite('group', () => {
+          test('selected <case>', t => t.diagnostic('# done'));
+          test('selected but skipped', () => { throw Error('skip pattern not applied'); });
+          test('not matched', () => { throw Error('name pattern not applied'); });
+        });
+        "#,
+    );
+    f.write(
+        "node_modules/example/test.mjs",
+        "throw Error('dependency ran');",
+    );
+    f.write("tests/ignored.mjs", "throw Error('unmatched script ran');");
+    let output = f.run(&[
+        "--test",
+        "--test-name-pattern=selected",
+        "--test-skip-pattern",
+        "skipped",
+        "--test-reporter=tap",
+        "--test-reporter-destination=stdout",
+        "--test-reporter",
+        "junit",
+        "--test-reporter-destination",
+        "results.xml",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let tap = stdout(&output);
+    assert!(tap.starts_with("TAP version 13\n"));
+    assert!(tap.contains("ok 1 - selected <case>") && tap.contains("# tests 1"));
+    assert!(!tap.contains("not matched") && !tap.contains("selected but skipped"));
+    let xml = fs::read_to_string(f.0.join("results.xml")).unwrap();
+    assert!(xml.contains("name=\"selected &lt;case>\" time=\""));
+    assert!(xml.contains("classname=\"group\" file=\""));
+    assert!(xml.contains("\t\t<!-- # done -->"));
+    assert!(tap.contains("    # \\# done\n    1..1\n"));
+
+    let output = f.run(&["--test", "missing.test.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).starts_with("Could not find"));
+}
+
+#[test]
+fn node_test_cli_timeout_applies_per_test_not_per_file() {
+    let f = Fixture::new();
+    f.write(
+        "each-timeout.js",
+        r#"
+        const { after, test } = require('node:test');
+        const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+        after(() => console.log('cleaned up'));
+        for (let i = 0; i < 3; i++) test('within budget ' + i, () => delay(50));
+        test('timeout override', { timeout: 1000 }, () => delay(150));
+        "#,
+    );
+    let output = f.run(&["--test", "--test-timeout=100", "each-timeout.js"]);
+    assert!(output.status.success(), "{}", stdout(&output));
+    let report = stdout(&output);
+    assert!(report.contains("within budget 2") && report.contains("timeout override"));
+    assert!(report.contains("cleaned up"));
+}
+
+#[test]
+fn node_test_cli_runs_concurrent_files_and_reports_failures() {
+    let f = Fixture::new();
+    for (file, mine, other) in [("alpha.mjs", "1", "2"), ("beta.mjs", "2", "1")] {
+        f.write(
+            file,
+            &format!(
+                r#"
+                import {{ existsSync, writeFileSync }} from 'node:fs';
+                import {{ test }} from 'node:test';
+                test('wait for peer {mine}', async t => {{
+                  t.assert.strictEqual(t.workerId, Number(process.env.NODE_TEST_WORKER_ID));
+                  writeFileSync('ready-{mine}', '');
+                  await t.waitFor(() => {{ t.assert.ok(existsSync('ready-{other}')); }}, {{ timeout: 2000 }});
+                  if (Number({mine}) === 2) throw Error('child failure');
+                }});
+                "#
+            ),
+        );
+    }
+    let output = f.run(&[
+        "--test",
+        "--test-concurrency=2",
+        "--test-reporter=dot",
+        "alpha.mjs",
+        "beta.mjs",
+    ]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).is_empty(), "{}", stderr(&output));
+    let report = stdout(&output);
+    assert!(report.starts_with(".X\n") || report.starts_with("X.\n"));
+    assert!(report.contains("child failure") && !report.contains("waitFor() timed out"));
+}
+
+#[test]
 fn event_emitter_listener_lifecycle() {
     let f = Fixture::new();
     f.check(
@@ -1841,6 +2267,34 @@ fn esm_static_imports_and_top_level_await() {
     let output = f.run(&["main.mjs", "arg"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "ready 41 arg\n");
+}
+
+#[test]
+fn esm_imports_statically_detected_commonjs_exports() {
+    let f = Fixture::new();
+    f.write(
+        "legacy.cjs",
+        r#"
+        const read = () => 42;
+        module.exports = { read };
+        module.exports.value = 7;
+        if (false) module.exports.absent = true;
+        // module.exports.notReal = true;
+        "#,
+    );
+    f.write(
+        "main.mjs",
+        r#"
+        import legacy, { read, value, absent } from './legacy.cjs';
+        if (read() !== 42 || value !== 7 || absent !== undefined) throw Error('named imports');
+        legacy.value = 8;
+        if (value !== 7) throw Error('synthetic binding must be a snapshot');
+        const namespace = await import('./legacy.cjs');
+        if (namespace.default !== legacy || 'notReal' in namespace) throw Error('CJS namespace');
+        "#,
+    );
+    let output = f.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
