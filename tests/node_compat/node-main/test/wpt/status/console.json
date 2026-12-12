@@ -1,0 +1,6 @@
+{
+  "idlharness.any.js": {
+    "note": "https://github.com/nodejs/node/issues/44185",
+    "requires": ["crypto", "inspector", "small-icu"]
+  }
+}
