@@ -33,18 +33,58 @@ impl Write for Output {
     }
 }
 
+struct Gunzip {
+    member: Option<GzDecoder<Output>>,
+    padded: bool,
+}
+
+impl Gunzip {
+    fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
+        let has_data = !data.is_empty();
+        let mut member = self.member.take().unwrap();
+        while !data.is_empty() && !self.padded {
+            let consumed = member.write(data)?;
+            if consumed != 0 {
+                data = &data[consumed..];
+            } else if data[0] == 0 {
+                member.try_finish()?;
+                self.padded = true;
+            } else {
+                member = GzDecoder::new(member.finish()?);
+            }
+        }
+        if finish && !self.padded {
+            member.try_finish()?;
+        } else if !self.padded && (flush || has_data) {
+            member.flush()?;
+        }
+        let output = mem::take(&mut member.get_mut().data);
+        self.member = Some(member);
+        Ok(output)
+    }
+}
+
 macro_rules! codecs {
     ($($name:ident: $decoder:literal),+ $(,)?) => {
-        enum Codec { $($name($name<Output>)),+ }
+        enum Codec { Gunzip(Gunzip), $($name($name<Output>)),+ }
         impl Codec {
-            fn process(&mut self, data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
+            fn process(&mut self, mut data: &[u8], finish: bool, flush: bool) -> io::Result<Vec<u8>> {
                 match self {
+                    Self::Gunzip(codec) => codec.process(data, finish, flush),
                     $(Self::$name(codec) => {
-                        if !data.is_empty() {
+                        let has_data = !data.is_empty();
+                        if $decoder {
+                            while !data.is_empty() {
+                                match codec.write(data)? {
+                                    0 => break,
+                                    n => data = &data[n..],
+                                }
+                            }
+                        } else if has_data {
                             codec.write_all(data)?;
                         }
                         if finish { codec.try_finish()?; }
-                        else if flush || ($decoder && !data.is_empty()) { codec.flush()?; }
+                        else if flush || ($decoder && has_data) { codec.flush()?; }
                         Ok(mem::take(&mut codec.get_mut().data))
                     }),+
                 }
@@ -56,7 +96,6 @@ codecs!(
     ZlibEncoder: false,
     ZlibDecoder: true,
     GzEncoder: false,
-    MultiGzDecoder: true,
     DeflateEncoder: false,
     DeflateDecoder: true,
 );
@@ -76,7 +115,10 @@ impl Codec {
             0 => Self::ZlibEncoder(ZlibEncoder::new(output, level)),
             1 => Self::ZlibDecoder(ZlibDecoder::new(output)),
             2 => Self::GzEncoder(GzEncoder::new(output, level)),
-            3 => Self::MultiGzDecoder(MultiGzDecoder::new(output)),
+            3 => Self::Gunzip(Gunzip {
+                member: Some(GzDecoder::new(output)),
+                padded: false,
+            }),
             4 => Self::DeflateEncoder(DeflateEncoder::new(output, level)),
             _ => Self::DeflateDecoder(DeflateDecoder::new(output)),
         }
@@ -113,12 +155,21 @@ pub fn dispatch<'s>(
             let data = bytes(scope, args.get(5))?;
             byte_job(scope, args.get(6).is_true(), move || {
                 if id == 3 {
-                    let mut reader = flate2::read::MultiGzDecoder::new(data.as_slice());
                     let mut output = Output {
                         data: Vec::new(),
                         remaining: limit,
                     };
-                    return result(io::copy(&mut reader, &mut output).map(|_| output.data));
+                    let mut input = data.as_slice();
+                    return result((|| {
+                        loop {
+                            let mut reader = flate2::bufread::GzDecoder::new(input);
+                            io::copy(&mut reader, &mut output)?;
+                            input = reader.into_inner();
+                            if matches!(input.first(), None | Some(0)) {
+                                return Ok(output.data);
+                            }
+                        }
+                    })());
                 }
                 result(Codec::new(id, level, limit).process(&data, true, false))
             })

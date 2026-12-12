@@ -1597,6 +1597,40 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
 }
 
 #[test]
+fn decompression_accepts_node_compatible_trailing_bytes() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const zlib = require('node:zlib');
+      const { once } = require('node:events');
+      (async () => {
+        for (const [encode, decode, create, chunks, expected] of [
+          [zlib.deflateSync, zlib.inflateSync, zlib.createInflate, [Buffer.of(77)], 'hello'],
+          [zlib.deflateRawSync, zlib.inflateRawSync, zlib.createInflateRaw, [Buffer.of(77)], 'hello'],
+          [zlib.gzipSync, zlib.gunzipSync, zlib.createGunzip, [zlib.gzipSync('world'), Buffer.of(0), Buffer.of(77)], 'helloworld'],
+        ]) {
+          const input = encode('hello');
+          assert.strictEqual(decode(Buffer.concat([input, ...chunks])).toString(), expected);
+          const stream = create();
+          const data = [];
+          stream.on('data', chunk => data.push(chunk));
+          const done = once(stream, 'end');
+          stream.write(input);
+          for (const chunk of chunks) stream.write(chunk);
+          stream.end();
+          await done;
+          assert.strictEqual(Buffer.concat(data).toString(), expected);
+        }
+        assert.throws(() => zlib.gunzipSync(Buffer.concat([zlib.gzipSync('hello'), Buffer.alloc(16, 77)])),
+          { code: 'Z_DATA_ERROR' });
+        console.log('trailing input ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "trailing input ok\n");
+}
+
+#[test]
 fn filesystem_write_stream_accepts_array_buffer_views() {
     let output = Fixture::new().check(
         r#"
