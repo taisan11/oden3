@@ -1597,6 +1597,32 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
 }
 
 #[test]
+fn stream_abort_listener_resists_stop_immediate_propagation() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { PassThrough, addAbortSignal } = require('node:stream');
+      const { finished } = require('node:stream/promises');
+      (async () => {
+        const controller = new AbortController();
+        const signal = controller.signal;
+        const order = [];
+        signal.addEventListener('abort', event => { order.push('first'); event.stopImmediatePropagation(); });
+        const stream = addAbortSignal(signal, new PassThrough());
+        const done = finished(stream);
+        signal.addEventListener('abort', () => order.push('last'));
+        controller.abort();
+        assert.strictEqual(stream.destroyed, true);
+        assert.deepStrictEqual(order, ['first']);
+        await assert.rejects(done, { code: 'ABORT_ERR' });
+        console.log('abort propagation ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "abort propagation ok\n");
+}
+
+#[test]
 fn decompression_accepts_node_compatible_trailing_bytes() {
     let output = Fixture::new().check(
         r#"

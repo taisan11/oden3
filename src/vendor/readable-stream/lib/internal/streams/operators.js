@@ -7,7 +7,7 @@ const {
 } = require('../../ours/errors')
 const { validateAbortSignal, validateInteger, validateObject } = require('../validators')
 const kWeakHandler = require('../../ours/primordials').Symbol('kWeak')
-const kResistStopPropagation = require('../../ours/primordials').Symbol('kResistStopPropagation')
+const { kResistStopPropagation } = require('../../ours/primordials')
 const { finished } = require('./end-of-stream')
 const staticCompose = require('./compose')
 const { addAbortSignalNoValidate } = require('./add-abort-signal')

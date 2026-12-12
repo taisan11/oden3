@@ -115,6 +115,7 @@ module.exports = {
   SymbolHasInstance: Symbol.hasInstance,
   SymbolIterator: Symbol.iterator,
   SymbolDispose: Symbol.dispose || Symbol('Symbol.dispose'),
+  kResistStopPropagation: require('oden3:event-target').kResistStopPropagation,
   SymbolAsyncDispose: Symbol.asyncDispose || Symbol('Symbol.asyncDispose'),
   TypedArrayPrototypeSet(self, buf, len) {
     return self.set(buf, len)

@@ -232,7 +232,7 @@
   timerPromises.scheduler = new Scheduler(schedulerToken);
   builtins['timers/promises'] = timers.promises = timerPromises;
   installStreams();
-  installNodeStreams(builtins);
+  installNodeStreams(builtins, web.kResistStopPropagation);
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);

@@ -1,11 +1,12 @@
 (function (modules) {
-  return function (builtins) {
+  return function (builtins, kResistStopPropagation) {
     const cache = Object.create(null);
     const externals = {
       buffer: builtins.buffer,
       'safe-buffer': builtins.buffer,
       events: builtins.events,
       'process/': builtins.process,
+      'oden3:event-target': { kResistStopPropagation },
     };
     function load(id) {
       if (Object.hasOwn(cache, id)) return cache[id].exports;

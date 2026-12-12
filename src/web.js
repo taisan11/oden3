@@ -15,6 +15,7 @@
     return result;
   }
 
+  const kResistStopPropagation = Symbol('kResistStopPropagation');
   let dispatchEvent, trustEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
   const names = ['IndexSizeError', 'DOMStringSizeError', 'HierarchyRequestError', 'WrongDocumentError',
     'InvalidCharacterError', 'NoDataAllowedError', 'NoModificationAllowedError', 'NotFoundError',
@@ -58,7 +59,7 @@
         event.#target = event.#currentTarget = target;
         try {
           for (const record of records.slice()) {
-            if (event.#stopped) break;
+            if (event.#stopped && !record.resistStop) continue;
             if (record.removed) continue;
             if (record.once) target.removeEventListener(event.type, record.callback, record.capture);
             try {
@@ -97,7 +98,8 @@
       if (!records) this.#listeners.set(type, records = []);
       if (records.some((record) => record.callback === callback && record.capture === capture)) return;
       const remove = () => this.removeEventListener(type, callback, capture);
-      records.push({ callback, capture, once: Boolean(options?.once), off: signal ? onAbort(signal, remove) : null });
+      records.push({ callback, capture, once: Boolean(options?.once),
+        resistStop: Boolean(options?.[kResistStopPropagation]), off: signal ? onAbort(signal, remove) : null });
     }
     removeEventListener(type, callback, options = {}) {
       const records = this.#listeners.get(String(type));
@@ -435,6 +437,6 @@
   return {
     globals: { DOMException, Event, EventTarget, AbortSignal, AbortController, atob, btoa,
       TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
-    onAbort, eventListeners, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
+    onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })
