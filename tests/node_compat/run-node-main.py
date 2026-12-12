@@ -32,6 +32,7 @@ RESOURCE_LIMIT = {
     'pummel/test-zlib-zip-slow.js',
 }
 UPSTREAM_SKIP = {'known_issues/test-vm-timeout-escape-queuemicrotask.js'}
+SUPPORTED_FLAGS = {'--no-deprecation', '--no-warnings', '--expose-gc', '--expose_gc'}
 ISOLATION = ['unshare', '--user', '--map-root-user', '--mount', '--pid',
              '--fork', '--kill-child', '--mount-proc']
 ISOLATED_RUN = '''
@@ -136,8 +137,9 @@ def classify(case, args):
     if suite == 'sqlite':
         return 'BLOCKED', 'requires-native-extension'
     source = file.read_text(encoding='utf-8', errors='replace')
-    flags = re.search(r'^//\s*Flags:[ \t]*(\S[^\r\n]*)', source, re.M)
-    if flags:
+    flags = [flag for line in re.findall(r'^//\s*Flags:[ \t]*(\S[^\r\n]*)', source, re.M)
+             for flag in line.split()]
+    if any(flag not in SUPPORTED_FLAGS for flag in flags):
         return 'BLOCKED', 'unsupported-cli-flags'
     extra = re.search(r'^//\s*Env:[ \t]*([^\r\n]+)', source, re.M)
     with tempfile.TemporaryDirectory(prefix='oden3-node-main-') as directory:
@@ -152,7 +154,7 @@ def classify(case, args):
         }
         if extra:
             env.update(pair.split('=', 1) for pair in extra[1].split() if '=' in pair)
-        argv = [args.binary, str(checkout / 'test' / relative)]
+        argv = [args.binary, *flags, str(checkout / 'test' / relative)]
         if suite == 'pseudo-tty':
             argv[:0] = [sys.executable, checkout / 'tools/pseudo-tty.py']
         input_path = file.with_suffix('.in')

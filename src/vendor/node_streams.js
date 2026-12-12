@@ -27,6 +27,18 @@
     }
     builtins.string_decoder = load('string_decoder/lib/string_decoder.js');
     builtins.stream = load('readable-stream/lib/stream.js');
+    const finished = builtins.stream.finished;
+    const { AsyncResource } = builtins.async_hooks;
+    builtins.stream.finished = function finishedWithContext(stream, options, callback) {
+      if (arguments.length === 2) {
+        return finished(stream, typeof options === 'function' ? AsyncResource.bind(options, 'STREAM_END_OF_STREAM') : options);
+      }
+      return finished(stream, options,
+        typeof callback === 'function' ? AsyncResource.bind(callback, 'STREAM_END_OF_STREAM') : callback);
+    };
+    const customPromisify = builtins.util.promisify.custom;
+    Object.defineProperty(builtins.stream.finished, customPromisify,
+      Object.getOwnPropertyDescriptor(finished, customPromisify));
     builtins['stream/promises'] = builtins.stream.promises;
   };
 })

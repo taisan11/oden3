@@ -1,7 +1,5 @@
 # runner	path	category	expected diagnostic or status
 node	node/parallel/test-zlib-brotli-kmaxlength-rangeerror.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
-bun	bun/async_hooks/async-context/async-context-zlib-brotliCompress.cjs	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
-bun	bun/async_hooks/async-context/async-context-zlib-brotliDecompress.cjs	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>
@@ -129,7 +127,6 @@ node	node/parallel/test-process-initgroups.js	missing-builtin-or-dependency	Erro
 node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
 node	node/parallel/test-process-kill-pid.js	behavior-mismatch	AssertionError: TypeError: process.kill is not a function
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
-node	node/parallel/test-process-no-deprecation.js	behavior-mismatch	AssertionError: received unexpected warning
 node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
 node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
@@ -164,7 +161,6 @@ node	node/parallel/test-require-resolve-opts-paths-relative.js	missing-builtin-o
 node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
 node	node/parallel/test-timers-active.js	behavior-mismatch	AssertionError: undefined == true
-node	node/parallel/test-timers-clearImmediate-als.js	missing-builtin-or-dependency	Error: Cannot find module 'async_hooks' from
 node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-timers-immediate-queue-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-timers-immediate-unref-simple.js	missing-builtin-or-dependency	Error: Cannot find module 'worker_threads' from

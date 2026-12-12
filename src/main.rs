@@ -49,8 +49,23 @@ struct Runtime {
 fn main() -> ExitCode {
     let mut args = std::env::args_os();
     let executable = args.next().unwrap_or_default();
-    let Some(script) = args.next() else {
-        eprintln!("Usage: oden3 <script.js> [args...]");
+    let mut exec_args = Vec::new();
+    let script = loop {
+        match args.next() {
+            Some(arg)
+                if matches!(
+                    arg.to_str(),
+                    Some("--no-deprecation" | "--no-warnings" | "--expose-gc" | "--expose_gc")
+                ) =>
+            {
+                exec_args.push(arg.into_string().unwrap());
+            }
+            Some(arg) if arg == "--" => break args.next(),
+            arg => break arg,
+        }
+    };
+    let Some(script) = script else {
+        eprintln!("Usage: oden3 [options] <script.js> [args...]");
         return ExitCode::from(1);
     };
     let script = std::path::absolute(script).and_then(|path| canonical_path(&path));
@@ -77,6 +92,12 @@ fn main() -> ExitCode {
         libc::umask(mask);
         mask
     };
+    if exec_args
+        .iter()
+        .any(|arg| matches!(arg.as_str(), "--expose-gc" | "--expose_gc"))
+    {
+        v8::V8::set_flags_from_string("--expose-gc");
+    }
     v8::V8::initialize_platform(v8::new_default_platform(0, false).make_shared());
     v8::V8::initialize();
     let mut isolate = v8::Isolate::new(Default::default());
@@ -112,7 +133,7 @@ fn main() -> ExitCode {
     let context = v8::Context::new(scope, Default::default());
     let scope = &mut v8::ContextScope::new(scope, context);
     v8::tc_scope!(let scope, scope);
-    match run(scope, &argv) {
+    match run(scope, &argv, &exec_args) {
         Some(code) => ExitCode::from(code),
         None => {
             if let Some(message) = scope.message()
@@ -132,7 +153,7 @@ fn main() -> ExitCode {
 #[path = "vendor/node_streams.rs"]
 mod node_streams;
 
-fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
+fn run(scope: &mut PinScope<'_, '_>, argv: &[String], exec_args: &[String]) -> Option<u8> {
     let entry = &argv[1];
     let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
     let origin = origin(scope, "oden3:bootstrap", false)?;
@@ -169,9 +190,14 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let source = v8::String::new(scope, include_str!("compression_crypto.js"))?;
     let origin = crate::origin(scope, "oden3:compression-crypto", false)?;
     let compression_crypto = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("async_hooks.js"))?;
+    let origin = crate::origin(scope, "oden3:async_hooks", false)?;
+    let async_hooks = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
+    let exec_args: Vec<_> = exec_args.iter().map(|arg| js_string(scope, arg)).collect();
+    let js_exec_args = v8::Array::new_with_elements(scope, &exec_args);
     let nil = v8::undefined(scope).into();
     let step = Local::<v8::Function>::try_from(init.call(
         scope,
@@ -187,6 +213,8 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             fetch,
             node_streams,
             compression_crypto,
+            async_hooks,
+            js_exec_args.into(),
         ],
     )?)
     .ok()?;
@@ -208,6 +236,7 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
     let rejection = js_string(scope, "rejection");
+    let destroy = js_string(scope, "destroyAsyncResources");
     let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
     loop {
@@ -247,6 +276,9 @@ fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
             eprint!("Unhandled promise rejection: ");
             report_error(scope, reason);
             return Some(1);
+        }
+        if step.call(scope, nil, &[destroy])?.is_true() {
+            continue;
         }
 
         if let Some(completion) = scope.get_slot_mut::<Runtime>().unwrap().io.ready() {

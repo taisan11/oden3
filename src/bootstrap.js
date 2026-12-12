@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv) {
   'use strict';
 
   const ticks = [];
@@ -7,13 +7,13 @@
   let immediateBatch = [];
   let immediateIndex = 0;
   const legacyTimers = new WeakMap();
+  const timerResources = new WeakMap();
   const refed = Symbol('refed');
   const timerLimit = 2147483647;
   const durationWarnings = new Set();
   let timerId = 0;
   let microtaskError;
   let microtaskFailed = false;
-  const enqueue = Promise.prototype.then.bind(Promise.resolve());
   function validateCallback(callback) {
     if (typeof callback !== 'function') {
       throw invalidArgumentValue('callback', 'of type function', callback);
@@ -21,13 +21,15 @@
   }
   function queueMicrotask(callback) {
     validateCallback(callback);
-    enqueue(() => {
-      if (microtaskFailed) return;
+    const resource = asyncHooks.init('Microtask', {});
+    host('queueMicrotask', () => {
       try {
-        invoke(callback, undefined, []);
+        if (!microtaskFailed) asyncHooks.run(resource, invoke, undefined, [callback, undefined, []]);
       } catch (error) {
         microtaskError = error;
         microtaskFailed = true;
+      } finally {
+        asyncHooks.destroy(resource);
       }
     });
   }
@@ -85,17 +87,26 @@
       super();
       this.callback = callback;
       this.args = args;
+      timerResources.set(this, asyncHooks.init('Immediate', this));
       immediates.set(this.id, this);
     }
     ref() { if (!this._destroyed) super.ref(); return this; }
     [Symbol.dispose]() { clearImmediate(this); }
   }
   function queueTimeout(timer, id, delay) {
+    if (!timerResources.has(timer)) timerResources.set(timer, asyncHooks.init('Timeout', timer));
     timer._idleStart = host('timer', 0, id, delay);
     pending.set(id, { timer });
   }
   function removeTimeout(id) {
     if (pending.delete(id)) host('timer', 1, id);
+  }
+  function destroyTimer(timer) {
+    const resource = timerResources.get(timer);
+    if (resource) {
+      timerResources.delete(timer);
+      asyncHooks.destroy(resource);
+    }
   }
   function clearTimeout(handle) {
     const timer = handle instanceof Timeout ? handle :
@@ -105,12 +116,18 @@
     timer._onTimeout = null;
     timer._idleTimeout = -1;
     timer._destroyed = true;
+    destroyTimer(timer);
   }
-  function clearImmediate(handle) {
+  function removeImmediate(handle) {
     if (!(handle instanceof Immediate)) return;
     immediates.delete(handle.id);
     handle._destroyed = true;
     handle[refed] = false;
+  }
+  function clearImmediate(handle) {
+    if (!(handle instanceof Immediate)) return;
+    removeImmediate(handle);
+    destroyTimer(handle);
   }
   function enroll(timer, msecs) {
     if (typeof msecs !== 'number') throw Object.assign(new TypeError('msecs must be a number'), { code: 'ERR_INVALID_ARG_TYPE' });
@@ -127,6 +144,7 @@
     removeTimeout(id);
     timer._idleTimeout = -1;
     timer._destroyed = true;
+    destroyTimer(timer);
   }
   function activate(timer, keepAlive) {
     if (!(timer._idleTimeout >= 0) || !Number.isFinite(timer._idleTimeout)) return;
@@ -148,12 +166,14 @@
   };
   const nextTick = (callback, ...args) => {
     validateCallback(callback);
-    ticks.push(() => callback(...args));
+    ticks.push({ resource: asyncHooks.init('TickObject', {}), callback, args });
   };
 
   const { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
     validateAbortOptions, abortError, setWebEvents, installFileStreams } =
-    makeBuiltins(host, argv, timers, nextTick);
+    makeBuiltins(host, argv, timers, nextTick, execArgv);
+  const asyncHooks = makeAsyncHooks(host, process, invalidArgumentValue);
+  builtins.async_hooks = asyncHooks.builtin;
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
   process.getActiveResourcesInfo = () => [
@@ -231,6 +251,28 @@
   }
   timerPromises.scheduler = new Scheduler(schedulerToken);
   builtins['timers/promises'] = timers.promises = timerPromises;
+  for (const name of ['setTimeout', 'setImmediate']) {
+    Object.defineProperty(timers[name], builtins.util.promisify.custom, { value: timerPromises[name] });
+  }
+
+  const EventEmitter = builtins.events;
+  const { AsyncResource } = asyncHooks.builtin;
+  EventEmitter.EventEmitterAsyncResource = class EventEmitterAsyncResource extends EventEmitter {
+    #resource;
+    constructor(options = {}) {
+      if (typeof options === 'string') options = { name: options };
+      super(options);
+      const { name = new.target.name } = options;
+      this.#resource = new AsyncResource(name, options);
+      this.#resource.eventEmitter = this;
+    }
+    emit(...args) { return this.#resource.runInAsyncScope(super.emit, this, ...args); }
+    emitDestroy() { this.#resource.emitDestroy(); }
+    get asyncId() { return this.#resource.asyncId(); }
+    get triggerAsyncId() { return this.#resource.triggerAsyncId(); }
+    get asyncResource() { return this.#resource; }
+  };
+
   installStreams();
   installNodeStreams(builtins, web.kResistStopPropagation);
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
@@ -419,7 +461,8 @@
 
   return function step(operation, name, referrer) {
     if (operation === 'rejection') {
-      return process.listenerCount('unhandledRejection') > 0 && process.emit('unhandledRejection', name, referrer);
+      return asyncHooks.runRejection(referrer, () =>
+        process.listenerCount('unhandledRejection') > 0 && process.emit('unhandledRejection', name, referrer));
     }
     switch (operation) {
       case 'preload': {
@@ -436,13 +479,21 @@
       case 'importCommonJS': return load(name, undefined, false);
     }
     if (microtaskFailed) throw microtaskError;
+    if (operation === 'destroyAsyncResources') return asyncHooks.flushDestroy();
     if (operation === 'beforeExit') { invoke(process.emit, process, ['beforeExit', process.exitCode ?? 0]); return; }
     if (operation === 'exit') {
       testBuiltin.check();
       return finishExit();
     }
     if (operation === 'ticks') {
-      for (let i = 0; i < ticks.length; ++i) invoke(ticks[i], undefined, []);
+      for (let i = 0; i < ticks.length; ++i) {
+        const { resource, callback, args } = ticks[i];
+        try {
+          asyncHooks.run(resource, invoke, undefined, [callback, undefined, args]);
+        } finally {
+          asyncHooks.destroy(resource);
+        }
+      }
       ticks.length = 0;
       return;
     }
@@ -451,8 +502,13 @@
     while (immediateIndex < immediateBatch.length) {
       const immediate = immediateBatch[immediateIndex++];
       if (immediate._destroyed) continue;
-      clearImmediate(immediate);
-      invoke(immediate.callback, immediate, immediate.args);
+      removeImmediate(immediate);
+      try {
+        asyncHooks.run(timerResources.get(immediate), invoke, undefined,
+          [immediate.callback, immediate, immediate.args]);
+      } finally {
+        destroyTimer(immediate);
+      }
       return 0;
     }
     immediateBatch = [];
@@ -465,16 +521,20 @@
       const first = pending.get(firstId);
       const { timer } = first;
       try {
-        if (timer._onTimeout) Reflect.apply(timer._onTimeout, timer, timer.args ?? []);
-      } catch (error) {
-        dispatchUncaught(error);
+        if (timer._onTimeout) {
+          asyncHooks.run(timerResources.get(timer), invoke, undefined,
+            [timer._onTimeout, timer, timer.args ?? []]);
+        }
       } finally {
         if (pending.get(firstId) === first) {
           removeTimeout(firstId);
           if (timer._repeat && timer._idleTimeout >= 0 && timer._onTimeout) {
             timer._idleTimeout = timer._repeat;
             queueTimeout(timer, firstId, timer._repeat);
-          } else timer._destroyed = true;
+          } else {
+            timer._destroyed = true;
+            destroyTimer(timer);
+          }
         }
       }
       return 0;
