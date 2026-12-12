@@ -442,16 +442,22 @@ server.finished.then(() => clearTimeout(watchdog));
 
 #[test]
 fn oden_serve_aborts_when_client_resets_an_unread_upload() {
-    check_oden_serve_aborts_unread_upload(b"Content-Length: 65536", &[b'a'; 16384], true);
+    check_oden_serve_truncated_upload(b"Content-Length: 65536", &[b'a'; 16384], true, false);
 }
 
 #[test]
 fn oden_serve_aborts_when_fin_truncates_an_unread_upload() {
-    check_oden_serve_aborts_unread_upload(b"Content-Length: 65536", &[b'a'; 16384], false);
-    check_oden_serve_aborts_unread_upload(b"Transfer-Encoding: chunked", b"3\r\nabc\r\n", false);
+    check_oden_serve_truncated_upload(b"Content-Length: 65536", &[b'a'; 16384], false, false);
+    check_oden_serve_truncated_upload(b"Transfer-Encoding: chunked", b"3\r\nabc\r\n", false, false);
 }
 
-fn check_oden_serve_aborts_unread_upload(framing: &[u8], data: &[u8], reset: bool) {
+#[test]
+fn oden_serve_request_text_rejects_after_truncated_upload() {
+    check_oden_serve_truncated_upload(b"Content-Length: 65536", &[b'a'; 16384], false, true);
+    check_oden_serve_truncated_upload(b"Transfer-Encoding: chunked", b"3\r\nabc\r\n", false, true);
+}
+
+fn check_oden_serve_truncated_upload(framing: &[u8], data: &[u8], reset: bool, read: bool) {
     use std::{
         io::{BufRead, BufReader, Write},
         net::TcpStream,
@@ -463,16 +469,21 @@ fn check_oden_serve_aborts_unread_upload(framing: &[u8], data: &[u8], reset: boo
     fixture.write(
         "main.js",
         r#"
+const read = process.argv[2] === 'read';
 const watchdog = setTimeout(() => { throw new Error('client disconnect was not detected'); }, 3000).unref();
 const server = Oden.serve({
   port: 0,
   onListen({ port }) { console.log(port); },
   async fetch(request) {
     const aborted = new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+    const bodyResult = read ? request.text().then(() => 'resolved', (error) => error.name) : null;
     server.stop();
     console.log('waiting for abort');
-    await aborted;
-    console.log('aborted');
+    if (read) console.log(await bodyResult);
+    else {
+      await aborted;
+      console.log('aborted');
+    }
     return new Response(null);
   },
 });
@@ -482,6 +493,7 @@ server.finished.then(() => clearTimeout(watchdog));
     let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
         .current_dir(&fixture.0)
         .arg("main.js")
+        .arg(if read { "read" } else { "wait" })
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
@@ -508,7 +520,14 @@ server.finished.then(() => clearTimeout(watchdog));
     line.clear();
     output.read_line(&mut line).unwrap();
     assert!(child.wait().unwrap().success());
-    assert_eq!(line, "aborted\n");
+    if read {
+        assert!(
+            matches!(line.trim_end(), "AbortError" | "TypeError"),
+            "{line:?}"
+        );
+    } else {
+        assert_eq!(line, "aborted\n");
+    }
 }
 
 #[test]

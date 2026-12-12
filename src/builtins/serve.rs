@@ -70,13 +70,14 @@ struct Exchange {
 struct Upload {
     body: Mutex<UploadBody>,
     discard: CancellationToken,
+    disconnected: CancellationToken,
 }
 
 #[derive(Default)]
 struct UploadBody {
     incoming: Option<Incoming>,
     buffered: VecDeque<Bytes>,
-    failed: bool,
+    error: Option<String>,
 }
 
 impl Upload {
@@ -97,7 +98,7 @@ impl Upload {
                 }
                 Some(Err(error)) => {
                     body.incoming = None;
-                    body.failed = true;
+                    body.error = Some(error.to_string());
                     return Err(io::Error::other(error));
                 }
                 None => body.incoming = None,
@@ -108,13 +109,16 @@ impl Upload {
 
     async fn read(&self) -> io::Result<Option<Vec<u8>>> {
         let mut body = self.body.lock().await;
-        if self.discard.is_cancelled() {
-            return Ok(None);
+        if let Some(error) = &body.error {
+            return Err(io::Error::other(error.clone()));
         }
         let chunk = match body.buffered.pop_front() {
             Some(chunk) => Some(chunk),
             None => self.frame(&mut body).await?,
         };
+        if self.discard.is_cancelled() || self.disconnected.is_cancelled() {
+            return Err(io::Error::other("Request body is closed"));
+        }
         Ok(chunk.map(|chunk| chunk.to_vec()))
     }
 
@@ -124,13 +128,14 @@ impl Upload {
         while let Ok(Some(chunk)) = self.frame(&mut body).await {
             body.buffered.push_back(chunk);
         }
-        !body.failed
+        body.error.is_none()
     }
 
     fn discard(&self) {
         self.discard.cancel();
         if let Ok(mut body) = self.body.try_lock() {
-            *body = UploadBody::default();
+            body.incoming = None;
+            body.buffered.clear();
         }
     }
 }
@@ -217,6 +222,7 @@ async fn exchange(
                     ..UploadBody::default()
                 }),
                 discard: CancellationToken::new(),
+                disconnected: disconnected.clone(),
             })
         });
     let (send, recv) = oneshot::channel();
@@ -442,7 +448,13 @@ fn finish_upload<'s>(
     Some(match chunk {
         Ok(Some(chunk)) => Ok(byte_array(scope, chunk)?),
         Ok(None) => Ok(v8::null(scope).into()),
-        Err(error) => Err(exception(scope, &error.to_string())),
+        Err(error) => {
+            let message = js_string(scope, &error.to_string());
+            Err(v8::Exception::type_error(
+                scope,
+                message.try_into().unwrap(),
+            ))
+        }
     })
 }
 
@@ -605,7 +617,7 @@ pub fn dispatch<'s>(
                 async move {
                     match upload {
                         Some(upload) => upload.read().await,
-                        None => Ok(None),
+                        None => Err(io::Error::other("Request body is closed")),
                     }
                 },
                 finish_upload,
@@ -646,7 +658,28 @@ pub fn dispatch<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, CancellationToken, Listener, Mutex, Servers, mpsc};
+    use super::{Arc, CancellationToken, Listener, Mutex, Servers, Upload, UploadBody, mpsc};
+
+    #[tokio::test]
+    async fn upload_read_rejects_after_eof_watcher_observes_failure() {
+        let upload = Upload {
+            body: Mutex::new(UploadBody {
+                error: Some("unexpected EOF".into()),
+                ..UploadBody::default()
+            }),
+            discard: CancellationToken::new(),
+            disconnected: CancellationToken::new(),
+        };
+        assert_eq!(
+            upload.read().await.unwrap_err().to_string(),
+            "unexpected EOF"
+        );
+        upload.discard();
+        assert_eq!(
+            upload.read().await.unwrap_err().to_string(),
+            "unexpected EOF"
+        );
+    }
 
     #[test]
     fn ids_cross_u32_max_and_skip_live_listeners_when_wrapping() {
