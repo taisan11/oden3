@@ -248,6 +248,31 @@ fn async_local_storage_scope_preserves_other_stores_on_disposal() {
 }
 
 #[test]
+fn async_hooks_can_cancel_an_immediate_during_init() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { createHook } = require('node:async_hooks');
+      let immediateId;
+      let destroys = 0;
+      const hook = createHook({
+        init(id, type, trigger, resource) {
+          if (type !== 'Immediate') return;
+          immediateId = id;
+          clearImmediate(resource);
+        },
+        destroy(id) { if (id === immediateId) destroys++; },
+      }).enable();
+      setImmediate(() => assert.fail('cancelled callback ran'));
+      setTimeout(() => {
+        assert.strictEqual(destroys, 1);
+        hook.disable();
+      }, 5);
+      "#,
+    );
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

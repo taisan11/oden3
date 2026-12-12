@@ -87,8 +87,13 @@
       super();
       this.callback = callback;
       this.args = args;
-      timerResources.set(this, asyncHooks.init('Immediate', this));
-      immediates.set(this.id, this);
+      const resource = asyncHooks.init('Immediate', this);
+      if (this._destroyed) {
+        asyncHooks.destroy(resource);
+      } else {
+        timerResources.set(this, resource);
+        immediates.set(this.id, this);
+      }
     }
     ref() { if (!this._destroyed) super.ref(); return this; }
     [Symbol.dispose]() { clearImmediate(this); }
