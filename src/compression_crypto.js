@@ -39,7 +39,6 @@
     #hmac;
     constructor(name, options, key) {
       super(options);
-      if (this.destroyed) return;
       this.#hmac = key !== undefined;
       this.#id = cryptoCall('new', algorithm(name), key);
       if (this.#id === null) throw codeError(Error, 'ERR_CRYPTO_INVALID_DIGEST', 'Digest method not supported');
@@ -73,10 +72,6 @@
       let value;
       try { value = this.digest(); } catch (error) { return callback(error); }
       callback(null, value);
-    }
-    _destroy(error, callback) {
-      if (#id in this) this.#dispose();
-      callback(error);
     }
   }
   function randomBytes(size, callback) {

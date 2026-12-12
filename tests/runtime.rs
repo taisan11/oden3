@@ -1597,6 +1597,13 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
           assert.strictEqual(error.code, 'ABORT_ERR');
           assert.strictEqual(error.cause, reason);
         }
+        for (const [stream, expected] of [
+          [aborted[1], 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb'],
+          [aborted[2], '780c3db4ce3de5b9e55816fba98f590631d96c075271b26976238d5f4444219b'],
+        ]) {
+          assert.strictEqual(stream.destroyed, true);
+          assert.strictEqual(stream.update('a').digest('hex'), expected);
+        }
         console.log('crypto and compression ok');
       })();
     "#,
