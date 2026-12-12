@@ -136,6 +136,9 @@ pub(crate) struct Runtime {
     vm: builtins::vm::Vm,
     workers: builtins::worker_threads::Workers,
     crypto: builtins::crypto::Crypto,
+    dgram: builtins::dgram::Dgram,
+    dns: builtins::dns::Dns,
+    net: builtins::net::Net,
     zlib: builtins::zlib::Zlib,
     modules: esm::Modules,
     children: std::collections::HashMap<u32, subprocess::Process>,
@@ -214,6 +217,9 @@ pub(crate) fn run_isolate(
         vm: Default::default(),
         workers: Default::default(),
         crypto: Default::default(),
+        dgram: Default::default(),
+        dns: Default::default(),
+        net: Default::default(),
         zlib: Default::default(),
         modules: esm::Modules::default(),
         children: Default::default(),
@@ -388,6 +394,9 @@ fn run(
     let source = v8::String::new(scope, include_str!("async_hooks.js"))?;
     let origin = crate::origin(scope, "oden3:async_hooks", false)?;
     let async_hooks = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("network.js"))?;
+    let origin = crate::origin(scope, "oden3:network", false)?;
+    let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -411,6 +420,7 @@ fn run(
             async_hooks,
             js_exec_args.into(),
             serve,
+            network,
         ],
     )?)
     .ok()?;
@@ -528,7 +538,7 @@ fn run(
         let is_worker = !scope.get_slot::<Runtime>().unwrap().is_main_thread;
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
         let io = &mut scope.get_slot_mut::<Runtime>().unwrap().io;
-        if io.is_pending() {
+        if io.is_pending() || (timeout.is_some() && io.is_any_pending()) {
             let io_timeout = if is_worker {
                 Some(timeout.map_or(Duration::from_millis(20), |t| {
                     t.min(Duration::from_millis(20))

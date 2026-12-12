@@ -1669,7 +1669,7 @@ fn node_main_preload_bootstraps_common_without_mocking_test_imports() {
       assert.strictEqual(typeof common.hasIPv6, 'boolean');
       common.mustCall(() => {})();
       common.mustNotCall();
-      assert.throws(() => require('node:net'), { code: 'ERR_UNKNOWN_BUILTIN_MODULE' });
+      assert.strictEqual(typeof require('node:net').createConnection, 'function');
       assert.strictEqual(require('node:worker_threads').isMainThread, true);
       const previous = process.umask(0o077);
       assert.strictEqual(previous, 0o022);
@@ -3785,5 +3785,107 @@ fn buffer_inspect_and_assert_compatibility() {
     assert_eq!(
         stdout(&output),
         "{ '1st': 'a', nested: [ 1, 2 ] } Map(1) { 1 => Set(1) { 2 } }\n"
+    );
+}
+
+#[test]
+fn network_dns_dgram_ipc_and_tls_basics() {
+    let f = Fixture::new();
+    f.write(
+        "ipc-child.js",
+        r#"
+        process.on('message', (msg) => {
+          process.send({ echo: msg.value + 1 });
+          process.disconnect();
+        });
+        process.send({ ready: true });
+        "#,
+    );
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const net = require('node:net');
+      const dgram = require('node:dgram');
+      const dns = require('node:dns');
+      const https = require('node:https');
+      const os = require('node:os');
+      const cp = require('node:child_process');
+      const path = require('node:path');
+
+      // os.networkInterfaces
+      const ifaces = os.networkInterfaces();
+      assert.strictEqual(typeof ifaces, 'object');
+
+      // dns.lookup for literal IP and result order
+      dns.setDefaultResultOrder('ipv4first');
+      assert.strictEqual(dns.getDefaultResultOrder(), 'ipv4first');
+      dns.lookup('127.0.0.1', (err, addr, fam) => {
+        assert.ifError(err);
+        assert.strictEqual(addr, '127.0.0.1');
+        assert.strictEqual(fam, 4);
+      });
+
+      // TCP echo via node:net
+      const tcpServer = net.createServer((sock) => {
+        sock.on('data', (chunk) => sock.end(chunk));
+      });
+      tcpServer.listen(0, '127.0.0.1', () => {
+        const client = net.createConnection({ host: '127.0.0.1', port: tcpServer.address().port });
+        const chunks = [];
+        client.on('data', (c) => chunks.push(c));
+        client.on('end', () => {
+          assert.strictEqual(Buffer.concat(chunks).toString(), 'ping');
+          tcpServer.close();
+        });
+        client.write('ping');
+      });
+
+      // UDP echo via node:dgram
+      const udpServer = dgram.createSocket('udp4');
+      udpServer.on('message', (msg, rinfo) => {
+        assert.strictEqual(msg.toString(), 'hello-udp');
+        udpServer.close();
+      });
+      udpServer.bind(0, '127.0.0.1', () => {
+        const udpClient = dgram.createSocket('udp4');
+        udpClient.send('hello-udp', udpServer.address().port, '127.0.0.1', (err) => {
+          assert.ifError(err);
+          udpClient.close();
+        });
+      });
+
+      // fork IPC
+      const child = cp.fork(path.join(process.cwd(), 'ipc-child.js'));
+      let sawEcho = false;
+      child.on('message', (msg) => {
+        if (msg.ready) child.send({ value: 41 });
+        if (msg.echo !== undefined) {
+          assert.strictEqual(msg.echo, 42);
+          sawEcho = true;
+        }
+      });
+      child.on('exit', (code) => {
+        assert.strictEqual(code, 0);
+        assert.strictEqual(sawEcho, true);
+      });
+
+      // https tlsClientError when server has no cert
+      const tlsServer = https.createServer();
+      let sawTlsErr = false;
+      tlsServer.on('tlsClientError', (err, sock) => {
+        assert.ok(err);
+        assert.ok(sock.localPort > 0);
+        assert.ok(sock.remotePort > 0);
+        sawTlsErr = true;
+      });
+      tlsServer.listen(0, '127.0.0.1', () => {
+        const req = https.request({ hostname: '127.0.0.1', port: tlsServer.address().port });
+        req.on('error', () => {
+          assert.strictEqual(sawTlsErr, true);
+          tlsServer.close();
+        });
+        req.end();
+      });
+    "#,
     );
 }

@@ -20,7 +20,7 @@ pub struct Jobs {
     runtime: runtime::Runtime,
     sender: mpsc::UnboundedSender<(usize, Settle)>,
     receiver: mpsc::UnboundedReceiver<(usize, Settle)>,
-    promises: HashMap<usize, Global<PromiseResolver>>,
+    promises: HashMap<usize, (Global<PromiseResolver>, bool)>,
     next_id: usize,
 }
 
@@ -44,10 +44,20 @@ impl Jobs {
         resolver: Global<PromiseResolver>,
         job: impl Future<Output = T> + Send + 'static,
         finish: Finish<T>,
-    ) {
+    ) -> usize {
+        self.submit_with_ref(resolver, true, job, finish)
+    }
+
+    pub fn submit_with_ref<T: Send + 'static>(
+        &mut self,
+        resolver: Global<PromiseResolver>,
+        refed: bool,
+        job: impl Future<Output = T> + Send + 'static,
+        finish: Finish<T>,
+    ) -> usize {
         let id = self.next_id;
         self.next_id += 1;
-        self.promises.insert(id, resolver);
+        self.promises.insert(id, (resolver, refed));
         let sender = self.sender.clone();
         self.runtime.spawn(async move {
             let result = job.await;
@@ -60,6 +70,17 @@ impl Jobs {
             });
             let _ = sender.send((id, settle));
         });
+        id
+    }
+
+    pub fn set_ref(&mut self, id: usize, refed: bool) {
+        if let Some(entry) = self.promises.get_mut(&id) {
+            entry.1 = refed;
+        }
+    }
+
+    pub fn handle(&self) -> runtime::Handle {
+        self.runtime.handle().clone()
     }
 
     pub fn enter(&self) -> runtime::EnterGuard<'_> {
@@ -71,6 +92,10 @@ impl Jobs {
     }
 
     pub fn is_pending(&self) -> bool {
+        self.promises.values().any(|(_, refed)| *refed)
+    }
+
+    pub fn is_any_pending(&self) -> bool {
         !self.promises.is_empty()
     }
 
@@ -79,14 +104,15 @@ impl Jobs {
     }
 
     pub fn ready(&mut self) -> Option<Completion> {
-        if !self.is_pending() {
+        if !self.is_any_pending() {
             return None;
         }
         if self.receiver.is_empty() {
             self.poll();
         }
         let (id, settle) = self.receiver.try_recv().ok()?;
-        Some(Completion(self.promises.remove(&id)?, settle))
+        let (resolver, _) = self.promises.remove(&id)?;
+        Some(Completion(resolver, settle))
     }
 
     pub fn wait(&mut self, timeout: Option<Duration>) -> Option<Completion> {
@@ -97,6 +123,7 @@ impl Jobs {
                 self.receiver.recv().await
             }
         })?;
-        Some(Completion(self.promises.remove(&id)?, settle))
+        let (resolver, _) = self.promises.remove(&id)?;
+        Some(Completion(resolver, settle))
     }
 }

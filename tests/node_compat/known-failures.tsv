@@ -29,7 +29,7 @@ node	node/parallel/test-buffer-tostring-rangeerror.js	platform-or-upstream-skip	
 node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
-node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
+node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	behavior-mismatch	Error: Unhandled error: undefined
 node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
@@ -82,7 +82,6 @@ node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstrea
 node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-process-available-memory.js	missing-api	TypeError: process.availableMemory is not a function
 node	node/parallel/test-process-beforeexit-throw-exit.js	behavior-mismatch	exit status: 1:
-node	node/parallel/test-process-beforeexit.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding-util.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
@@ -107,17 +106,16 @@ node	node/parallel/test-process-execve-abort.js	missing-api	AssertionError:
 node	node/parallel/test-process-execve-on-exit.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve-permission-fail.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve-permission-granted.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-socket.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-execve-socket.js	behavior-mismatch	Error: listen EADDRINUSE
 node	node/parallel/test-process-execve-validation.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-exit-code-validation.js	missing-api	TypeError: debuglog is not a function
 node	node/parallel/test-process-exit-code.js	missing-api	TypeError: require(...).debuglog is not a function
 node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
-node	node/parallel/test-process-external-stdio-close.js	missing-api	TypeError: child.send is not a function
 node	node/parallel/test-process-features.js	behavior-mismatch	TypeError: Cannot convert undefined or null to object
-node	node/parallel/test-process-getactivehandles.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-getactivehandles.js	missing-api	TypeError: process._getActiveHandles is not a function
 node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: process._getActiveRequests is not a function
-node	node/parallel/test-process-getactiveresources-track-active-handles.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-process-getactiveresources-track-active-handles.js	behavior-mismatch	AssertionError: 0 strictEqual 16
 node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
 node	node/parallel/test-process-initgroups.js	missing-api	TypeError: process.initgroups is not a function
 node	node/parallel/test-process-kill-null.js	missing-api	TypeError: process.kill is not a function
@@ -157,7 +155,7 @@ node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
 node	node/parallel/test-timers-active.js	behavior-mismatch	AssertionError: undefined == true
 node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-timers-immediate-queue-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
+node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	AssertionError: 0 strictEqual 1
 node	node/parallel/test-timers-interval-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-timers-linked-list.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/linkedlist' from
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
@@ -167,12 +165,11 @@ node	node/parallel/test-timers-now.js	missing-builtin-or-dependency	Error: Canno
 node	node/parallel/test-timers-ordering.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-timers-process-tampering.js	upstream-harness	TypeError: common.allowGlobals is not a function
 node	node/parallel/test-timers-refresh.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/timers' from
-node	node/parallel/test-timers-reset-process-domain-on-throw.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
+node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	AssertionError: undefined strictEqual
 node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js	upstream-harness	TypeError: common.platformTimeout is not a function
-node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
+node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js	missing-builtin-or-dependency	Error: Cannot find module '../common/countdown' from
 node	node/parallel/test-timers-timeout-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-timers-unrefd-interval-still-fires.js	upstream-harness	TypeError: common.platformTimeout is not a function
-node	node/parallel/test-timers-unrefed-in-callback.js	missing-builtin-or-dependency	Error: Cannot find module 'net' from
 node	node/parallel/test-url-format.js	behavior-mismatch	AssertionError: wonky format
 node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/url' from
 node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function

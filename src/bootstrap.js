@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv, makeServe) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, execArgv, makeServe, installNetwork) {
   'use strict';
 
   const ticks = [];
@@ -538,6 +538,17 @@
             this.emit('response', res);
           },
           (err) => {
+            if (err && typeof err.message === 'string') {
+              if (/temporary failure in name resolution|try again/i.test(err.message)) {
+                err.code = 'EAI_AGAIN';
+                err.syscall = 'getaddrinfo';
+                err.hostname = this._host;
+              } else if (/name or service not known|nodename nor servname|no address associated|name does not resolve/i.test(err.message)) {
+                err.code = 'ENOTFOUND';
+                err.syscall = 'getaddrinfo';
+                err.hostname = this._host;
+              }
+            }
             callback(err);
           },
         );
@@ -680,6 +691,7 @@
   Object.defineProperty(globalThis, 'Oden', {
     value: { serve: makeServe(host, web, makeServerRequest) }, writable: true, configurable: true,
   });
+  installNetwork(host, builtins, invalidArgumentValue);
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);
   delete builtins.url.bindSearchParams;

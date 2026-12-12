@@ -24,9 +24,12 @@ fn invoke<'s>(
     let result = match op.as_str() {
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
         "crypto" => return crate::builtins::crypto::dispatch(scope, args),
+        "dgram" => return crate::builtins::dgram::dispatch(scope, args),
+        "dns" => return crate::builtins::dns::dispatch(scope, args),
         "fetch" => return crate::builtins::fetch::dispatch(scope, args),
         "fs" => return crate::builtins::fs::dispatch(scope, args),
         "http" => return crate::builtins::http::dispatch(scope, args),
+        "net" => return crate::builtins::net::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
@@ -347,6 +350,7 @@ fn invoke<'s>(
             let count = std::thread::available_parallelism().map_or(1, usize::from);
             v8::Number::new(scope, count as f64).into()
         }
+        "networkInterfaces" => network_interfaces(scope)?,
         "env" => {
             let entries: Vec<_> = std::env::vars_os()
                 .map(|(key, value)| {
@@ -579,4 +583,148 @@ pub(crate) fn file_error<'s>(
         object.create_data_property(scope, path_key.try_into().unwrap(), path);
     }
     error
+}
+
+fn network_interfaces<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
+    let result = v8::Object::new(scope);
+    #[cfg(unix)]
+    {
+        use std::collections::HashMap;
+        use std::ffi::CStr;
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
+        if unsafe { libc::getifaddrs(&mut ifap) } != 0 {
+            return Some(result.into());
+        }
+        let mut macs: HashMap<String, String> = HashMap::new();
+        #[cfg(target_os = "linux")]
+        {
+            let mut cur = ifap;
+            while !cur.is_null() {
+                let ifa = unsafe { &*cur };
+                if !ifa.ifa_addr.is_null()
+                    && unsafe { (*ifa.ifa_addr).sa_family as i32 } == libc::AF_PACKET
+                {
+                    let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+                        .to_string_lossy()
+                        .into_owned();
+                    let sll = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_ll) };
+                    if sll.sll_halen == 6 {
+                        let a = &sll.sll_addr[..6];
+                        macs.insert(
+                            name,
+                            format!(
+                                "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                                a[0], a[1], a[2], a[3], a[4], a[5]
+                            ),
+                        );
+                    }
+                }
+                cur = ifa.ifa_next;
+            }
+        }
+        let mut groups: HashMap<String, Vec<Local<'s, Value>>> = HashMap::new();
+        let mut order: Vec<String> = Vec::new();
+        let mut cur = ifap;
+        while !cur.is_null() {
+            let ifa = unsafe { &*cur };
+            cur = ifa.ifa_next;
+            if ifa.ifa_addr.is_null() {
+                continue;
+            }
+            let family = unsafe { (*ifa.ifa_addr).sa_family as i32 };
+            if family != libc::AF_INET && family != libc::AF_INET6 {
+                continue;
+            }
+            let name = unsafe { CStr::from_ptr(ifa.ifa_name) }
+                .to_string_lossy()
+                .into_owned();
+            let internal = (ifa.ifa_flags & libc::IFF_LOOPBACK as u32) != 0;
+            let mac = macs
+                .get(&name)
+                .cloned()
+                .unwrap_or_else(|| "00:00:00:00:00:00".to_string());
+            let entry = v8::Object::new(scope);
+            if family == libc::AF_INET {
+                let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let addr = Ipv4Addr::from(u32::from_be(sa.sin_addr.s_addr));
+                let mask = if !ifa.ifa_netmask.is_null() {
+                    let sm = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in) };
+                    Ipv4Addr::from(u32::from_be(sm.sin_addr.s_addr))
+                } else {
+                    Ipv4Addr::new(255, 255, 255, 255)
+                };
+                let prefix = u32::from(mask).count_ones();
+                let addr_str = addr.to_string();
+                let mask_str = mask.to_string();
+                let cidr = format!("{addr_str}/{prefix}");
+                let k = js_string(scope, "address");
+                let v = js_string(scope, &addr_str);
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "netmask");
+                let v = js_string(scope, &mask_str);
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "family");
+                let v = js_string(scope, "IPv4");
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "mac");
+                let v = js_string(scope, &mac);
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "internal");
+                let v = v8::Boolean::new(scope, internal).into();
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "cidr");
+                let v = js_string(scope, &cidr);
+                entry.set(scope, k, v)?;
+            } else {
+                let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
+                let addr = Ipv6Addr::from(sa.sin6_addr.s6_addr);
+                let mask = if !ifa.ifa_netmask.is_null() {
+                    let sm = unsafe { &*(ifa.ifa_netmask as *const libc::sockaddr_in6) };
+                    Ipv6Addr::from(sm.sin6_addr.s6_addr)
+                } else {
+                    Ipv6Addr::from(u128::MAX)
+                };
+                let prefix = u128::from(mask).count_ones();
+                let addr_str = addr.to_string();
+                let mask_str = mask.to_string();
+                let cidr = format!("{addr_str}/{prefix}");
+                let k = js_string(scope, "address");
+                let v = js_string(scope, &addr_str);
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "netmask");
+                let v = js_string(scope, &mask_str);
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "family");
+                let v = js_string(scope, "IPv6");
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "mac");
+                let v = js_string(scope, &mac);
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "internal");
+                let v = v8::Boolean::new(scope, internal).into();
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "scopeid");
+                let v = v8::Integer::new_from_unsigned(scope, sa.sin6_scope_id).into();
+                entry.set(scope, k, v)?;
+                let k = js_string(scope, "cidr");
+                let v = js_string(scope, &cidr);
+                entry.set(scope, k, v)?;
+            }
+            if !groups.contains_key(&name) {
+                order.push(name.clone());
+            }
+            groups.entry(name).or_default().push(entry.into());
+        }
+        unsafe { libc::freeifaddrs(ifap) };
+        for name in order {
+            if let Some(entries) = groups.remove(&name) {
+                let arr = v8::Array::new_with_elements(scope, &entries).into();
+                let k = js_string(scope, &name);
+                result.set(scope, k, arr)?;
+            }
+        }
+    }
+    Some(result.into())
 }
