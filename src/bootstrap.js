@@ -284,44 +284,57 @@
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
   {
-    const vmContexts = new WeakSet();
+    const vmContexts = new WeakMap();
     function parseVmOptions(options) {
-      if (typeof options === 'string') return { filename: options, lineOffset: 0, columnOffset: 0 };
+      if (typeof options === 'string') return { filename: options, lineOffset: 0, columnOffset: 0, timeout: undefined };
       const opts = options && typeof options === 'object' ? options : {};
       return {
         filename: opts.filename ?? 'evalmachine.<anonymous>',
         lineOffset: opts.lineOffset ?? 0,
         columnOffset: opts.columnOffset ?? 0,
+        timeout: opts.timeout,
       };
+    }
+    function ensureContext(contextObject) {
+      let ctxId = vmContexts.get(contextObject);
+      if (ctxId === undefined) {
+        ctxId = host('vm', 'createContext');
+        vmContexts.set(contextObject, ctxId);
+      }
+      return ctxId;
     }
     class Script {
       constructor(code, options) {
         const opts = parseVmOptions(options);
         this._id = host('vm', 'compile', String(code), opts.filename, opts.lineOffset, opts.columnOffset);
       }
-      runInThisContext() {
-        return host('vm', 'run', this._id);
+      runInThisContext(options) {
+        const opts = parseVmOptions(options);
+        return host('vm', 'run', this._id, opts.timeout);
       }
       runInNewContext(contextObject, options) {
         const ctx = contextObject ?? {};
-        vmContexts.add(ctx);
-        return host('vm', 'runInNewContext', this._id, ctx);
+        const ctxId = ensureContext(ctx);
+        const opts = parseVmOptions(options);
+        return host('vm', 'runInContext', this._id, ctxId, ctx, opts.timeout);
       }
       runInContext(contextifiedObject, options) {
-        return host('vm', 'runInNewContext', this._id, contextifiedObject);
+        const ctxId = ensureContext(contextifiedObject);
+        const opts = parseVmOptions(options);
+        return host('vm', 'runInContext', this._id, ctxId, contextifiedObject, opts.timeout);
       }
     }
     builtins.vm = {
       Script,
       createContext(contextObject = {}) {
-        vmContexts.add(contextObject);
+        ensureContext(contextObject);
         return contextObject;
       },
       isContext(object) {
         return object !== null && typeof object === 'object' && vmContexts.has(object);
       },
       runInThisContext(code, options) {
-        return new Script(code, options).runInThisContext();
+        return new Script(code, options).runInThisContext(options);
       },
       runInNewContext(code, contextObject, options) {
         return new Script(code, options).runInNewContext(contextObject, options);
