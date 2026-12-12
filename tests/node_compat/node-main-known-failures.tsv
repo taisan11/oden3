@@ -1,13 +1,6 @@
 # path relative to test/	outcome	reason
-abort/test-abort-fatal-error.js	FAIL	assertion-mismatch
-abort/test-abort-uncaught-exception.js	FAIL	missing-builtin-or-dependency
 abort/test-addon-register-signal-handler.js	FAIL	missing-support-file-or-resolution
 abort/test-addon-uv-handle-leak.js	SKIP	upstream-runtime-skip
-abort/test-http-parser-consume.js	FAIL	missing-builtin-or-dependency
-abort/test-process-abort-exitcode.js	FAIL	assertion-mismatch
-abort/test-signal-handler.js	FAIL	assertion-mismatch
-abort/test-worker-abort-uncaught-exception.js	FAIL	missing-builtin-or-dependency
-abort/test-zlib-invalid-internals-usage.js	FAIL	assertion-mismatch
 async-hooks/test-async-await.js	FAIL	assertion-mismatch
 async-hooks/test-async-exec-resource-http-32060.js	FAIL	missing-builtin-or-dependency
 async-hooks/test-async-exec-resource-http-agent.js	FAIL	missing-builtin-or-dependency

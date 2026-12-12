@@ -283,6 +283,368 @@
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
+  {
+    const vmContexts = new WeakSet();
+    function parseVmOptions(options) {
+      if (typeof options === 'string') return { filename: options, lineOffset: 0, columnOffset: 0 };
+      const opts = options && typeof options === 'object' ? options : {};
+      return {
+        filename: opts.filename ?? 'evalmachine.<anonymous>',
+        lineOffset: opts.lineOffset ?? 0,
+        columnOffset: opts.columnOffset ?? 0,
+      };
+    }
+    class Script {
+      constructor(code, options) {
+        const opts = parseVmOptions(options);
+        this._id = host('vm', 'compile', String(code), opts.filename, opts.lineOffset, opts.columnOffset);
+      }
+      runInThisContext() {
+        return host('vm', 'run', this._id);
+      }
+      runInNewContext(contextObject, options) {
+        const ctx = contextObject ?? {};
+        vmContexts.add(ctx);
+        return host('vm', 'runInNewContext', this._id, ctx);
+      }
+      runInContext(contextifiedObject, options) {
+        return host('vm', 'runInNewContext', this._id, contextifiedObject);
+      }
+    }
+    builtins.vm = {
+      Script,
+      createContext(contextObject = {}) {
+        vmContexts.add(contextObject);
+        return contextObject;
+      },
+      isContext(object) {
+        return object !== null && typeof object === 'object' && vmContexts.has(object);
+      },
+      runInThisContext(code, options) {
+        return new Script(code, options).runInThisContext();
+      },
+      runInNewContext(code, contextObject, options) {
+        return new Script(code, options).runInNewContext(contextObject, options);
+      },
+      runInContext(code, contextifiedObject, options) {
+        return new Script(code, options).runInContext(contextifiedObject, options);
+      },
+    };
+  }
+  {
+    const EventEmitter = builtins.events;
+    class Worker extends EventEmitter {
+      constructor(filename, options = {}) {
+        super();
+        const isEval = Boolean(options && options.eval);
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval);
+        this.threadId = threadId;
+        done.then(([exitCode, errorMessage]) => {
+          if (errorMessage != null) {
+            const err = new Error(errorMessage);
+            if (this.listenerCount('error') > 0) this.emit('error', err);
+          }
+          this.emit('exit', exitCode);
+        });
+      }
+      terminate() {
+        return Promise.resolve(0);
+      }
+    }
+    builtins.worker_threads = {
+      Worker,
+      isMainThread: host('workerThreads', 'isMainThread'),
+      threadId: host('workerThreads', 'threadId'),
+      parentPort: null,
+      workerData: undefined,
+    };
+  }
+  {
+    const EventEmitter = builtins.events;
+    const { Readable, Writable } = builtins.stream;
+    const STATUS_CODES = {
+      200: 'OK', 201: 'Created', 204: 'No Content', 301: 'Moved Permanently',
+      302: 'Found', 304: 'Not Modified', 400: 'Bad Request', 401: 'Unauthorized',
+      403: 'Forbidden', 404: 'Not Found', 405: 'Method Not Allowed',
+      500: 'Internal Server Error', 502: 'Bad Gateway', 503: 'Service Unavailable',
+    };
+    function parseHeaders(lines) {
+      const headers = {};
+      const rawHeaders = [];
+      for (const line of lines) {
+        const idx = line.indexOf(':');
+        if (idx <= 0) continue;
+        const name = line.slice(0, idx).trim();
+        const value = line.slice(idx + 1).trim();
+        rawHeaders.push(name, value);
+        const key = name.toLowerCase();
+        headers[key] = headers[key] === undefined ? value : headers[key] + ', ' + value;
+      }
+      return { headers, rawHeaders };
+    }
+    class IncomingMessage extends Readable {
+      constructor(rawBytes, isResponse) {
+        super({ read() {} });
+        const buf = Buffer.from(rawBytes);
+        const sep = buf.indexOf('\r\n\r\n');
+        const headText = (sep >= 0 ? buf.subarray(0, sep) : buf).toString('latin1');
+        const body = sep >= 0 ? buf.subarray(sep + 4) : Buffer.alloc(0);
+        const lines = headText.split('\r\n');
+        const first = lines[0] || '';
+        const { headers, rawHeaders } = parseHeaders(lines.slice(1));
+        this.headers = headers;
+        this.rawHeaders = rawHeaders;
+        this.httpVersion = '1.1';
+        if (isResponse) {
+          const match = /^HTTP\/(\S+)\s+(\d+)\s*(.*)$/.exec(first);
+          this.httpVersion = match ? match[1] : '1.1';
+          this.statusCode = match ? Number(match[2]) : 200;
+          this.statusMessage = match ? match[3] : '';
+        } else {
+          const parts = first.split(' ');
+          this.method = parts[0] || 'GET';
+          this.url = parts[1] || '/';
+          this.httpVersion = (parts[2] || 'HTTP/1.1').replace(/^HTTP\//, '');
+        }
+        if (body.length > 0) this.push(body);
+        this.push(null);
+      }
+    }
+    class ServerResponse extends Writable {
+      constructor(streamId) {
+        super();
+        this._streamId = streamId;
+        this.statusCode = 200;
+        this.statusMessage = undefined;
+        this._headers = new Map();
+        this._chunks = [];
+        this.headersSent = false;
+      }
+      setHeader(name, value) {
+        this._headers.set(String(name).toLowerCase(), [String(name), String(value)]);
+        return this;
+      }
+      getHeader(name) {
+        return this._headers.get(String(name).toLowerCase())?.[1];
+      }
+      removeHeader(name) {
+        this._headers.delete(String(name).toLowerCase());
+      }
+      writeHead(statusCode, statusMessage, headers) {
+        if (typeof statusMessage === 'object' && statusMessage !== null) {
+          headers = statusMessage;
+          statusMessage = undefined;
+        }
+        this.statusCode = statusCode;
+        if (statusMessage !== undefined) this.statusMessage = statusMessage;
+        if (headers) {
+          for (const [k, v] of Object.entries(headers)) this.setHeader(k, v);
+        }
+        return this;
+      }
+      _write(chunk, encoding, callback) {
+        this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+        callback();
+      }
+      _final(callback) {
+        const body = Buffer.concat(this._chunks);
+        const statusMsg = this.statusMessage ?? STATUS_CODES[this.statusCode] ?? 'OK';
+        if (!this._headers.has('content-length')) this.setHeader('Content-Length', body.length);
+        if (!this._headers.has('connection')) this.setHeader('Connection', 'close');
+        let head = `HTTP/1.1 ${this.statusCode} ${statusMsg}\r\n`;
+        for (const [name, value] of this._headers.values()) head += `${name}: ${value}\r\n`;
+        head += '\r\n';
+        this.headersSent = true;
+        const payload = Buffer.concat([Buffer.from(head, 'latin1'), body]);
+        host('http', 'respond', this._streamId, payload).then(() => callback(), (err) => callback(err));
+      }
+    }
+    class ClientRequest extends Writable {
+      constructor(options, cb) {
+        super();
+        const opts = typeof options === 'string' || options instanceof builtins.url.URL
+          ? builtins.url.urlToHttpOptions(new builtins.url.URL(String(options)))
+          : { ...(options || {}) };
+        this._host = opts.hostname || opts.host || '127.0.0.1';
+        this._port = Number(opts.port || 80);
+        this._method = (opts.method || 'GET').toUpperCase();
+        this._path = opts.path || '/';
+        this._headers = new Map();
+        if (opts.headers) {
+          for (const [k, v] of Object.entries(opts.headers)) {
+            this._headers.set(k.toLowerCase(), [k, String(v)]);
+          }
+        }
+        this._chunks = [];
+        this.parser = {
+          consume(input) {
+            if (typeof input !== 'object' || input === null) {
+              host('http', 'parserConsumeAbort');
+            }
+          },
+        };
+        if (typeof cb === 'function') this.once('response', cb);
+      }
+      setHeader(name, value) {
+        this._headers.set(String(name).toLowerCase(), [String(name), String(value)]);
+      }
+      _write(chunk, encoding, callback) {
+        this._chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+        callback();
+      }
+      _final(callback) {
+        const body = Buffer.concat(this._chunks);
+        if (!this._headers.has('host')) this.setHeader('Host', `${this._host}:${this._port}`);
+        if (!this._headers.has('connection')) this.setHeader('Connection', 'close');
+        if (body.length > 0 && !this._headers.has('content-length')) {
+          this.setHeader('Content-Length', body.length);
+        }
+        let head = `${this._method} ${this._path} HTTP/1.1\r\n`;
+        for (const [name, value] of this._headers.values()) head += `${name}: ${value}\r\n`;
+        head += '\r\n';
+        const payload = Buffer.concat([Buffer.from(head, 'latin1'), body]);
+        host('http', 'request', this._host, this._port, payload).then(
+          (raw) => {
+            callback();
+            const res = new IncomingMessage(raw, true);
+            this.emit('response', res);
+          },
+          (err) => {
+            callback(err);
+          },
+        );
+      }
+    }
+    class Server extends EventEmitter {
+      constructor(requestListener) {
+        super();
+        this._id = null;
+        this._address = null;
+        this._closed = false;
+        if (typeof requestListener === 'function') this.on('request', requestListener);
+      }
+      listen(port, hostArg, callback) {
+        let listenPort = 0;
+        let listenHost = '127.0.0.1';
+        let cb;
+        if (typeof port === 'object' && port !== null) {
+          listenPort = port.port ?? 0;
+          listenHost = port.host ?? '127.0.0.1';
+          cb = typeof hostArg === 'function' ? hostArg : callback;
+        } else {
+          if (typeof port === 'function') cb = port;
+          else {
+            listenPort = port ?? 0;
+            if (typeof hostArg === 'function') cb = hostArg;
+            else {
+              if (typeof hostArg === 'string') listenHost = hostArg;
+              cb = callback;
+            }
+          }
+        }
+        if (typeof cb === 'function') this.once('listening', cb);
+        const [id, address, family, boundPort] = host('http', 'listen', listenHost, listenPort);
+        this._id = id;
+        this._address = { address, family, port: boundPort };
+        this._closed = false;
+        const acceptLoop = () => {
+          if (this._closed || this._id === null) return;
+          const p = host('http', 'accept', this._id);
+          if (!p) return;
+          p.then((accepted) => {
+            if (!accepted || this._closed) return;
+            const [streamId, rawReq] = accepted;
+            const req = new IncomingMessage(rawReq, false);
+            const res = new ServerResponse(streamId);
+            this.emit('request', req, res);
+            acceptLoop();
+          }, (err) => {
+            if (!this._closed) this.emit('error', err);
+          });
+        };
+        acceptLoop();
+        process.nextTick(() => this.emit('listening'));
+        return this;
+      }
+      address() {
+        return this._address;
+      }
+      close(cb) {
+        if (typeof cb === 'function') this.once('close', cb);
+        if (!this._closed) {
+          this._closed = true;
+          if (this._id !== null) {
+            host('http', 'closeServer', this._id);
+            this._id = null;
+          }
+          process.nextTick(() => this.emit('close'));
+        }
+        return this;
+      }
+    }
+    function request(urlOrOpts, options, cb) {
+      if (typeof options === 'function') {
+        cb = options;
+        options = undefined;
+      }
+      if (options && (typeof urlOrOpts === 'string' || urlOrOpts instanceof builtins.url.URL)) {
+        const parsed = builtins.url.urlToHttpOptions(new builtins.url.URL(String(urlOrOpts)));
+        return new ClientRequest({ ...parsed, ...options }, cb);
+      }
+      return new ClientRequest(urlOrOpts, cb);
+    }
+    function get(urlOrOpts, options, cb) {
+      const req = request(urlOrOpts, options, cb);
+      req.end();
+      return req;
+    }
+    builtins.http = {
+      Server, IncomingMessage, ServerResponse, ClientRequest, STATUS_CODES,
+      METHODS: ['DELETE', 'GET', 'HEAD', 'OPTIONS', 'PATCH', 'POST', 'PUT'],
+      createServer(options, requestListener) {
+        if (typeof options === 'function') return new Server(options);
+        return new Server(requestListener);
+      },
+      request,
+      get,
+    };
+  }
+  const exposeInternals = host('exposeInternals');
+  const internalBindings = {
+    process_methods: {
+      causeSegfault() {
+        host('causeSegfault');
+      },
+    },
+    zlib: {
+      Zlib: class Zlib {
+        constructor(mode) {
+          this._mode = mode;
+        }
+        init(...args) {
+          if (args.length === 5) {
+            const eol = builtins.os.EOL;
+            process.stderr.write(
+              'WARNING: You are likely using a version of node-tar or npm that ' +
+              `is incompatible with this version of Node.js.${eol}` +
+              'Please use either the version of npm that is bundled with Node.js, or ' +
+              'a version of npm (> 5.5.1 or < 5.4.0) or node-tar (> 4.0.1) that is ' +
+              `compatible with Node.js 9 and above.${eol}`,
+            );
+            host('abort');
+          }
+        }
+      },
+    },
+  };
+  const internalModules = {
+    'internal/test/binding': {
+      internalBinding(name) {
+        if (Object.hasOwn(internalBindings, name)) return internalBindings[name];
+        throw new Error('No such module: ' + name);
+      },
+    },
+  };
   const { makeServerRequest, ...fetchGlobals } = makeFetch(host, web);
   Object.assign(globalThis, fetchGlobals);
   Object.defineProperty(globalThis, 'Oden', {
@@ -342,6 +704,7 @@
         { code: 'ERR_INVALID_ARG_VALUE' });
     }
     const prefixed = request.startsWith('node:');
+    if (exposeInternals && Object.hasOwn(internalModules, request)) return request;
     if (isBuiltin(request)) return request;
     if (prefixed) {
       const error = new Error('No such built-in module: ' + request);
@@ -366,6 +729,7 @@
         if (overrides && Object.hasOwn(overrides, request)) return overrides[request];
       }
       const id = resolve(request, dirname);
+      if (exposeInternals && Object.hasOwn(internalModules, id)) return internalModules[id];
       if (!path.isAbsolute(id)) return builtins[id.startsWith('node:') ? id.slice(5) : id];
       return load(id, parent, false);
     };
@@ -480,6 +844,15 @@
         return;
       }
       case 'entry': return invoke(load, undefined, [argv[1], null]);
+      case 'eval': {
+        const dirname = process.cwd();
+        const filename = '[eval]';
+        const mod = { id: '[eval]', path: dirname, filename, exports: {}, loaded: false, parent: null, children: [] };
+        const req = makeRequire(dirname, mod);
+        mod.require = req;
+        const compiled = host('compile', filename, name);
+        return invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
+      }
       case 'isModule': return isModule(name);
       case 'resolveImport': return resolveImport(name, referrer);
       case 'resolveImportMeta': return resolveImport(name, referrer, TypeError);

@@ -2,6 +2,7 @@ pub mod buffer;
 pub mod crypto;
 pub mod fetch;
 pub mod fs;
+pub mod http;
 pub mod path;
 pub mod querystring;
 pub mod resolver;
@@ -9,7 +10,9 @@ pub mod serve;
 pub mod timers;
 pub mod url;
 pub mod util;
+pub mod vm;
 pub mod web;
+pub mod worker_threads;
 pub mod zlib;
 
 use v8::{Local, PinScope, Value};

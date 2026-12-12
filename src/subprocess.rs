@@ -211,14 +211,19 @@ pub fn signal(status: ExitStatus) -> Option<String> {
         use std::os::unix::process::ExitStatusExt;
         let number = status.signal()?;
         Some(match number {
-            1 => "SIGHUP".into(),
-            2 => "SIGINT".into(),
-            3 => "SIGQUIT".into(),
-            6 => "SIGABRT".into(),
-            9 => "SIGKILL".into(),
-            11 => "SIGSEGV".into(),
-            13 => "SIGPIPE".into(),
-            15 => "SIGTERM".into(),
+            libc::SIGHUP => "SIGHUP".into(),
+            libc::SIGINT => "SIGINT".into(),
+            libc::SIGQUIT => "SIGQUIT".into(),
+            libc::SIGILL => "SIGILL".into(),
+            libc::SIGTRAP => "SIGTRAP".into(),
+            libc::SIGABRT => "SIGABRT".into(),
+            libc::SIGBUS => "SIGBUS".into(),
+            libc::SIGFPE => "SIGFPE".into(),
+            libc::SIGKILL => "SIGKILL".into(),
+            libc::SIGSEGV => "SIGSEGV".into(),
+            libc::SIGPIPE => "SIGPIPE".into(),
+            libc::SIGALRM => "SIGALRM".into(),
+            libc::SIGTERM => "SIGTERM".into(),
             _ => number.to_string(),
         })
     }
