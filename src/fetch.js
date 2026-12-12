@@ -1,4 +1,4 @@
-(function (host, web) {
+(function (host, web, getProxyConfig) {
   'use strict';
 
   const { onAbort, blobBytes, percentDecode, join, view, utf8 } = web;
@@ -448,7 +448,9 @@
     const body = request.body === null ? null : await consume(request);
     signal.throwIfAborted();
     const outgoing = [...request.headers].map(([name, value]) => [name, Buffer.from(value, 'latin1')]);
-    const [id, head] = host('fetch', 'start', request.url, request.method, outgoing, body, request.redirect);
+    const config = getProxyConfig();
+    const proxies = config && [config['http:']?.href ?? '', config['https:']?.href ?? '', config.bypass];
+    const [id, head] = host('fetch', 'start', request.url, request.method, outgoing, body, request.redirect, proxies);
     const removeAbort = onAbort(signal, () => host('fetch', 'cancel', id));
     try {
       const info = await head;

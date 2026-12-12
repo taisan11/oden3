@@ -53,6 +53,7 @@ fn invoke<'s>(
             return crate::esm::require_module(scope, &name, descriptor);
         }
         "timer" => return crate::builtins::timers::dispatch(scope, args),
+        "tcp" => return crate::builtins::tcp::dispatch(scope, args),
         "url" => return crate::builtins::url::dispatch(scope, args),
         "util" => return crate::builtins::util::dispatch(scope, args),
         "vm" => return crate::builtins::vm::dispatch(scope, args),

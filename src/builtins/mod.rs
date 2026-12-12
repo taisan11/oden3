@@ -10,6 +10,7 @@ pub mod path;
 pub mod querystring;
 pub mod resolver;
 pub mod serve;
+pub mod tcp;
 pub mod timers;
 pub mod url;
 pub mod util;

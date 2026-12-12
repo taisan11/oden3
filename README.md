@@ -21,6 +21,8 @@ hello.js: …
 
 General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The script path and arguments are available as `process.argv[1]` and `process.argv.slice(2)`.
 
+Use `oden3 -e '…'` to evaluate a CommonJS snippet. Set `NODE_USE_ENV_PROXY=1` or pass `--use-env-proxy` before the script to opt in to `HTTP_PROXY`, `HTTPS_PROXY`, and `NO_PROXY` for HTTP requests and fetch. `--no-use-env-proxy` overrides the environment opt-in. `http.setGlobalProxyFromEnv()` also configures the default HTTP client and fetch for the current process and returns a restore function. The socket-based HTTP client currently supports plain HTTP, not TLS or keep-alive connection pooling.
+
 On Windows, use the Rust MSVC toolchain, Visual Studio Build Tools with the C++ workload and Windows SDK, and CMake. Run the example with `.\target\release\oden3.exe examples\hello.js Rust`.
 
 ## 互換性テスト / Upstream compatibility tests
@@ -59,13 +61,13 @@ Linux baseline by directory (counts are runnable entry points, not support files
 | module-hooks | 62 | 42 | 16 | 4 | 0 | 0 | 0 |
 | parallel | 5,376 | 579 | 2,406 | 1,176 | 1,215 | 0 | 0 |
 | pseudo-tty | 41 | 2 | 33 | 6 | 0 | 0 | 0 |
-| pummel | 71 | 7 | 41 | 4 | 19 | 0 | 0 |
+| pummel | 71 | 9 | 39 | 4 | 19 | 0 | 0 |
 | report | 22 | 0 | 17 | 5 | 0 | 0 | 0 |
 | sea | 46 | 0 | 4 | 0 | 42 | 0 | 0 |
 | sequential | 128 | 3 | 68 | 18 | 39 | 0 | 0 |
 | sqlite | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | system-ca | 9 | 0 | 1 | 8 | 0 | 0 | 0 |
-| test-runner | 115 | 0 | 112 | 3 | 0 | 0 | 0 |
+| test-runner | 115 | 0 | 95 | 3 | 17 | 0 | 0 |
 | test426 | 2 | 0 | 1 | 1 | 0 | 0 | 0 |
 | tick-processor | 5 | 4 | 1 | 0 | 0 | 0 | 0 |
 | trace_events | 17 | 0 | 14 | 1 | 2 | 0 | 0 |

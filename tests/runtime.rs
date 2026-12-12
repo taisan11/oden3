@@ -592,6 +592,68 @@ server.finished.then(() => clearTimeout(watchdog));
 }
 
 #[test]
+fn client_proxy_routing_restores_configuration_and_honors_bypass() {
+    let fixture = Fixture::new();
+    fixture.write("marker.cjs", "exports.marker = 'fixture';");
+    fixture.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import { once } from 'node:events';
+        import http from 'node:http';
+        import { marker } from './marker.cjs';
+
+        const target = http.createServer((req, res) => {
+          assert.equal(req.url, '/resource');
+          res.end('direct');
+        });
+        const proxy = http.createServer((req, res) => {
+          assert.equal(req.url, url);
+          assert.equal(req.headers.host, new URL(url).host);
+          res.end(marker);
+        });
+        target.listen(0, '127.0.0.1');
+        proxy.listen(0, '127.0.0.1');
+        await Promise.all([once(target, 'listening'), once(proxy, 'listening')]);
+        const url = 'http://127.0.0.1:' + target.address().port + '/resource';
+        const endpoint = 'http://127.0.0.1:' + proxy.address().port;
+        async function request() {
+          const [response] = await once(http.get(url), 'response');
+          let body = '';
+          for await (const chunk of response) body += chunk;
+          return body;
+        }
+        const restore = http.setGlobalProxyFromEnv({ HTTP_PROXY: endpoint });
+        assert.equal(await request(), marker);
+        assert.equal(await (await fetch(url)).text(), marker);
+        restore();
+        const reset = http.setGlobalProxyFromEnv({ HTTP_PROXY: endpoint, NO_PROXY: '127.0.0.1' });
+        assert.equal(await request(), 'direct');
+        reset();
+        assert.equal(await request(), 'direct');
+        proxy.close();
+        target.close();
+        "#,
+    );
+    let output = fixture.run(&["--no-use-env-proxy", "main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn eval_uses_commonjs_require_and_preserves_script_arguments() {
+    let fixture = Fixture::new();
+    fixture.write("message.cjs", "module.exports = 'hello';");
+    let output = fixture.run(&[
+        "--no-use-env-proxy",
+        "-e",
+        "console.log(require('./message.cjs'), process.argv[1])",
+        "argument",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hello argument\n");
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},

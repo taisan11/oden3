@@ -79,6 +79,8 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         } else if text == "--expose-internals" {
             opts.expose_internals = true;
             opts.exec_argv.push(text.into_owned());
+        } else if matches!(text.as_ref(), "--use-env-proxy" | "--no-use-env-proxy") {
+            opts.exec_argv.push(text.into_owned());
         } else if text == "-e" || text == "--eval" {
             let Some(code) = args.next() else {
                 return Err(format!("{text} requires an argument"));
@@ -132,6 +134,7 @@ pub(crate) struct Runtime {
     fetch: builtins::fetch::Fetch,
     servers: builtins::serve::Servers,
     http: builtins::http::Http,
+    tcp: builtins::tcp::Tcp,
     web: builtins::web::Web,
     vm: builtins::vm::Vm,
     workers: builtins::worker_threads::Workers,
@@ -213,6 +216,7 @@ pub(crate) fn run_isolate(
         fetch: Default::default(),
         servers: Default::default(),
         http: Default::default(),
+        tcp: Default::default(),
         web: Default::default(),
         vm: Default::default(),
         workers: Default::default(),
@@ -397,6 +401,12 @@ fn run(
     let source = v8::String::new(scope, include_str!("network.js"))?;
     let origin = crate::origin(scope, "oden3:network", false)?;
     let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("tcp.js"))?;
+    let origin = crate::origin(scope, "oden3:tcp", false)?;
+    let tcp = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, include_str!("http.js"))?;
+    let origin = crate::origin(scope, "oden3:http", false)?;
+    let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
@@ -418,6 +428,8 @@ fn run(
             node_streams,
             compression_crypto,
             async_hooks,
+            tcp,
+            http,
             js_exec_args.into(),
             serve,
             network,
@@ -564,7 +576,7 @@ fn run(
                 continue;
             }
             if entry_promise.is_some_and(|promise| promise.state() == v8::PromiseState::Pending) {
-                eprintln!("Unsettled top-level await in {entry}");
+                eprintln!("Unsettled top-level await in {}", entry?);
                 return Some(13);
             }
             return Some(step.call(scope, nil, &[exit])?.uint32_value(scope)? as u8);

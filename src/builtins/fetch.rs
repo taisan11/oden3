@@ -4,7 +4,7 @@ use crate::{
     js_string,
 };
 use reqwest::{
-    Client, Method, Response, Url,
+    Client, Method, NoProxy, Proxy, Response, Url,
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -36,6 +36,7 @@ struct Request {
     headers: Vec<(String, Vec<u8>)>,
     body: Option<Vec<u8>>,
     redirect: String,
+    proxies: Option<(String, String, String)>,
 }
 
 enum Head {
@@ -44,16 +45,41 @@ enum Head {
 }
 
 async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
-    let client = client
-        .get_or_try_init(|| async {
-            Client::builder()
-                .redirect(reqwest::redirect::Policy::none())
-                .user_agent(concat!("oden3/", env!("CARGO_PKG_VERSION")))
-                .no_proxy()
-                .build()
-        })
-        .await
-        .map_err(failed)?;
+    let proxied;
+    let client = if let Some((http, https, bypass)) = &input.proxies {
+        let mut builder = Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("node")
+            .no_proxy();
+        let invalid = |_| "Invalid fetch proxy configuration".to_owned();
+        if !http.is_empty() {
+            builder = builder.proxy(
+                Proxy::http(http)
+                    .map_err(invalid)?
+                    .no_proxy(NoProxy::from_string(bypass)),
+            );
+        }
+        if !https.is_empty() {
+            builder = builder.proxy(
+                Proxy::https(https)
+                    .map_err(invalid)?
+                    .no_proxy(NoProxy::from_string(bypass)),
+            );
+        }
+        proxied = builder.build().map_err(invalid)?;
+        &proxied
+    } else {
+        client
+            .get_or_try_init(|| async {
+                Client::builder()
+                    .redirect(reqwest::redirect::Policy::none())
+                    .user_agent(concat!("oden3/", env!("CARGO_PKG_VERSION")))
+                    .no_proxy()
+                    .build()
+            })
+            .await
+            .map_err(failed)?
+    };
     let mut url = Url::parse(&input.url).map_err(failed)?;
     let mut method = Method::from_bytes(input.method.as_bytes()).map_err(failed)?;
     let mut headers = HeaderMap::new();
@@ -62,6 +88,19 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
             HeaderName::from_bytes(name.as_bytes()).map_err(failed)?,
             HeaderValue::from_bytes(&value).map_err(failed)?,
         );
+    }
+    if input.proxies.is_some() {
+        for (name, value) in [
+            ("connection", "keep-alive"),
+            ("accept", "*/*"),
+            ("accept-language", "*"),
+            ("sec-fetch-mode", "cors"),
+            ("accept-encoding", "gzip, deflate"),
+        ] {
+            headers
+                .entry(name)
+                .or_insert(HeaderValue::from_static(value));
+        }
     }
     let mut body = input.body;
     for redirects in 0..=20 {
@@ -215,6 +254,18 @@ pub fn dispatch<'s>(
                 Some(bytes(scope, args.get(5))?)
             },
             redirect: string(scope, args.get(6))?,
+            proxies: if let Ok(proxies) = Local::<v8::Array>::try_from(args.get(7)) {
+                let http = proxies.get_index(scope, 0)?;
+                let https = proxies.get_index(scope, 1)?;
+                let bypass = proxies.get_index(scope, 2)?;
+                Some((
+                    string(scope, http)?,
+                    string(scope, https)?,
+                    string(scope, bypass)?,
+                ))
+            } else {
+                None
+            },
         };
         let resolver = v8::PromiseResolver::new(scope)?;
         let promise = resolver.get_promise(scope).into();

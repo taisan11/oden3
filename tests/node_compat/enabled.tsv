@@ -205,6 +205,8 @@ node	node/parallel/test-timers-unref-remove-other-unref-timers.js
 node	node/parallel/test-timers-unref-throw-then-ref.js
 node	node/parallel/test-timers-unref.js
 node	node/parallel/test-timers-unrefed-in-beforeexit.js
+node	node/parallel/test-timers-unrefed-in-callback.js
+node	node/parallel/test-process-beforeexit.js
 node	node/parallel/test-timers-user-call.js
 node	node/parallel/test-timers-zero-timeout.js
 node	node/parallel/test-timers.js
