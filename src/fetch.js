@@ -121,27 +121,48 @@
       },
     });
   }
-  function attach(object, input, isStream = false) {
-    const state = { source: input === null ? null : isStream ? input : byteStream(input), stream: null, used: false };
+  function abortBody(signal, controller) {
+    const weak = new WeakRef(controller);
+    return onAbort(signal, () => weak.deref()?.error(signal.reason));
+  }
+  function attach(object, input, isStream = false, signal = null) {
+    const state = { source: input === null ? null : isStream ? input : byteStream(input), stream: null, used: false, signal };
     bodies.set(object, state);
     if (input === null) return;
     let reader;
+    let removeAbort;
     state.stream = new ReadableStream({
       type: 'bytes',
+      start(controller) {
+        if (signal?.aborted) controller.error(signal.reason);
+        else if (signal) removeAbort = abortBody(signal, controller);
+      },
       async pull(controller) {
         state.used = true;
         reader ??= state.source.getReader();
-        const { done, value } = await reader.read();
-        if (done) {
-          controller.close();
-          controller.byobRequest?.respond(0);
+        try {
+          const { done, value } = await reader.read();
+          if (signal?.aborted) {
+            reader.releaseLock();
+            return;
+          }
+          if (done) {
+            removeAbort?.();
+            controller.close();
+            controller.byobRequest?.respond(0);
+            reader.releaseLock();
+          } else {
+            if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
+            controller.enqueue(value);
+          }
+        } catch (error) {
+          removeAbort?.();
           reader.releaseLock();
-        } else {
-          if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
-          controller.enqueue(value);
+          throw error;
         }
       },
       cancel(reason) {
+        removeAbort?.();
         state.used = true;
         return reader ? reader.cancel(reason) : state.source.cancel(reason);
       },
@@ -153,7 +174,7 @@
     if (!state.source) return attach(to, null);
     const [left, right] = state.source.tee();
     state.source = left;
-    attach(to, right, true);
+    attach(to, right, true, state.signal);
   }
   async function consume(object) {
     const state = bodies.get(object);
@@ -348,10 +369,10 @@
       return new Response(json, { status: init?.status, statusText: init?.statusText, headers: responseHeaders });
     }
   }
-  function networkResponse(status, statusText, pairs, url, redirected, stream, type = 'basic') {
+  function networkResponse(status, statusText, pairs, url, redirected, stream, type = 'basic', signal = null) {
     const result = Object.create(Response.prototype);
     responses.set(result, { status, statusText, headers: immutable(new Headers(pairs)), type, url, redirected });
-    attach(result, stream, true);
+    attach(result, stream, true, signal);
     return result;
   }
   function fromDataURL(request) {
@@ -430,7 +451,7 @@
         host('fetch', 'cancel', id);
         return networkResponse(status, statusText, pairs, url, redirected, null);
       }
-      return networkResponse(status, statusText, pairs, url, redirected, receive(id, signal, removeAbort));
+      return networkResponse(status, statusText, pairs, url, redirected, receive(id, signal, removeAbort), 'basic', signal);
     } catch (error) {
       removeAbort();
       host('fetch', 'cancel', id);

@@ -182,7 +182,7 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
         let mut released = Some(released);
         let mut handlers = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while handlers.len() < 7 {
+        while handlers.len() < 8 {
             let (socket, _) = match listener.accept() {
                 Ok(socket) => socket,
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -306,6 +306,15 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
       const reason = new Error('cancelled');
       ac.abort(reason);
       await assert.rejects(reading, error => error === reason);
+      const idle = new AbortController();
+      const unread = await fetch(origin + '/hold', { signal: idle.signal });
+      const unreadClone = unread.clone();
+      const idleReader = unread.body.getReader();
+      const clonedReader = unreadClone.body.getReader();
+      idle.abort(reason);
+      await assert.rejects(idleReader.closed, error => error === reason);
+      await assert.rejects(clonedReader.closed, error => error === reason);
+      await assert.rejects(idleReader.read(), error => error === reason);
       console.log('fetch http ok');
     "#);
     let output = fixture.run(&["main.mjs", &address.to_string()]);
