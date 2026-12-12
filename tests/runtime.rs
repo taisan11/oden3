@@ -690,6 +690,23 @@ fn http_write_callback_can_reuse_the_buffer() {
 }
 
 #[test]
+fn net_server_closes_after_unread_socket_reaches_eof() {
+    Fixture::new().check(
+        r#"
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not close'); }, 2000);
+        const server = net.createServer((socket) => {
+          socket.end();
+          server.close(() => clearTimeout(deadline));
+        });
+        server.listen(0, '127.0.0.1', () => {
+          net.connect(server.address().port, '127.0.0.1').resume();
+        });
+        "#,
+    );
+}
+
+#[test]
 fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     let fixture = Fixture::new();
     fixture.write("message.cjs", "module.exports = 'hello';");

@@ -69,6 +69,7 @@
         if (this.destroyed) return;
         if (data !== null) this.#activity();
         this.push(data === null ? null : Buffer.from(data));
+        if (data === null) this.read(0);
       };
       read().catch((error) => this.destroy(error));
     }
@@ -171,6 +172,7 @@
           this.#finishClose();
         });
         this.emit('connection', socket);
+        socket.read(0);
       }, (error) => this.emit('error', error));
     }
 
