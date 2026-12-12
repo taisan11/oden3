@@ -865,6 +865,7 @@
           settled = true;
           this._cancelAllAttempts(null);
           const agg = new AggregateError(errors, '');
+          if (errors.length > 0) agg.code = errors[0].code;
           this.destroy(agg);
         }
       };

@@ -650,6 +650,42 @@ fn client_proxy_routing_restores_configuration_and_honors_bypass() {
 }
 
 #[test]
+fn http_proxy_reports_aggregate_connection_refusal() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const dns = require('node:dns');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('connection did not fail'); }, 2000);
+        dns.lookup = (hostname, options, callback) => {
+          assert.equal(hostname, 'proxy.test');
+          assert(options.all);
+          callback(null, [
+            { address: '127.0.0.1', family: 4 },
+            { address: '127.0.0.2', family: 4 },
+          ]);
+        };
+        const listener = net.createServer();
+        listener.listen(0, '127.0.0.1', () => {
+          const port = listener.address().port;
+          listener.close(() => {
+            const agent = new http.Agent({ proxyEnv: { HTTP_PROXY: 'http://proxy.test:' + port } });
+            http.get('http://example.test/', { agent }, () => {
+              throw Error('unexpected proxy response');
+            }).once('error', (err) => {
+              assert(err instanceof AggregateError);
+              assert.equal(err.code, 'ECONNREFUSED');
+              assert.deepStrictEqual(err.errors.map((error) => error.code), ['ECONNREFUSED', 'ECONNREFUSED']);
+              clearTimeout(deadline);
+            });
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_listens_on_numeric_string_port() {
     Fixture::new().check(
         r#"

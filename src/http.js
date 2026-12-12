@@ -522,8 +522,10 @@
           if (!this.emit('response', response)) response.resume();
           return response;
         }, (reason) => {
-          if (reason.code === 'ECONNREFUSED') reason = error(reason.code, 'connect ECONNREFUSED ' + connectTo + ':' + connectPort);
-          if (reason.code === 'ECONNRESET') reason = hangUp();
+          if (!(reason instanceof AggregateError)) {
+            if (reason.code === 'ECONNREFUSED') reason = error(reason.code, 'connect ECONNREFUSED ' + connectTo + ':' + connectPort);
+            if (reason.code === 'ECONNRESET') reason = hangUp();
+          }
           this.destroy(reason);
         }, this.method === 'HEAD');
         socket.once('connect', () => resolve(socket));
