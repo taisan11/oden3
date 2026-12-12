@@ -687,20 +687,20 @@ fn http_proxy_reports_aggregate_connection_refusal() {
 
 #[test]
 fn http_server_listens_on_numeric_string_port() {
-    Fixture::new().check(
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+    let fixture = Fixture::new();
+    fixture.write("port.cjs", &format!("module.exports = {port};"));
+    fixture.check(
         r#"
         const assert = require('node:assert/strict');
         const http = require('node:http');
-        const first = http.createServer();
-        first.listen(0, '127.0.0.1', () => {
-          const port = first.address().port;
-          const second = http.createServer();
-          first.close(() => {
-            second.listen(String(port), '127.0.0.1', () => {
-              assert.equal(second.address().port, port);
-              second.close();
-            });
-          });
+        const port = require('./port.cjs');
+        const server = http.createServer();
+        server.listen(String(port), '127.0.0.1', () => {
+          assert.equal(server.address().port, port);
+          server.close();
         });
         "#,
     );
