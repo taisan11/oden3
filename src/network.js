@@ -750,6 +750,7 @@
             if (chunk === null) {
               this._reading = false;
               this.push(null);
+              this.read(0);
               if (!this.allowHalfOpen && !this.destroyed) {
                 this.end();
               }
@@ -1016,6 +1017,8 @@
   }
 
   class Server extends EventEmitter {
+    #connections = 0;
+
     constructor(options, connectionListener) {
       super();
       if (typeof options === 'function') {
@@ -1079,7 +1082,11 @@
         if (!this.listening || this._id !== serverId) return;
         host('net', 'accept', serverId).then(
           (info) => {
-            if (!info || !this.listening || this._id !== serverId) return;
+            if (!info) return;
+            if (!this.listening || this._id !== serverId) {
+              host('net', 'destroy', info.id);
+              return;
+            }
             const socket = new Socket(this._options);
             socket._id = info.id;
             socket.connecting = false;
@@ -1090,6 +1097,11 @@
             socket.remoteAddress = info.remoteAddress;
             socket.remotePort = info.remotePort;
             socket.remoteFamily = info.remoteFamily;
+            this.#connections++;
+            socket.once('close', () => {
+              this.#connections--;
+              this.#emitCloseIfDrained();
+            });
             this.emit('connection', socket);
             if (!socket.destroyed && socket._id !== null) {
               socket._startReading();
@@ -1113,9 +1125,15 @@
         this._id = null;
         this.listening = false;
         host('net', 'closeServer', id);
-        process.nextTick(() => this.emit('close'));
+        this.#emitCloseIfDrained();
       }
       return this;
+    }
+
+    #emitCloseIfDrained() {
+      if (this._id === null && this.#connections === 0) {
+        process.nextTick(() => this.emit('close'));
+      }
     }
 
     ref() {

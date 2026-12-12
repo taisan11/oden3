@@ -742,6 +742,37 @@ fn http_write_callback_can_reuse_the_buffer() {
 }
 
 #[test]
+fn http_server_close_waits_for_upload_and_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('server did not close'); }, 2000);
+        let client;
+        let upload = '';
+        const server = http.createServer((req, res) => {
+          server.close(() => {
+            assert.equal(upload, 'abc');
+            assert(res.writableFinished);
+            clearTimeout(deadline);
+          });
+          assert(!server.listening);
+          req.on('data', (chunk) => { upload += chunk; });
+          req.on('end', () => res.end('ok'));
+          setImmediate(() => client.end('bc'));
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect(server.address().port, '127.0.0.1', () => {
+            client.write('POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nConnection: close\r\n\r\na');
+          });
+          client.resume();
+        });
+        "#,
+    );
+}
+
+#[test]
 fn net_server_closes_after_unread_socket_reaches_eof() {
     Fixture::new().check(
         r#"
