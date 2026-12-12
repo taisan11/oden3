@@ -70,30 +70,14 @@ node	node/parallel/test-buffer-writeuint.js	missing-api	TypeError: data[fn] is n
 node	node/parallel/test-buffer-zero-fill-cli.js	missing-api	TypeError: Buffer.allocUnsafe is not a function
 node	node/parallel/test-buffer-zero-fill.js	behavior-mismatch	TypeError: Class constructor Buffer cannot be invoked without 'new
 node	node/parallel/test-event-capture-rejections.js	behavior-mismatch	AssertionError: Missing expected exception
-node	node/parallel/test-event-emitter-add-listeners.js	behavior-mismatch	AssertionError: [Function: addListener] strictEqual [Function: on]
-node	node/parallel/test-event-emitter-check-listener-leaks.js	missing-api	TypeError: Cannot read properties of undefined (reading 'default')
 node	node/parallel/test-event-emitter-emit-context.js	upstream-harness	TypeError: common.expectsError is not a function
 node	node/parallel/test-event-emitter-error-monitor.js	missing-api	TypeError: EventEmitter.once is not a function
 node	node/parallel/test-event-emitter-errors.js	behavior-mismatch	AssertionError: Error: Unhandled error: Accepts a string
-node	node/parallel/test-event-emitter-get-max-listeners.js	missing-api	TypeError: emitter.getMaxListeners is not a function
-node	node/parallel/test-event-emitter-invalid-listener.js	behavior-mismatch	AssertionError: event.on('foo', null) should throw the proper error
-node	node/parallel/test-event-emitter-listener-count.js	missing-api	TypeError: EventEmitter.listenerCount is not a function
-node	node/parallel/test-event-emitter-listeners-side-effects.js	behavior-mismatch	TypeError: Cannot convert undefined or null to object
-node	node/parallel/test-event-emitter-max-listeners-warning-for-null.js	missing-api	TypeError: e.setMaxListeners is not a function
-node	node/parallel/test-event-emitter-max-listeners-warning-for-symbol.js	missing-api	TypeError: e.setMaxListeners is not a function
-node	node/parallel/test-event-emitter-max-listeners-warning.js	missing-api	TypeError: e.setMaxListeners is not a function
-node	node/parallel/test-event-emitter-max-listeners.js	missing-api	TypeError: e.setMaxListeners is not a function
-node	node/parallel/test-event-emitter-method-names.js	behavior-mismatch	AssertionError: [Function: on] strictEqual [Function: addListener]
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	missing-builtin-or-dependency	Error: Cannot find module 'domain' from
 node	node/parallel/test-event-emitter-prepend.js	missing-builtin-or-dependency	Error: Cannot find module 'stream' from
-node	node/parallel/test-event-emitter-remove-all-listeners.js	behavior-mismatch	AssertionError: [] deepStrictEqual [ 'bar', 'baz', 'baz' ]
-node	node/parallel/test-event-emitter-remove-listeners.js	behavior-mismatch	AssertionError: [] deepStrictEqual [ [Function: listener2] ]
-node	node/parallel/test-event-emitter-set-max-listeners-side-effects.js	behavior-mismatch	TypeError: Cannot convert undefined or null to object
-node	node/parallel/test-event-emitter-special-event-names.js	missing-api	TypeError: Cannot read properties of undefined (reading 'hasOwnProperty')
-node	node/parallel/test-event-emitter-subclass.js	behavior-mismatch	TypeError: Receiver must be an instance of class EventEmitter
 node	node/parallel/test-event-target.js	missing-api	ReferenceError: Event is not defined
 node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-events-getmaxlisteners.js	missing-api	TypeError: getMaxListeners is not a function
+node	node/parallel/test-events-getmaxlisteners.js	missing-api	ReferenceError: EventTarget is not defined
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-once.js	behavior-mismatch	Error: kaboom
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from

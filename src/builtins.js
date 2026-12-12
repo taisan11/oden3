@@ -288,12 +288,12 @@
     return Object.assign(new TypeError('The "' + name + '" argument must be ' + expectation +
       '. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
   }
-  function invalidBufferArgument(name, expectation, value) {
+  function invalidArgumentValue(name, expectation, value) {
     const received = value == null ? String(value) :
       typeof value === 'object' && typeof value.constructor?.name === 'string'
         ? 'an instance of ' + value.constructor.name
         : 'type ' + typeof value + ' (' + inspect(value) + ')';
-    return invalidArgument(name, 'an instance of ' + expectation, received);
+    return invalidArgument(name, expectation, received);
   }
   class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
@@ -336,9 +336,9 @@
       return Buffer.from(value, encodingName(encoding, false) ?? 'utf8').length;
     }
     static concat(list, length) {
-      if (!Array.isArray(list)) throw invalidBufferArgument('list', 'Array', list);
+      if (!Array.isArray(list)) throw invalidArgumentValue('list', 'an instance of Array', list);
       for (const [i, bytes] of list.entries()) {
-        if (!(bytes instanceof Uint8Array)) throw invalidBufferArgument('list[' + i + ']', 'Buffer or Uint8Array', bytes);
+        if (!(bytes instanceof Uint8Array)) throw invalidArgumentValue('list[' + i + ']', 'an instance of Buffer or Uint8Array', bytes);
       }
       if (length === undefined) length = list.reduce((sum, bytes) => sum + bytes.length, 0);
       if (list.length === 0) return Buffer.alloc(0);
@@ -360,7 +360,7 @@
       return Math.sign(a.length - b.length);
     }
     equals(other) {
-      if (!(other instanceof Uint8Array)) throw invalidBufferArgument('otherBuffer', 'Buffer or Uint8Array', other);
+      if (!(other instanceof Uint8Array)) throw invalidArgumentValue('otherBuffer', 'an instance of Buffer or Uint8Array', other);
       return Buffer.compare(this, other) === 0;
     }
     toString(encoding, start = 0, end = this.length) {
@@ -426,64 +426,166 @@
     promises,
   };
 
-  class EventEmitter {
-    #events = new Map();
-    #add(name, fn, prepend) {
-      if (typeof fn !== 'function') throw new TypeError('listener must be a function');
-      const listeners = this.#events.get(name) || [];
+  let defaultMaxListeners = 10;
+  const errorMonitor = Symbol('events.errorMonitor');
+  function EventEmitter() {
+    if (!this._events || !Object.hasOwn(this, '_events')) this._events = Object.create(null);
+  }
+  function validateListener(listener) {
+    if (typeof listener !== 'function') {
+      throw invalidArgumentValue('listener', 'of type function', listener);
+    }
+  }
+  function validateMaxListeners(count) {
+    if (typeof count !== 'number') throw invalidArgumentValue('n', 'of type number', count);
+    if (count < 0 || Number.isNaN(count)) {
+      throw Object.assign(new RangeError('The value of "n" is out of range. It must be >= 0. Received ' + count),
+        { code: 'ERR_OUT_OF_RANGE' });
+    }
+  }
+  function addEventListener(emitter, name, fn, prepend) {
+    validateListener(fn);
+    if (!emitter._events || !Object.hasOwn(emitter, '_events')) EventEmitter.call(emitter);
+    if (emitter._events.newListener) emitter.emit('newListener', name, fn.listener || fn);
+    const events = emitter._events || (emitter._events = Object.create(null));
+    const current = events[name];
+    if (current === undefined) events[name] = fn;
+    else {
+      const listeners = events[name] = typeof current === 'function' ? [current] : current;
       if (prepend) listeners.unshift(fn);
       else listeners.push(fn);
-      this.#events.set(name, listeners);
-      return this;
+      const max = getEmitterMaxListeners(emitter);
+      if (max > 0 && listeners.length > max && !listeners.warned) {
+        listeners.warned = true;
+        const count = listeners.length;
+        const emitterName = emitter.constructor?.name || 'Object';
+        const warning = new Error('Possible EventEmitter memory leak detected. ' + count + ' ' +
+          String(name) + ' listeners added to [' + emitterName + ']. MaxListeners is ' + max +
+          '. Use emitter.setMaxListeners() to increase limit');
+        process.emitWarning(Object.assign(warning, { name: 'MaxListenersExceededWarning', emitter, count, type: name }));
+      }
     }
-    #once(name, fn, prepend) {
-      if (typeof fn !== 'function') throw new TypeError('listener must be a function');
-      let fired = false;
-      const wrapped = (...args) => {
-        if (fired) return;
-        fired = true;
-        this.removeListener(name, wrapped);
-        return Reflect.apply(fn, this, args);
-      };
-      wrapped.listener = fn;
-      return this.#add(name, wrapped, prepend);
-    }
-    on(name, fn) { return this.#add(name, fn, false); }
-    addListener(name, fn) { return this.on(name, fn); }
-    prependListener(name, fn) { return this.#add(name, fn, true); }
-    once(name, fn) { return this.#once(name, fn, false); }
-    prependOnceListener(name, fn) { return this.#once(name, fn, true); }
+    return emitter;
+  }
+  function wrapOnce(emitter, name, fn) {
+    validateListener(fn);
+    let fired = false;
+    const wrapped = (...args) => {
+      if (fired) return;
+      fired = true;
+      emitter.removeListener(name, wrapped);
+      return Reflect.apply(fn, emitter, args);
+    };
+    wrapped.listener = fn;
+    return wrapped;
+  }
+  function getEmitterMaxListeners(emitter) {
+    return emitter._maxListeners ?? defaultMaxListeners;
+  }
+  function rawEventListeners(emitter, name) {
+    const current = emitter._events?.[name];
+    return typeof current === 'function' ? [current] : current?.slice() ?? [];
+  }
+  Object.assign(EventEmitter.prototype, {
+    addListener(name, fn) { return addEventListener(this, name, fn, false); },
+    prependListener(name, fn) { return addEventListener(this, name, fn, true); },
+    once(name, fn) { return this.on(name, wrapOnce(this, name, fn)); },
+    prependOnceListener(name, fn) { return this.prependListener(name, wrapOnce(this, name, fn)); },
     removeListener(name, fn) {
-      if (typeof fn !== 'function') throw new TypeError('listener must be a function');
-      const listeners = this.#events.get(name);
-      const index = listeners?.findLastIndex((entry) => entry === fn || entry.listener === fn) ?? -1;
-      if (index !== -1) listeners.splice(index, 1);
-      if (listeners?.length === 0) this.#events.delete(name);
+      validateListener(fn);
+      const current = this._events?.[name];
+      if (current === undefined) return this;
+      let removed;
+      if (typeof current === 'function') {
+        if (current !== fn && current.listener !== fn) return this;
+        removed = current;
+        delete this._events[name];
+      } else {
+        const index = current.findLastIndex((entry) => entry === fn || entry.listener === fn);
+        if (index === -1) return this;
+        [removed] = current.splice(index, 1);
+        if (current.length === 1) this._events[name] = current[0];
+      }
+      if (this._events.removeListener) this.emit('removeListener', name, removed.listener || removed);
       return this;
-    }
-    off(name, fn) { return this.removeListener(name, fn); }
+    },
     removeAllListeners(name) {
-      if (arguments.length) this.#events.delete(name);
-      else this.#events.clear();
+      if (!this._events) return this;
+      if (arguments.length === 0) {
+        if (this._events.removeListener) {
+          for (const key of Reflect.ownKeys(this._events)) {
+            if (key !== 'removeListener') this.removeAllListeners(key);
+          }
+          this.removeAllListeners('removeListener');
+        }
+        this._events = Object.create(null);
+      } else if (!this._events.removeListener) delete this._events[name];
+      else {
+        for (const fn of rawEventListeners(this, name).reverse()) this.removeListener(name, fn);
+      }
       return this;
-    }
-    rawListeners(name) { return [...(this.#events.get(name) || [])]; }
-    listeners(name) { return this.rawListeners(name).map((fn) => fn.listener || fn); }
-    eventNames() { return [...this.#events.keys()]; }
+    },
+    rawListeners(name) { return rawEventListeners(this, name); },
+    listeners(name) { return rawEventListeners(this, name).map((fn) => fn.listener || fn); },
+    eventNames() { return this._events ? Reflect.ownKeys(this._events) : []; },
     listenerCount(name, listener) {
-      const listeners = this.listeners(name);
-      return listener === undefined ? listeners.length : listeners.filter((fn) => fn === listener).length;
-    }
+      const current = this._events?.[name];
+      if (current === undefined) return 0;
+      if (listener === undefined) return typeof current === 'function' ? 1 : current.length;
+      const matches = (fn) => fn === listener || fn.listener === listener;
+      return typeof current === 'function' ? Number(matches(current)) : current.filter(matches).length;
+    },
+    getMaxListeners() { return getEmitterMaxListeners(this); },
+    setMaxListeners(count) {
+      validateMaxListeners(count);
+      this._maxListeners = count;
+      return this;
+    },
     emit(name, ...args) {
-      const listeners = this.rawListeners(name);
+      if (name === 'error' && this._events?.[errorMonitor]) this.emit(errorMonitor, ...args);
+      const listeners = rawEventListeners(this, name);
       if (!listeners.length && name === 'error') {
-        throw args[0] instanceof Error ? args[0] : new Error('Unhandled error: ' + args[0]);
+        const context = args[0];
+        if (context instanceof Error) throw context;
+        throw new Error('Unhandled error: ' + context);
       }
       for (const fn of listeners) Reflect.apply(fn, this, args);
       return listeners.length > 0;
-    }
-  }
-  EventEmitter.EventEmitter = EventEmitter;
+    },
+  });
+  EventEmitter.prototype.on = EventEmitter.prototype.addListener;
+  EventEmitter.prototype.off = EventEmitter.prototype.removeListener;
+  Object.assign(EventEmitter, {
+    EventEmitter, errorMonitor,
+    listenerCount(emitter, name) {
+      return typeof emitter.listenerCount === 'function' ? emitter.listenerCount(name) :
+        EventEmitter.prototype.listenerCount.call(emitter, name);
+    },
+    getMaxListeners(emitter) {
+      if (typeof emitter?.getMaxListeners !== 'function') {
+        throw invalidArgumentValue('emitter', 'an instance of EventEmitter', emitter);
+      }
+      return emitter.getMaxListeners();
+    },
+    setMaxListeners(count = defaultMaxListeners, ...emitters) {
+      validateMaxListeners(count);
+      if (!emitters.length) defaultMaxListeners = count;
+      for (const emitter of emitters) {
+        if (typeof emitter?.setMaxListeners !== 'function') {
+          throw invalidArgumentValue('eventTargets', 'an instance of EventEmitter', emitter);
+        }
+        emitter.setMaxListeners(count);
+      }
+    },
+  });
+  Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
+    enumerable: true,
+    get: () => defaultMaxListeners,
+    set(count) {
+      validateMaxListeners(count);
+      defaultMaxListeners = count;
+    },
+  });
 
   function inspect(value, options = {}) {
     const seen = new Set();

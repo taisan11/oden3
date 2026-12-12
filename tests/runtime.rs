@@ -73,6 +73,48 @@ fn stderr(output: &Output) -> &str {
 }
 
 #[test]
+fn event_emitter_listener_lifecycle() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const EventEmitter = require('node:events');
+      const emitter = new EventEmitter().setMaxListeners(1);
+      const name = Symbol('work');
+      const first = () => {};
+      const second = () => {};
+      const changes = [];
+      process.once('warning', warning => {
+        assert.strictEqual(warning.name, 'MaxListenersExceededWarning');
+        assert.strictEqual(warning.emitter, emitter);
+        assert.strictEqual(warning.type, name);
+        assert.strictEqual(warning.count, 2);
+        changes.push('warned');
+      });
+      emitter.on('newListener', (event, listener) => {
+        if (event === name) changes.push(listener);
+      });
+      emitter.on('removeListener', (event, listener) => {
+        if (event === name) changes.push(listener);
+      });
+      emitter.once(name, first).on(name, second);
+      assert.deepStrictEqual(emitter.listeners(name), [first, second]);
+      assert.strictEqual(EventEmitter.listenerCount(emitter, name), 2);
+      emitter.removeAllListeners(name);
+      assert.deepStrictEqual(changes, [first, second, second, first]);
+      assert.deepStrictEqual(emitter.listeners(name), []);
+      const error = new Error('failed');
+      const errorOrder = [];
+      emitter.once(EventEmitter.errorMonitor, value => errorOrder.push(value));
+      emitter.once('error', () => errorOrder.push('handled'));
+      emitter.emit('error', error);
+      assert.deepStrictEqual(errorOrder, [error, 'handled']);
+      process.on('exit', () => assert.deepStrictEqual(changes, [first, second, second, first, 'warned']));
+    "#,
+    );
+}
+
+#[test]
 fn process_exit_events_and_warnings() {
     let f = Fixture::new();
     let output = f.check(
