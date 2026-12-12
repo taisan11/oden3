@@ -206,14 +206,15 @@ pub fn dispatch<'s>(
             byte_array(scope, raw)
         }
         "search" => {
-            let input = bytes(input)?;
+            let input = Local::<v8::Uint8Array>::try_from(input).ok()?;
             let needle = bytes(extra)?;
             let width = args.get(5).uint32_value(scope)? as usize;
             if !matches!(width, 1 | 2) {
                 return None;
             }
             let size = needle.len() - needle.len() % width;
-            let end = (input.len() - input.len() % width).checked_sub(size);
+            let length = input.byte_length();
+            let end = (length - length % width).checked_sub(size);
             let offset = args.get(4).number_value(scope)?;
             let forward = args.get(6).is_true();
             let found = if let Some(end) = end.filter(|_| size != 0) {
@@ -226,11 +227,33 @@ pub fn dispatch<'s>(
                     None
                 } else {
                     let start = start as usize / width;
-                    let matches = |i: &usize| input[i * width..i * width + size] == needle[..size];
-                    if forward {
-                        (start..=end / width).find(matches)
+                    let search = |matches: &mut dyn FnMut(&usize) -> bool| {
+                        if forward {
+                            (start..=end / width).find(matches)
+                        } else {
+                            (0..=start).rev().find(matches)
+                        }
+                    };
+                    if input.has_buffer()
+                        && input
+                            .get_backing_store()
+                            .is_some_and(|store| store.is_shared())
+                    {
+                        search(&mut |i| {
+                            needle[..size].iter().enumerate().all(|(j, &byte)| {
+                                let Ok(index) = u32::try_from(i * width + j) else {
+                                    return false;
+                                };
+                                input
+                                    .get_index(scope, index)
+                                    .and_then(|value| value.uint32_value(scope))
+                                    == Some(u32::from(byte))
+                            })
+                        })
                     } else {
-                        (0..=start).rev().find(matches)
+                        let mut storage = [0; v8::TYPED_ARRAY_MAX_SIZE_IN_HEAP];
+                        let contents = input.get_contents(&mut storage);
+                        search(&mut |i| contents[i * width..i * width + size] == needle[..size])
                     }
                 }
             } else {

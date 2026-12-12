@@ -909,6 +909,15 @@ fn buffer_writes_searches_and_swaps() {
       const storage = new SharedArrayBuffer(2);
       Buffer.from(storage).write('xy');
       assert.deepStrictEqual([...new Uint8Array(storage)], [120, 121]);
+      assert.strictEqual(Buffer.from(storage).lastIndexOf('y', 1), 1);
+      const haystack = Buffer.alloc(4 * 1024 * 1024, 44).subarray(1);
+      const tail = haystack.length - 512;
+      haystack[tail - 1] = 0;
+      for (let i = tail; i < haystack.length; i++) {
+        assert.strictEqual(haystack.indexOf(',', i), i);
+        assert.strictEqual(haystack.lastIndexOf(',', i), i);
+      }
+      assert.strictEqual(haystack.indexOf('\0', tail), -1);
     "#,
     );
 }
