@@ -18,14 +18,14 @@ fn main() -> ExitCode {
     let mut args = std::env::args_os();
     let executable = args.next().unwrap_or_default();
     let Some(script) = args.next() else {
-        eprintln!("Usage: noderust <script.js> [args...]");
+        eprintln!("Usage: oden3 <script.js> [args...]");
         return ExitCode::from(1);
     };
     let script = std::path::absolute(script).and_then(|path| path.canonicalize());
     let script = match script {
         Ok(script) => script,
         Err(error) => {
-            eprintln!("noderust: {error}");
+            eprintln!("oden3: {error}");
             return ExitCode::from(1);
         }
     };
@@ -75,11 +75,11 @@ fn main() -> ExitCode {
 fn run(scope: &mut PinScope<'_, '_>, argv: &[String]) -> Option<u8> {
     let entry = &argv[1];
     let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
-    let origin = origin(scope, "noderust:bootstrap", false)?;
+    let origin = origin(scope, "oden3:bootstrap", false)?;
     let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let init = Local::<v8::Function>::try_from(init).ok()?;
     let source = v8::String::new(scope, include_str!("builtins.js"))?;
-    let origin = crate::origin(scope, "noderust:builtins", false)?;
+    let origin = crate::origin(scope, "oden3:builtins", false)?;
     let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();

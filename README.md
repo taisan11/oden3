@@ -1,4 +1,4 @@
-# noderust
+# oden3
 
 `rusty_v8` (Rust の `v8` クレート) を使った、小さな Node.js 互換ランタイムの試作です。
 A small experimental Node.js-compatible runtime in Rust, using V8 directly. Node.js is not required to build or run it.
@@ -10,7 +10,7 @@ The first build downloads the prebuilt rusty_v8 static library from GitHub Relea
 
 ```sh
 cargo build --release --locked
-./target/release/noderust examples/hello.js Rust
+./target/release/oden3 examples/hello.js Rust
 cargo test --locked
 ```
 
@@ -19,7 +19,11 @@ Hello, Rust!
 hello.js: …
 ```
 
-General usage: `noderust script.js [args...]` or `noderust script.mjs [args...]`. The script path and arguments are available as `process.argv[1]` and `process.argv.slice(2)`.
+General usage: `oden3 script.js [args...]` or `oden3 script.mjs [args...]`. The script path and arguments are available as `process.argv[1]` and `process.argv.slice(2)`.
+
+## 互換性テスト / Upstream compatibility tests
+
+`cargo test --release --locked --test node_compat -- --nocapture` runs vendored fixtures from Node.js and Bun on oden3. Neither upstream runtime is needed. The enabled fixtures and known failures are tracked separately in `tests/node_compat/enabled.tsv` and `tests/node_compat/known-failures.tsv`. Each known failure is checked against its expected diagnostic. See `NOTICE` for the upstream revisions and fixture adaptations.
 
 ## 対応範囲 / Supported subset
 
@@ -36,7 +40,7 @@ General usage: `noderust script.js [args...]` or `noderust script.mjs [args...]`
   - `util`: basic `format`, `inspect`, and `promisify`. Inspection handles objects, sparse arrays, Maps, Sets, and circular references.
   - `os`: `platform`, `arch`, `hostname`, `homedir`, `tmpdir`, `type`, `availableParallelism`, and `EOL`.
   - `buffer`: `Buffer` over `Uint8Array` with UTF-8, hex, Base64, Base64url, Latin-1 (also `binary`), and ASCII. Includes `slice`, `concat`, `equals`, `compare`, and encoding-aware `toString`.
-  - `assert` / `assert/strict`: callable assertions, `ok`, equality checks, `deepStrictEqual`, `notDeepStrictEqual`, `throws`, `fail`, and `AssertionError`.
+  - `assert` / `assert/strict`: callable assertions, `ok`, equality checks, `deepStrictEqual`, `notDeepStrictEqual`, `throws`, `match`, `doesNotMatch`, `fail`, and `AssertionError`.
 - Timers, `queueMicrotask`, `process.nextTick`, and Promise reactions run until idle. Uncaught exceptions and unhandled Promise rejections report errors and exit with status 1.
 
 Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, network APIs, the full Node standard library, and Windows path semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables with the permissions of the launching process. Run only trusted scripts.

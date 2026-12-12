@@ -43,7 +43,7 @@ impl AsyncIo {
             let (send, tasks) = mpsc::channel::<Task>();
             let (results, receive) = mpsc::channel();
             std::thread::Builder::new()
-                .name("noderust-fs".into())
+                .name("oden3-fs".into())
                 .spawn(move || {
                     for (id, op) in tasks {
                         if results.send((id, op.run())).is_err() {

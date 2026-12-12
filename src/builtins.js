@@ -103,6 +103,17 @@
     if (clean.length % 4 === 1) clean = clean.slice(0, -1);
     return fromBase64(clean);
   }
+  function invalidArgument(name, expectation, received) {
+    return Object.assign(new TypeError('The "' + name + '" argument must be ' + expectation +
+      '. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
+  }
+  function invalidBufferArgument(name, expectation, value) {
+    const received = value == null ? String(value) :
+      typeof value === 'object' && typeof value.constructor?.name === 'string'
+        ? 'an instance of ' + value.constructor.name
+        : 'type ' + typeof value + ' (' + inspect(value) + ')';
+    return invalidArgument(name, 'an instance of ' + expectation, received);
+  }
   class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
       if (typeof value === 'string') {
@@ -144,8 +155,9 @@
       return Buffer.from(value, encodingName(encoding, false) ?? 'utf8').length;
     }
     static concat(list, length) {
-      if (!Array.isArray(list) || !list.every((bytes) => bytes instanceof Uint8Array)) {
-        throw new TypeError('Expected an array of Uint8Arrays');
+      if (!Array.isArray(list)) throw invalidBufferArgument('list', 'Array', list);
+      for (const [i, bytes] of list.entries()) {
+        if (!(bytes instanceof Uint8Array)) throw invalidBufferArgument('list[' + i + ']', 'Buffer or Uint8Array', bytes);
       }
       if (length === undefined) length = list.reduce((sum, bytes) => sum + bytes.length, 0);
       if (list.length === 0) return Buffer.alloc(0);
@@ -166,7 +178,10 @@
       }
       return Math.sign(a.length - b.length);
     }
-    equals(other) { return Buffer.compare(this, other) === 0; }
+    equals(other) {
+      if (!(other instanceof Uint8Array)) throw invalidBufferArgument('otherBuffer', 'Buffer or Uint8Array', other);
+      return Buffer.compare(this, other) === 0;
+    }
     toString(encoding, start = 0, end = this.length) {
       const bytes = this.subarray(Math.max(0, start), Math.max(0, end));
       const kind = encodingName(encoding);
@@ -235,7 +250,7 @@
         if (fired) return;
         fired = true;
         this.removeListener(name, wrapped);
-        Reflect.apply(fn, this, args);
+        return Reflect.apply(fn, this, args);
       };
       wrapped.listener = fn;
       return this.#add(name, wrapped, prepend);
@@ -374,9 +389,9 @@
       const value = args[index++];
       switch (token) {
         case '%s': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0 }) : String(value);
-        case '%d': return typeof value === 'bigint' ? inspect(value) : String(typeof value === 'symbol' ? NaN : Number(value));
-        case '%i': return typeof value === 'bigint' ? inspect(value) : String(typeof value === 'symbol' ? NaN : parseInt(value, 10));
-        case '%f': return String(typeof value === 'symbol' ? NaN : parseFloat(value));
+        case '%d': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value));
+        case '%i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10));
+        case '%f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value));
         case '%j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
         case '%c': return '';
         case '%o': return inspect(value, { depth: 4 });
@@ -481,10 +496,21 @@
     }
     assertion(undefined, expected, 'throws', message ?? 'Missing expected exception');
   }
+  function matchString(value, regexp, message, negate) {
+    if (!(regexp instanceof RegExp)) {
+      throw invalidArgument('regexp', 'an instance of RegExp', 'type ' + typeof regexp + ' (' + inspect(regexp) + ')');
+    }
+    if (typeof value !== 'string') {
+      throw invalidArgument('string', 'of type string', 'type ' + typeof value + ' (' + inspect(value) + ')');
+    }
+    if (regexp.test(value) === negate) assertion(value, regexp, negate ? 'doesNotMatch' : 'match', message);
+  }
   const assert = Object.assign(ok, {
     ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, throws,
     equal(a, b, message) { if (a != b) assertion(a, b, '==', message); },
     notEqual(a, b, message) { if (a == b) assertion(a, b, '!=', message); },
+    match(value, regexp, message) { matchString(value, regexp, message, false); },
+    doesNotMatch(value, regexp, message) { matchString(value, regexp, message, true); },
     fail(message = 'Failed') { assertion(undefined, undefined, 'fail', message); },
   });
   const assertStrict = Object.assign((value, message) => ok(value, message), assert, {

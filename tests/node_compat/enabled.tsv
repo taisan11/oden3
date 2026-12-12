@@ -1,0 +1,11 @@
+# runner	path
+node	node/parallel/test-buffer-concat.js
+node	node/parallel/test-buffer-equals.js
+node	node/parallel/test-buffer-tojson.js
+node	node/parallel/test-event-emitter-listeners.js
+node	node/parallel/test-event-emitter-once.js
+node	node/parallel/test-timers-immediate.js
+bun	bun/assert/assert-doesNotMatch.test.cjs
+bun	bun/assert/assert-match.test.cjs
+direct	bun/path/posix-exists.test.js
+direct	bun/process-nexttick.mjs

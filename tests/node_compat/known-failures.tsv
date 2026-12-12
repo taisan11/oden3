@@ -1,0 +1,4 @@
+# runner	path	expected stderr fragment
+node	node/parallel/test-fs-exists.js	fs.exists is not a function
+node	node/parallel/test-util-format.js	numericSeparator
+direct	bun/path/zero-length-strings.test.js	Cannot read properties of undefined (reading 'join')

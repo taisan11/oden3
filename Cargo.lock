@@ -346,7 +346,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "noderust"
+name = "oden3"
 version = "0.1.0"
 dependencies = [
  "v8",

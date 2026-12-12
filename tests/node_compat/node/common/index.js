@@ -1,0 +1,32 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { inspect } = require('node:util');
+const calls = [];
+
+function mustCall(fn = () => {}, expected = 1) {
+  const entry = { actual: 0, expected, name: fn.name || '<anonymous>' };
+  calls.push(entry);
+  return function (...args) {
+    entry.actual++;
+    return Reflect.apply(fn, this, args);
+  };
+}
+
+function mustNotCall(message = 'Unexpected callback') {
+  return () => assert.fail(message);
+}
+
+function invalidArgTypeHelper(value) {
+  if (value == null) return ' Received ' + String(value);
+  if (typeof value === 'object') return ' Received an instance of ' + value.constructor.name;
+  return ' Received type ' + typeof value + ' (' + inspect(value) + ')';
+}
+
+function verifyCalls() {
+  for (const { actual, expected, name } of calls) {
+    assert.strictEqual(actual, expected, name + ' called ' + actual + ' times; expected ' + expected);
+  }
+}
+
+module.exports = { mustCall, mustNotCall, invalidArgTypeHelper, verifyCalls, hasCrypto: false };

@@ -14,7 +14,7 @@ impl Fixture {
         let prefix = std::env::temp_dir();
         loop {
             let path = prefix.join(format!(
-                "noderust-test-{}-{}",
+                "oden3-test-{}-{}",
                 std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
@@ -33,9 +33,9 @@ impl Fixture {
     }
 
     fn run(&self, args: &[&str]) -> Output {
-        Command::new(env!("CARGO_BIN_EXE_noderust"))
+        Command::new(env!("CARGO_BIN_EXE_oden3"))
             .current_dir(&self.0)
-            .env("NODERUST_TEST", "found")
+            .env("ODEN3_TEST", "found")
             .args(args)
             .output()
             .unwrap()
@@ -98,7 +98,7 @@ fn commonjs_resolution_and_cache() {
     f.write("node_modules/fallback/index.json", r#"{"found":true}"#);
     f.write(
         "child/wrapper",
-        "#!/usr/bin/env noderust\nmodule.exports = require('@some/pkg');",
+        "#!/usr/bin/env oden3\nmodule.exports = require('@some/pkg');",
     );
     f.write(
         "invalid.js",
@@ -191,7 +191,7 @@ fn process_builtins_and_event_loop() {
         const { EventEmitter } = require('events');
         check(process === require('node:process') && console === require('console'), 'globals');
         check(process.argv[1] === __filename && process.argv[2] === 'argument', 'argv');
-        check(process.cwd() === __dirname && process.env.NODERUST_TEST === 'found', 'cwd and env');
+        check(process.cwd() === __dirname && process.env.ODEN3_TEST === 'found', 'cwd and env');
         process.env.TEST_SET = 123;
         check(process.env.TEST_SET === '123', 'env string coercion');
         check(process.platform === os.platform() && process.arch === os.arch(), 'os identity');
@@ -287,7 +287,7 @@ fn error_stacks_and_exit_status() {
 
     let output = f.run(&[]);
     assert_eq!(output.status.code(), Some(1));
-    assert!(stderr(&output).contains("Usage: noderust"));
+    assert!(stderr(&output).contains("Usage: oden3"));
 }
 
 #[test]
