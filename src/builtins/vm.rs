@@ -79,6 +79,66 @@ where
     result
 }
 
+fn copy_own_properties<'s>(
+    scope: &mut PinScope<'s, '_>,
+    from: Local<'s, v8::Object>,
+    to: Local<'s, v8::Object>,
+) {
+    let Some(keys) = from.get_own_property_names(scope, v8::GetPropertyNamesArgs::default()) else {
+        return;
+    };
+    let get_name: Local<v8::Name> = v8::String::new(scope, "get").unwrap().into();
+    let set_name: Local<v8::Name> = v8::String::new(scope, "set").unwrap().into();
+    let get_key: Local<Value> = get_name.into();
+    let set_key: Local<Value> = set_name.into();
+    let value_key = js_string(scope, "value");
+    let writable_key = js_string(scope, "writable");
+    let enumerable_key = js_string(scope, "enumerable");
+    let configurable_key = js_string(scope, "configurable");
+    for i in 0..keys.length() {
+        let Some(key) = keys.get_index(scope, i) else {
+            continue;
+        };
+        let Ok(name) = Local::<v8::Name>::try_from(key) else {
+            continue;
+        };
+        v8::tc_scope!(let tc, scope);
+        let Some(desc_val) = from.get_own_property_descriptor(tc, name) else {
+            continue;
+        };
+        let Ok(desc_obj) = Local::<v8::Object>::try_from(desc_val) else {
+            continue;
+        };
+        let has_get = desc_obj.has_own_property(tc, get_name).unwrap_or(false);
+        let has_set = desc_obj.has_own_property(tc, set_name).unwrap_or(false);
+        let mut prop = if has_get || has_set {
+            let getter = desc_obj
+                .get(tc, get_key)
+                .unwrap_or_else(|| v8::undefined(tc).into());
+            let setter = desc_obj
+                .get(tc, set_key)
+                .unwrap_or_else(|| v8::undefined(tc).into());
+            v8::PropertyDescriptor::new_from_get_set(getter, setter)
+        } else {
+            let value = desc_obj
+                .get(tc, value_key)
+                .unwrap_or_else(|| v8::undefined(tc).into());
+            let writable = desc_obj
+                .get(tc, writable_key)
+                .map(|v| v.boolean_value(tc))
+                .unwrap_or(true);
+            v8::PropertyDescriptor::new_from_value_writable(value, writable)
+        };
+        if let Some(enumerable) = desc_obj.get(tc, enumerable_key) {
+            prop.set_enumerable(enumerable.boolean_value(tc));
+        }
+        if let Some(configurable) = desc_obj.get(tc, configurable_key) {
+            prop.set_configurable(configurable.boolean_value(tc));
+        }
+        let _ = to.define_property(tc, name, &prop);
+    }
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -157,41 +217,28 @@ pub fn dispatch<'s>(
             };
             let ctx = Local::new(scope, global_ctx);
             let ctx_global = ctx.global(scope);
-            run_with_timeout(scope, timeout_ms, |scope| {
-                if let Some(sandbox) = sandbox
-                    && let Some(keys) =
-                        sandbox.get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-                {
-                    for i in 0..keys.length() {
-                        if let Some(key) = keys.get_index(scope, i)
-                            && let Some(val) = sandbox.get(scope, key)
-                        {
-                            ctx_global.set(scope, key, val);
-                        }
-                    }
-                }
-                let result = {
+            if let Some(sandbox) = sandbox {
+                copy_own_properties(scope, sandbox, ctx_global);
+            }
+            let (result, exception) = {
+                v8::tc_scope!(let tc, scope);
+                let res = run_with_timeout(tc, timeout_ms, |scope| {
                     let ctx_scope = &mut v8::ContextScope::new(scope, ctx);
                     let unbound = Local::new(ctx_scope, unbound);
                     let script = unbound.bind_to_current_context(ctx_scope);
                     script.run(ctx_scope)
-                };
-                if result.is_some()
-                    && let Some(sandbox) = sandbox
-                    && let Some(keys) = ctx_global
-                        .get_own_property_names(scope, v8::GetPropertyNamesArgs::default())
-                {
-                    for i in 0..keys.length() {
-                        if let Some(key) = keys.get_index(scope, i) {
-                            let Some(val) = ctx_global.get(scope, key) else {
-                                return None;
-                            };
-                            sandbox.set(scope, key, val);
-                        }
-                    }
-                }
-                result
-            })
+                });
+                let exc = tc.exception();
+                (res, exc)
+            };
+            if let Some(sandbox) = sandbox {
+                copy_own_properties(scope, ctx_global, sandbox);
+            }
+            if let Some(exc) = exception {
+                scope.throw_exception(exc);
+                return None;
+            }
+            result
         }
         _ => Some(crate::throw_error(scope, "Unknown vm operation")),
     }
