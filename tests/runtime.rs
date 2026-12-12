@@ -1657,6 +1657,9 @@ fn package_script_accepts_equals_form() {
     let output = f.run(&["--run="]);
     assert_eq!(output.status.code(), Some(9));
     assert_eq!(stderr(&output), "Available scripts are:\n  build: exit 4\n");
+    let output = f.run(&["--run=", "build"]);
+    assert_eq!(output.status.code(), Some(9));
+    assert_eq!(stderr(&output), "Available scripts are:\n  build: exit 4\n");
 }
 
 #[test]

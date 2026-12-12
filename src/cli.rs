@@ -8,21 +8,23 @@ use std::{
 use v8::Local;
 
 pub fn run_package_script(name: Option<&str>, mut args: impl Iterator<Item = OsString>) -> u8 {
-    let mut name = name.filter(|name| !name.is_empty()).map(OsString::from);
-    for arg in args.by_ref() {
-        if arg == "--" {
-            break;
+    let mut script = name.filter(|name| !name.is_empty()).map(OsString::from);
+    if name != Some("") {
+        for arg in args.by_ref() {
+            if arg == "--" {
+                break;
+            }
+            if arg == "--no-warnings" {
+                continue;
+            }
+            if script.is_some() {
+                eprintln!("Unexpected argument {arg:?}; pass script arguments after --");
+                return 1;
+            }
+            script = Some(arg);
         }
-        if arg == "--no-warnings" {
-            continue;
-        }
-        if name.is_some() {
-            eprintln!("Unexpected argument {arg:?}; pass script arguments after --");
-            return 1;
-        }
-        name = Some(arg);
     }
-    match run(name.as_deref(), args) {
+    match run(script.as_deref(), args) {
         Ok(status) => status,
         Err(message) => {
             eprintln!("{message}");
