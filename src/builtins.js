@@ -921,30 +921,42 @@
   };
   const statWatchers = new Map();
   const statWatchPath = (name) => path.resolve(filePath(name).toString());
-  function watchedStat(filename) {
+  function watchedStat(filename, bigint) {
     try {
-      return fs.statSync(filename);
+      return fsCall('stat', false, filename, bigint);
     } catch {
-      return new Stats(Array(15).fill(0));
+      return null;
     }
+  }
+  function watchStats(fields, bigint) {
+    if (!bigint) return new Stats(fields ?? Array(15).fill(0));
+    const values = fields?.slice() ?? Array(15).fill(0n);
+    const times = [[2, 'atimeNs'], [3, 'mtimeNs'], [14, 'ctimeNs'], [4, 'birthtimeNs']];
+    for (const [index] of times) values[index] /= 1000000n;
+    const stats = new Stats(values.map(Number));
+    for (const [index, key] of ['size', null, 'atimeMs', 'mtimeMs', 'birthtimeMs', 'mode', 'dev', 'ino', 'nlink', 'uid', 'gid', 'rdev', 'blksize', 'blocks', 'ctimeMs'].entries()) {
+      if (key) stats[key] = values[index];
+    }
+    for (const [index, key] of times) stats[key] = fields?.[index] ?? 0n;
+    return stats;
   }
   fs.watchFile = (name, options, listener) => {
     if (typeof options === 'function') [listener, options] = [options, undefined];
     const filename = statWatchPath(name);
     checkFileCallback(listener);
-    const { persistent = true, interval = 5007 } = options ?? {};
+    const { persistent = true, interval = 5007, bigint = false } = options ?? {};
     fileNumber('interval', interval);
     let entry = statWatchers.get(filename);
     if (entry === undefined) {
       const watcher = new EventEmitter();
-      let previous = watchedStat(filename);
+      let previous = watchedStat(filename, bigint);
       const timer = timers.setInterval(() => {
-        const current = watchedStat(filename);
-        if (['dev', 'ino', 'mode', 'nlink', 'uid', 'gid', 'rdev', 'size', 'blksize', 'blocks', 'mtimeMs', 'ctimeMs']
-          .some((key) => current[key] !== previous[key])) {
+        const current = watchedStat(filename, bigint);
+        if (current === null ? previous !== null : previous === null ||
+          current.some((value, index) => index !== 2 && value !== previous[index])) {
           const old = previous;
           previous = current;
-          watcher.emit('change', current, old);
+          watcher.emit('change', watchStats(current, bigint), watchStats(old, bigint));
         }
       }, interval);
       watcher.ref = () => { timer.ref(); return watcher; };
@@ -956,7 +968,12 @@
         nextTick(() => watcher.emit('stop'));
       };
       if (!persistent) watcher.unref();
-      if (previous.mode === 0) nextTick(() => watcher.emit('change', previous, previous));
+      if (previous === null) nextTick(() => {
+        if (statWatchers.get(filename)?.watcher === watcher) {
+          const missing = watchStats(null, bigint);
+          watcher.emit('change', missing, missing);
+        }
+      });
       entry = { watcher };
       statWatchers.set(filename, entry);
     }

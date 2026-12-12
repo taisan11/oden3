@@ -132,7 +132,7 @@ enum Output {
     Text(String),
     Count(usize),
     Opened(File),
-    Stats(Metadata),
+    Stats(Metadata, bool),
     Entries(Vec<(String, u8)>),
 }
 
@@ -193,6 +193,49 @@ fn ms(time: io::Result<SystemTime>) -> f64 {
         Ok(duration) => duration.as_secs_f64() * 1e3,
         Err(error) => -error.duration().as_secs_f64() * 1e3,
     })
+}
+
+fn ns(time: io::Result<SystemTime>) -> i128 {
+    time.map_or(0, |time| match time.duration_since(UNIX_EPOCH) {
+        Ok(duration) => duration.as_nanos() as i128,
+        Err(error) => -(error.duration().as_nanos() as i128),
+    })
+}
+
+fn bigint_stats<'s>(scope: &mut PinScope<'s, '_>, meta: &Metadata) -> Option<Local<'s, Value>> {
+    #[cfg(unix)]
+    let extra = [
+        meta.mode() as i128,
+        meta.dev() as i128,
+        meta.ino() as i128,
+        meta.nlink() as i128,
+        meta.uid() as i128,
+        meta.gid() as i128,
+        meta.rdev() as i128,
+        meta.blksize() as i128,
+        meta.blocks() as i128,
+        meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128,
+    ];
+    #[cfg(not(unix))]
+    let extra = [0; 10];
+    let fields = [
+        meta.len() as i128,
+        0,
+        ns(meta.accessed()),
+        ns(meta.modified()),
+        ns(meta.created()),
+    ];
+    let mut values = Vec::with_capacity(15);
+    for (index, number) in fields.into_iter().chain(extra).enumerate() {
+        values.push(if index == 1 {
+            v8::Integer::new_from_unsigned(scope, kind(meta.file_type()).into()).into()
+        } else {
+            let absolute = number.unsigned_abs();
+            let words = [absolute as u64, (absolute >> 64) as u64];
+            v8::BigInt::new_from_words(scope, number < 0, &words)?.into()
+        });
+    }
+    Some(v8::Array::new_with_elements(scope, &values).into())
 }
 
 fn timestamp(seconds: f64) -> io::Result<SystemTime> {
@@ -521,7 +564,8 @@ fn finish<'s>(
             let fd = scope.get_slot_mut::<Runtime>()?.files.insert(file);
             v8::Integer::new_from_unsigned(scope, fd).into()
         }
-        Output::Stats(meta) => {
+        Output::Stats(meta, true) => bigint_stats(scope, &meta)?,
+        Output::Stats(meta, false) => {
             #[cfg(unix)]
             let extra = [
                 meta.mode() as f64,
@@ -656,6 +700,7 @@ pub fn dispatch<'s>(
     let recursive = args.get(8).is_true();
     let flag = args.get(9).is_true();
     let exclusive = args.get(10).is_true();
+    let bigint = args.get(4).is_true();
     let syscall = match op.as_str() {
         "readFile" => "open",
         "writeFile" | "appendFile" => "open",
@@ -702,9 +747,11 @@ pub fn dispatch<'s>(
                         target.with_file(write)
                     }
                 }
-                "stat" => fs::metadata(p).map(Output::Stats),
-                "lstat" => fs::symlink_metadata(p).map(Output::Stats),
-                "fstat" => target.with_file(|f| f.metadata().map(Output::Stats)),
+                "stat" => fs::metadata(p).map(|meta| Output::Stats(meta, bigint)),
+                "lstat" => fs::symlink_metadata(p).map(|meta| Output::Stats(meta, bigint)),
+                "fstat" => {
+                    target.with_file(|f| f.metadata().map(|meta| Output::Stats(meta, bigint)))
+                }
                 "readdir" | "opendir" => list(p),
                 "mkdir" => {
                     let first = recursive

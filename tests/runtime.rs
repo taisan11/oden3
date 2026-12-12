@@ -275,6 +275,28 @@ fs.writeFileSync(filename, 'longer');
 }
 
 #[test]
+fn watch_file_reports_bigint_stats() {
+    Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+fs.writeFileSync('watched', 'a');
+const watchdog = setTimeout(() => { throw new Error('watchFile did not emit'); }, 2000);
+fs.watchFile('watched', { bigint: true, interval: 20 }, (current, previous) => {
+  assert.equal(current.size, 6n);
+  assert.equal(previous.size, 1n);
+  assert.equal(typeof current.ino, 'bigint');
+  assert.ok(current.mtimeNs > 0n);
+  assert.equal(current.mtimeMs, current.mtimeNs / 1000000n);
+  fs.unwatchFile('watched');
+  clearTimeout(watchdog);
+});
+fs.writeFileSync('watched', 'longer');
+"#,
+    );
+}
+
+#[test]
 fn async_hooks_tracks_resources_and_propagates_local_storage() {
     let fixture = Fixture::new();
     fixture.write(
