@@ -199,7 +199,7 @@
     }
     captureCallback = fn;
   };
-  const testBuiltin = makeTestBuiltin(process, timers);
+  const testBuiltin = makeTestBuiltin(process, timers, builtins, invalidArgumentValue);
   builtins.test = testBuiltin.test;
   Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
@@ -1139,7 +1139,11 @@
     }
     if (microtaskFailed) throw microtaskError;
     if (operation === 'destroyAsyncResources') return asyncHooks.flushDestroy();
-    if (operation === 'beforeExit') { invoke(process.emit, process, ['beforeExit', process.exitCode ?? 0]); return; }
+    if (operation === 'beforeExit') {
+      testBuiltin.beforeExit();
+      invoke(process.emit, process, ['beforeExit', process.exitCode ?? 0]);
+      return;
+    }
     if (operation === 'exit') {
       testBuiltin.check();
       return finishExit();

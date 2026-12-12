@@ -1152,6 +1152,109 @@ fn node_test_runs_async_cases_and_propagates_failures() {
 }
 
 #[test]
+fn node_test_runs_hooks_and_restores_local_mocks() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { test, suite, before, after, beforeEach, afterEach, assert: assertions } = require('node:test');
+      const seen = [];
+      const target = { greet(name) { return 'hello ' + name; }, value: 1 };
+      const original = target.greet;
+      before(t => seen.push(t.fullName));
+      beforeEach(t => seen.push('before ' + t.name));
+      afterEach(t => seen.push('after ' + t.name));
+      after(async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        seen.push('root cleanup');
+      });
+      assertions.register('isContext', function (context) {
+        assert.strictEqual(this, context);
+      });
+      suite('group', { concurrency: 2 }, () => {
+        before(() => seen.push('suite setup'));
+        after(() => seen.push('suite cleanup'));
+        test('slow', async t => {
+          t.plan(3);
+          t.assert.isContext(t);
+          const mock = t.mock.method(target, 'greet', () => 'mocked');
+          t.mock.property(target, 'value', 2);
+          t.after(() => { assert.strictEqual(target.value, 2); });
+          t.assert.strictEqual(target.greet('world'), 'mocked');
+          await t.waitFor(() => {
+            if (!seen.includes('fast body')) throw new Error('waiting');
+          }, { interval: 1, timeout: 100 });
+          t.assert.lastCalledWith(mock, 'world');
+        });
+        test('fast', t => {
+          seen.push('fast body');
+          t.skip('skipped after setup');
+        });
+        test.skip('static skip', () => assert.fail('must not run'));
+      });
+      test({ name: 'parent', fn: async t => {
+        await t.test('child', t => {
+          assert.strictEqual(t.fullName, 'parent > child');
+          assert.strictEqual(t.signal.aborted, false);
+        });
+      } });
+      test('deferred plan', t => {
+        t.plan(1, { wait: 100 });
+        setImmediate(() => t.assert.ok(true));
+      });
+      process.on('exit', () => {
+        assert.strictEqual(target.greet, original);
+        assert.strictEqual(target.value, 1);
+        assert.strictEqual(seen[0], '<root>');
+        assert.strictEqual(seen.at(-1), 'root cleanup');
+        assert(!seen.includes('before static skip'));
+        assert(seen.includes('after fast'));
+        assert(seen.indexOf('suite cleanup') > seen.indexOf('after slow'));
+        assert(seen.indexOf('before child') > seen.indexOf('before parent'));
+      });
+    "#,
+    );
+}
+
+#[test]
+fn node_test_run_streams_file_results_without_failing_the_caller() {
+    let f = Fixture::new();
+    f.write(
+        "child.mjs",
+        r#"
+      import { test } from 'node:test';
+      test.only('ordinary test', () => {});
+      test.only('matching expected failure', { expectFailure: /expected error/ }, () => { throw Error('expected error'); });
+      test.only('unexpected success', { expectFailure: true }, () => {});
+      test('skipped', { skip: true, todo: true }, () => { throw Error('not reached'); });
+      test('excluded by only', () => { throw Error('not reached'); });
+    "#,
+    );
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { run } = require('node:test');
+      const stream = run({ files: ['child.mjs'], only: true });
+      const listenerNames = [];
+      stream.on('test:pass', data => listenerNames.push(data.name));
+      (async () => {
+        const events = [];
+        for await (const event of stream) events.push(event);
+        assert.deepStrictEqual(listenerNames, ['ordinary test', 'matching expected failure', 'skipped', 'excluded by only']);
+        assert.strictEqual(events.find(e => e.type === 'test:pass' && e.data.name === 'excluded by only').data.skip, true);
+        const skipped = events.find(e => e.type === 'test:pass' && e.data.name === 'skipped');
+        assert.strictEqual(skipped.data.skip, true);
+        assert.strictEqual(skipped.data.todo, undefined);
+        const failure = events.find(e => e.type === 'test:fail');
+        assert.strictEqual(failure.data.name, 'unexpected success');
+        assert.strictEqual(failure.data.details.error.failureType, 'expectedFailure');
+        assert.strictEqual(failure.data.details.error.code, 'ERR_TEST_FAILURE');
+        assert.strictEqual(events.at(-1).data.success, false);
+      })();
+    "#,
+    );
+}
+
+#[test]
 fn event_emitter_listener_lifecycle() {
     let f = Fixture::new();
     f.check(
