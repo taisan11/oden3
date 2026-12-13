@@ -3,6 +3,7 @@
 
   const usv = (value) => String(value).toWellFormed();
   const utf8 = (value) => host('buffer', 'encode', String(value), 'utf8');
+  const eol = host('osEol');
   function view(value) {
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Uint8Array(value);
@@ -16,7 +17,7 @@
   }
 
   const kResistStopPropagation = Symbol('kResistStopPropagation');
-  let dispatchEvent, trustEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
+  let initEvent, dispatchEvent, dispatchTrustedEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
   const names = ['IndexSizeError', 'DOMStringSizeError', 'HierarchyRequestError', 'WrongDocumentError',
     'InvalidCharacterError', 'NoDataAllowedError', 'NoModificationAllowedError', 'NotFoundError',
     'NotSupportedError', 'InUseAttributeError', 'InvalidStateError', 'SyntaxError',
@@ -26,6 +27,19 @@
   class DOMException extends Error {
     constructor(message = '', name = 'Error') { super(String(message)); this.name = String(name); }
     get code() { return names.indexOf(this.name) + 1; }
+  }
+  const exceptionConstants = [
+    'INDEX_SIZE_ERR', 'DOMSTRING_SIZE_ERR', 'HIERARCHY_REQUEST_ERR', 'WRONG_DOCUMENT_ERR',
+    'INVALID_CHARACTER_ERR', 'NO_DATA_ALLOWED_ERR', 'NO_MODIFICATION_ALLOWED_ERR', 'NOT_FOUND_ERR',
+    'NOT_SUPPORTED_ERR', 'INUSE_ATTRIBUTE_ERR', 'INVALID_STATE_ERR', 'SYNTAX_ERR',
+    'INVALID_MODIFICATION_ERR', 'NAMESPACE_ERR', 'INVALID_ACCESS_ERR', 'VALIDATION_ERR',
+    'TYPE_MISMATCH_ERR', 'SECURITY_ERR', 'NETWORK_ERR', 'ABORT_ERR', 'URL_MISMATCH_ERR',
+    'QUOTA_EXCEEDED_ERR', 'TIMEOUT_ERR', 'INVALID_NODE_TYPE_ERR', 'DATA_CLONE_ERR',
+  ];
+  for (const [index, name] of exceptionConstants.entries()) {
+    const descriptor = { value: index + 1, enumerable: true };
+    Object.defineProperty(DOMException, name, descriptor);
+    Object.defineProperty(DOMException.prototype, name, descriptor);
   }
   class QuotaExceededError extends DOMException {
     #quota;
@@ -42,49 +56,85 @@
     #type;
     #target = null;
     #currentTarget = null;
+    #bubbles;
+    #cancelable;
+    #composed;
+    #timeStamp;
     #stopped = false;
+    #immediateStopped = false;
     #prevented = false;
+    #passive = false;
     #trusted = false;
     constructor(type, init = {}) {
       if (arguments.length === 0) throw new TypeError('Event type is required');
       this.#type = String(type);
-      this.bubbles = Boolean(init.bubbles);
-      this.cancelable = Boolean(init.cancelable);
-      this.composed = Boolean(init.composed);
-      this.timeStamp = performanceNow();
+      this.#bubbles = Boolean(init?.bubbles);
+      this.#cancelable = Boolean(init?.cancelable);
+      this.#composed = Boolean(init?.composed);
+      this.#timeStamp = performanceNow();
     }
     get type() { return this.#type; }
+    get bubbles() { return this.#bubbles; }
+    get cancelable() { return this.#cancelable; }
+    get composed() { return this.#composed; }
+    get timeStamp() { return this.#timeStamp; }
     get target() { return this.#target; }
     get currentTarget() { return this.#currentTarget; }
     get eventPhase() { return this.#currentTarget === null ? 0 : 2; }
     get defaultPrevented() { return this.#prevented; }
     get isTrusted() { return this.#trusted; }
     composedPath() { return this.#currentTarget === null ? [] : [this.#currentTarget]; }
-    preventDefault() { if (this.cancelable) this.#prevented = true; }
-    stopPropagation() {}
-    stopImmediatePropagation() { this.#stopped = true; }
+    get cancelBubble() { return this.#stopped; }
+    set cancelBubble(value) { if (value) this.#stopped = true; }
+    get returnValue() { return !this.#prevented; }
+    set returnValue(value) { if (!value) this.#cancel(); }
+    #cancel() { if (this.#cancelable && !this.#passive) this.#prevented = true; }
+    preventDefault() { this.#cancel(); }
+    stopPropagation() { this.#stopped = true; }
+    stopImmediatePropagation() { this.#stopped = this.#immediateStopped = true; }
+    initEvent(type, bubbles = false, cancelable = false) {
+      if (arguments.length === 0) throw new TypeError('Event type is required');
+      this.#initialize(String(type), Boolean(bubbles), Boolean(cancelable));
+    }
+    #initialize(type, bubbles, cancelable) {
+      if (this.#currentTarget !== null) return false;
+      this.#type = type;
+      this.#bubbles = bubbles;
+      this.#cancelable = cancelable;
+      this.#stopped = this.#immediateStopped = this.#prevented = this.#trusted = false;
+      this.#target = null;
+      return true;
+    }
     static {
-      trustEvent = (event) => { event.#trusted = true; };
-      dispatchEvent = (event, target, records) => {
+      initEvent = (event, ...args) => event.#initialize(...args);
+      dispatchEvent = (event, target, listeners, trusted) => {
         if (event.#currentTarget !== null) throw new DOMException('Event already being dispatched', 'InvalidStateError');
-        event.#target = event.#currentTarget = target;
+        event.#trusted = trusted;
+        event.#target = target;
         try {
-          for (const record of records.slice()) {
-            if (event.#stopped && !record.resistStop) continue;
-            if (record.removed) continue;
-            if (record.once) target.removeEventListener(event.type, record.callback, record.capture);
-            try {
-              if (typeof record.callback === 'function') record.callback.call(target, event);
-              else record.callback.handleEvent?.(event);
-            } catch (error) {
-              timers.setTimeout(() => { throw error; }, 0);
+          for (const capture of [true, false]) {
+            const stopped = event.#stopped;
+            event.#currentTarget = target;
+            for (const record of (listeners.get(event.#type) ?? []).slice()) {
+              if (record.capture !== capture || record.removed) continue;
+              if ((stopped || event.#immediateStopped) && !record.resistStop) continue;
+              if (record.once) removeListener(listeners, event.#type, record.callback, capture);
+              event.#passive = record.passive;
+              try {
+                if (typeof record.callback === 'function') Reflect.apply(record.callback, target, [event]);
+                else record.callback.handleEvent(event);
+              } catch (error) {
+                timers.setTimeout(() => { throw error; }, 0);
+              } finally {
+                event.#passive = false;
+              }
             }
           }
         } finally {
           event.#currentTarget = null;
-          event.#stopped = false;
+          event.#stopped = event.#immediateStopped = false;
         }
-        return !event.defaultPrevented;
+        return !event.#prevented;
       };
     }
   }
@@ -100,41 +150,78 @@
       this.#detail = init?.detail ?? null;
     }
     get detail() { return this.#detail; }
+    initCustomEvent(type, bubbles = false, cancelable = false, detail = null) {
+      if (arguments.length === 0) throw new TypeError('Event type is required');
+      if (initEvent(this, String(type), Boolean(bubbles), Boolean(cancelable))) this.#detail = detail;
+    }
   }
   function performanceNow() { return host('uptime') * 1000; }
+  function listenerCallback(callback) {
+    if (callback == null) return null;
+    if (typeof callback === 'function' || typeof callback === 'object') return callback;
+    throw new TypeError('Expected an EventListener');
+  }
+  function removeListener(listeners, type, callback, capture) {
+    const records = listeners.get(type);
+    const index = records?.findIndex((record) => record.callback === callback && record.capture === capture) ?? -1;
+    if (index < 0) return;
+    const [record] = records.splice(index, 1);
+    record.removed = true;
+    record.off?.();
+    if (records.length === 0) listeners.delete(type);
+  }
   class EventTarget {
     #listeners = new Map();
     static {
       eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
+      dispatchTrustedEvent = (target, event) => dispatchEvent(event, target, target.#listeners, true);
     }
     addEventListener(type, callback, options = {}) {
-      if (callback == null) return;
+      if (arguments.length < 2) throw new TypeError('Event type and callback are required');
       type = String(type);
+      callback = listenerCallback(callback);
       const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
+      const once = Boolean(options?.once);
+      const passive = Boolean(options?.passive);
       const signal = options?.signal;
       if (signal != null && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
-      if (signal?.aborted) return;
+      const resistStop = Boolean(options?.[kResistStopPropagation]);
+      if (signal?.aborted || callback === null) return;
       let records = this.#listeners.get(type);
       if (!records) this.#listeners.set(type, records = []);
       if (records.some((record) => record.callback === callback && record.capture === capture)) return;
-      const remove = () => this.removeEventListener(type, callback, capture);
-      records.push({ callback, capture, once: Boolean(options?.once),
-        resistStop: Boolean(options?.[kResistStopPropagation]), off: signal ? onAbort(signal, remove) : null });
+      const remove = () => removeListener(this.#listeners, type, callback, capture);
+      records.push({ callback, capture, once, passive, resistStop, off: signal ? onAbort(signal, remove) : null });
     }
     removeEventListener(type, callback, options = {}) {
-      const records = this.#listeners.get(String(type));
+      if (arguments.length < 2) throw new TypeError('Event type and callback are required');
+      type = String(type);
+      callback = listenerCallback(callback);
       const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
-      const index = records?.findIndex((record) => record.callback === callback && record.capture === capture) ?? -1;
-      if (index < 0) return;
-      const [record] = records.splice(index, 1);
-      record.removed = true;
-      record.off?.();
+      removeListener(this.#listeners, type, callback, capture);
     }
     dispatchEvent(event) {
       if (!(event instanceof Event)) throw new TypeError('Expected an Event');
-      return dispatchEvent(event, this, this.#listeners.get(event.type) ?? []);
+      return dispatchEvent(event, this, this.#listeners, false);
     }
   }
+  const performanceToken = Symbol();
+  class Performance extends EventTarget {
+    #timeOrigin;
+    constructor(token) {
+      super();
+      if (token !== performanceToken) throw new TypeError('Illegal constructor');
+      this.#timeOrigin = host('timeOrigin');
+    }
+    get timeOrigin() { return this.#timeOrigin; }
+    now() {
+      if (!(#timeOrigin in this)) throw new TypeError('Illegal invocation');
+      return performanceNow();
+    }
+    toJSON() { return { timeOrigin: this.#timeOrigin }; }
+    get [Symbol.toStringTag]() { return 'Performance'; }
+  }
+  const performance = new Performance(performanceToken);
   const signalToken = Symbol();
   const dependentSignals = new FinalizationRegistry((remove) => { for (const off of remove) off(); });
   class AbortSignal extends EventTarget {
@@ -221,9 +308,7 @@
         for (const affected of pending) {
           for (const step of affected.#steps) step();
           affected.#steps.clear();
-          const event = new Event('abort');
-          trustEvent(event);
-          affected.dispatchEvent(event);
+          dispatchTrustedEvent(affected, new Event('abort'));
         }
       };
       onAbort = (signal, step) => {
@@ -239,11 +324,13 @@
   }
 
   function atob(value) {
+    if (arguments.length === 0) throw new TypeError('Base64 input is required');
     const text = host('buffer', 'atob', String(value));
     if (text === null) throw new DOMException('Invalid base64', 'InvalidCharacterError');
     return text;
   }
   function btoa(value) {
+    if (arguments.length === 0) throw new TypeError('Binary string is required');
     const text = host('buffer', 'btoa', String(value));
     if (text === null) throw new DOMException('The string contains characters outside Latin1', 'InvalidCharacterError');
     return text;
@@ -353,12 +440,18 @@
     #bytes;
     #type;
     constructor(parts = [], options = {}) {
+      const option = options?.endings;
+      const endings = option === undefined ? 'transparent' : String(option);
+      if (endings !== 'native' && endings !== 'transparent') {
+        throw new TypeError('Invalid Blob endings');
+      }
       this.#bytes = join(Array.from(parts, (part) => {
         if (part instanceof Blob) return part.#bytes;
         if (ArrayBuffer.isView(part) || part instanceof ArrayBuffer) return view(part);
-        return utf8(part);
+        const text = usv(part);
+        return utf8(endings === 'native' ? text.replace(/\r\n?|\n/g, eol) : text);
       }));
-      const type = String(options.type ?? '');
+      const type = String(options?.type ?? '');
       this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase();
     }
     get size() { return this.#bytes.length; }
@@ -376,11 +469,16 @@
     static { blobBytes = (blob) => blob.#bytes.slice(); }
   }
   class File extends Blob {
+    #name;
+    #lastModified;
     constructor(parts, name, options = {}) {
+      if (arguments.length < 2) throw new TypeError('File parts and name are required');
       super(parts, options);
-      this.name = usv(name);
-      this.lastModified = Number(options.lastModified ?? Date.now());
+      this.#name = usv(name);
+      this.#lastModified = Number(options?.lastModified ?? Date.now());
     }
+    get name() { return this.#name; }
+    get lastModified() { return this.#lastModified; }
   }
   class FormData {
     #entries = [];
@@ -392,12 +490,30 @@
       if (filename !== undefined) throw new TypeError('Expected a Blob');
       return usv(value);
     }
-    append(name, value, filename) { this.#entries.push([usv(name), this.#value(value, filename)]); }
-    delete(name) { name = usv(name); this.#entries = this.#entries.filter(([key]) => key !== name); }
-    get(name) { return this.getAll(name)[0] ?? null; }
-    getAll(name) { name = usv(name); return this.#entries.filter(([key]) => key === name).map(([, value]) => value); }
-    has(name) { return this.getAll(name).length !== 0; }
+    append(name, value, filename) {
+      if (arguments.length < 2) throw new TypeError('FormData name and value are required');
+      this.#entries.push([usv(name), this.#value(value, filename)]);
+    }
+    delete(name) {
+      if (arguments.length === 0) throw new TypeError('FormData name is required');
+      name = usv(name);
+      this.#entries = this.#entries.filter(([key]) => key !== name);
+    }
+    get(name) {
+      if (arguments.length === 0) throw new TypeError('FormData name is required');
+      return this.getAll(name)[0] ?? null;
+    }
+    getAll(name) {
+      if (arguments.length === 0) throw new TypeError('FormData name is required');
+      name = usv(name);
+      return this.#entries.filter(([key]) => key === name).map(([, value]) => value);
+    }
+    has(name) {
+      if (arguments.length === 0) throw new TypeError('FormData name is required');
+      return this.getAll(name).length !== 0;
+    }
     set(name, value, filename) {
+      if (arguments.length < 2) throw new TypeError('FormData name and value are required');
       name = usv(name); value = this.#value(value, filename);
       const index = this.#entries.findIndex(([key]) => key === name);
       if (index < 0) this.#entries.push([name, value]);
@@ -410,11 +526,14 @@
     *keys() { for (const [key] of this) yield key; }
     *values() { for (const [, value] of this) yield value; }
     [Symbol.iterator]() { return this.entries(); }
-    forEach(callback, thisArg) { for (const [key, value] of this) callback.call(thisArg, value, key, this); }
+    forEach(callback, thisArg) {
+      if (typeof callback !== 'function') throw new TypeError('Expected a FormData callback');
+      for (const [key, value] of this) Reflect.apply(callback, thisArg, [value, key, this]);
+    }
   }
 
   return {
-    globals: { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, atob, btoa,
+    globals: { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, Performance, performance, atob, btoa,
       TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
     onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,

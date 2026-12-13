@@ -1845,10 +1845,6 @@
     },
     clearScreenDown(stream, callback) { return stream.write('\x1b[0J', callback); },
   };
-  const performance = {
-    timeOrigin: host('timeOrigin'),
-    now() { return host('uptime') * 1000; },
-  };
   const platform = host('platform');
   const env = new Proxy(Object.assign(Object.create(null), Object.fromEntries(host('env'))), {
     set(object, key, value) {
@@ -1951,14 +1947,86 @@
     }
     return process.exitCode ?? 0;
   }
-  const log = (...args) => { process.stdout.write(format(...args) + '\n'); };
-  const error = (...args) => { process.stderr.write(format(...args) + '\n'); };
-  const console = { log, info: log, error, warn: error, assert(condition, ...args) {
-    if (condition) return;
-    if (typeof args[0] === 'string') error('Assertion failed: ' + args[0], ...args.slice(1));
-    else if (args.length) error('Assertion failed:', ...args);
-    else error('Assertion failed');
-  } };
+  let groupDepth = 0;
+  const counts = new Map();
+  const clocks = new Map();
+  const clockNow = () => host('uptime') * 1000;
+  function print(stream, text) {
+    const indent = '  '.repeat(groupDepth);
+    stream.write(indent + text.replaceAll('\n', '\n' + indent) + '\n');
+  }
+  const log = (...args) => { if (args.length) print(process.stdout, format(...args)); };
+  const error = (...args) => { if (args.length) print(process.stderr, format(...args)); };
+  function group(...args) {
+    log(...args);
+    groupDepth++;
+  }
+  function timeLog(label, end, args) {
+    label = String(label);
+    if (!clocks.has(label)) return error('Timer \'' + label + '\' does not exist');
+    const elapsed = clockNow() - clocks.get(label);
+    if (end) clocks.delete(label);
+    print(process.stdout, label + ': ' + elapsed.toFixed(3) + 'ms' + (args.length ? ' ' + format(...args) : ''));
+  }
+  function table(data, properties) {
+    if (data === null || typeof data !== 'object') return log(data);
+    const entries = data instanceof Map ? [...data].map(([key, value], index) => [index, { Key: key, Values: value }])
+      : data instanceof Set ? [...data].map((value, index) => [index, { Values: value }]) : Object.entries(data);
+    const rows = entries.map(([key, value]) => [key,
+      value !== null && typeof value === 'object' ? value : { Values: value }]);
+    const columns = properties === undefined ? [...new Set(rows.flatMap(([, row]) => Object.keys(row)))]
+      : Array.from(properties, String);
+    const cells = [['(index)', ...columns], ...rows.map(([key, row]) => [String(key),
+      ...columns.map((column) => Object.hasOwn(row, column) ? inspect(row[column]) : '')])];
+    const widths = cells[0].map((cell, index) => cells.reduce((width, row) => Math.max(width, row[index].length), cell.length));
+    const rule = widths.map((width) => '─'.repeat(width + 2));
+    const lines = cells.map((row) => '│ ' + row.map((cell, index) => cell.padEnd(widths[index])).join(' │ ') + ' │');
+    lines.unshift('┌' + rule.join('┬') + '┐');
+    lines.splice(2, 0, '├' + rule.join('┼') + '┤');
+    lines.push('└' + rule.join('┴') + '┘');
+    print(process.stdout, lines.join('\n'));
+  }
+  const console = {
+    __proto__: {},
+    log, info: log, debug: log, error, warn: error, dirxml: log, table,
+    assert(condition, ...args) {
+      if (condition) return;
+      if (typeof args[0] === 'string') error('Assertion failed: ' + args[0], ...args.slice(1));
+      else if (args.length) error('Assertion failed:', ...args);
+      else error('Assertion failed');
+    },
+    clear() {
+      groupDepth = 0;
+      if (process.stdout.isTTY) process.stdout.write('\x1b[1;1H\x1b[0J');
+    },
+    trace(...args) {
+      const trace = new Error(format(...args));
+      trace.name = 'Trace';
+      Error.captureStackTrace(trace, console.trace);
+      print(process.stderr, trace.stack);
+    },
+    dir(value, options) { print(process.stdout, inspect(value, options)); },
+    count(label = 'default') {
+      label = String(label);
+      const count = (counts.get(label) ?? 0) + 1;
+      counts.set(label, count);
+      log(label + ': ' + count);
+    },
+    countReset(label = 'default') {
+      label = String(label);
+      if (!counts.delete(label)) error('Count for \'' + label + '\' does not exist');
+    },
+    group, groupCollapsed: group,
+    groupEnd() { if (groupDepth) groupDepth--; },
+    time(label = 'default') {
+      label = String(label);
+      if (clocks.has(label)) return error('Timer \'' + label + '\' already exists');
+      clocks.set(label, clockNow());
+    },
+    timeLog(label = 'default', ...args) { timeLog(label, false, args); },
+    timeEnd(label = 'default') { timeLog(label, true, []); },
+  };
+  Object.defineProperty(console, Symbol.toStringTag, { value: 'console', configurable: true });
   const os = {
     platform: () => platform, arch: () => process.arch,
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
@@ -1973,7 +2041,7 @@
   const bufferConstants = Object.freeze({ MAX_LENGTH: kMaxLength, MAX_STRING_LENGTH: kStringMaxLength });
   const builtins = {
     console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
-    querystring, url, tty, readline, perf_hooks: { performance },
+    querystring, url, tty, readline, perf_hooks: {},
     v8: { startupSnapshot: { isBuildingSnapshot: () => false } },
     events: EventEmitter, util, os, buffer: {
       Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,

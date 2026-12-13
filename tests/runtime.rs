@@ -2919,6 +2919,229 @@ fn wintertc_fetch_data_and_web_globals() {
 }
 
 #[test]
+fn wintertc_events_and_dom_exceptions() {
+    Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      const constants = Object.keys(DOMException);
+      assert.strictEqual(constants.length, 25);
+      for (const [index, key] of constants.entries()) {
+        assert.deepStrictEqual(Object.getOwnPropertyDescriptor(DOMException.prototype, key), {
+          value: index + 1, writable: false, enumerable: true, configurable: false
+        });
+        assert.strictEqual(DOMException[key], index + 1);
+      }
+      assert.strictEqual(new DOMException('', 'DataCloneError').code, DOMException.DATA_CLONE_ERR);
+
+      const target = new EventTarget();
+      const event = new CustomEvent('before', { composed: true, detail: 1, cancelable: true });
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      event.initCustomEvent('test', true, true, 2);
+      assert.strictEqual(event.composed, true);
+      assert.strictEqual(event.bubbles, true);
+      assert.strictEqual(event.detail, 2);
+      assert.strictEqual(event.cancelBubble, false);
+      assert.strictEqual(event.returnValue, true);
+
+      const order = [];
+      const controller = new AbortController();
+      target.addEventListener('test', () => order.push('bubble'), { once: true });
+      target.addEventListener('test', () => assert.fail('aborted listener'), { signal: controller.signal });
+      target.addEventListener('test', received => {
+        assert.strictEqual(received, event);
+        assert.strictEqual(event.eventPhase, Event.AT_TARGET);
+        assert.strictEqual(event.currentTarget, target);
+        event.preventDefault();
+        event.returnValue = false;
+        assert.strictEqual(event.returnValue, true);
+        order.push('capture');
+      }, { passive: true, capture: true, once: true });
+      target.addEventListener('test', () => {
+        controller.abort();
+        event.stopPropagation();
+        event.cancelBubble = false;
+        order.push('stop');
+      }, { once: true, capture: true });
+      target.addEventListener('test', () => order.push('still capture'), { once: true, capture: true });
+      assert.strictEqual(target.dispatchEvent(event), true);
+      assert.deepStrictEqual(order, ['capture', 'stop', 'still capture']);
+      assert.strictEqual(event.cancelBubble, false);
+      assert.strictEqual(event.currentTarget, null);
+      assert.strictEqual(target.dispatchEvent(event), true);
+
+      const bubbling = new EventTarget();
+      const objectListener = { handleEvent(received) {
+        assert.strictEqual(this, objectListener);
+        received.cancelBubble = true;
+        received.cancelBubble = false;
+        received.initCustomEvent('ignored', false, false, 3);
+        assert.strictEqual(received.type, 'test');
+        assert.strictEqual(received.detail, 2);
+        order.push('object');
+      } };
+      bubbling.addEventListener('test', objectListener, { once: true });
+      bubbling.addEventListener('test', objectListener);
+      bubbling.addEventListener('test', function (received) {
+        assert.strictEqual(this, bubbling);
+        assert.strictEqual(received.cancelBubble, true);
+        received.returnValue = false;
+        received.returnValue = true;
+        received.stopImmediatePropagation();
+        order.push('normal');
+      }, { once: true });
+      bubbling.addEventListener('test', () => order.push('last'));
+      assert.strictEqual(bubbling.dispatchEvent(event), false);
+      assert.strictEqual(event.defaultPrevented, true);
+      assert.strictEqual(event.cancelBubble, false);
+      event.initEvent('test', false, true);
+      assert.strictEqual(event.target, null);
+      assert.strictEqual(event.defaultPrevented, false);
+      assert.strictEqual(bubbling.dispatchEvent(event), true);
+      assert.deepStrictEqual(order, ['capture', 'stop', 'still capture', 'bubble', 'object', 'normal', 'last']);
+
+      const recursive = new EventTarget();
+      recursive.addEventListener('test', received => {
+        assert.throws(() => recursive.dispatchEvent(received), { name: 'InvalidStateError' });
+        recursive.dispatchEvent(new Event('test'));
+      }, { once: true });
+      recursive.dispatchEvent(event);
+      assert.throws(() => target.addEventListener('test'), TypeError);
+      assert.throws(() => target.removeEventListener('test'), TypeError);
+    "#);
+}
+
+#[test]
+fn wintertc_blob_file_form_data_and_base64() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      const { EOL } = require('node:os');
+      (async () => {
+        const raw = 'a\rb\r\nc\nd';
+        const endings = 'native';
+        assert.strictEqual(await new Blob([raw]).text(), raw);
+        assert.strictEqual(await new Blob([raw, new Uint8Array([13]), new Blob(['\r\n'])], { endings }).text(),
+          ['a', 'b', 'c', 'd'].join(EOL) + '\r\r\n');
+        assert.throws(() => new Blob([], { endings: 'invalid' }), TypeError);
+        const file = new File([raw], 'example.txt', { endings, lastModified: 42, type: 'TEXT/PLAIN' });
+        assert.strictEqual(await file.text(), ['a', 'b', 'c', 'd'].join(EOL));
+        assert.strictEqual(file.type, 'text/plain');
+        for (const [key, value] of [['name', 'example.txt'], ['lastModified', 42]]) {
+          assert.strictEqual(Object.hasOwn(file, key), false);
+          assert.strictEqual(Object.getOwnPropertyDescriptor(File.prototype, key).get.call(file), value);
+          assert.strictEqual(Reflect.set(file, key, 0), false);
+        }
+        assert.throws(() => new File([]), TypeError);
+        const form = new FormData();
+        for (const name of ['append', 'delete', 'get', 'getAll', 'has', 'set', 'forEach']) {
+          assert.throws(() => form[name](), TypeError);
+        }
+        assert.throws(() => form.append('x'), TypeError);
+        assert.throws(() => form.set('x'), TypeError);
+        assert.deepStrictEqual([...form], []);
+        form.append('x', file);
+        form.append('x', undefined);
+        assert.deepStrictEqual(form.getAll('x'), [file, 'undefined']);
+        form.set('x', new Blob(['x']), 'x.txt');
+        assert.strictEqual(form.get('x').name, 'x.txt');
+        assert.throws(() => atob(), TypeError);
+        assert.throws(() => btoa(), TypeError);
+        assert.strictEqual(btoa(undefined), 'dW5kZWZpbmVk');
+        assert.strictEqual(atob('dW5kZWZpbmVk'), 'undefined');
+        console.log('blobs and base64 ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "blobs and base64 ok\n");
+}
+
+#[test]
+fn wintertc_performance_console_and_timer_globals() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      assert.strictEqual(performance, require('node:perf_hooks').performance);
+      assert.ok(performance instanceof Performance);
+      assert.ok(performance instanceof EventTarget);
+      assert.throws(() => new Performance(), TypeError);
+      assert.deepStrictEqual(performance.toJSON(), { timeOrigin: performance.timeOrigin });
+      performance.addEventListener('time', event => event.preventDefault());
+      assert.strictEqual(performance.dispatchEvent(new Event('time', { cancelable: true })), false);
+
+      assert.strictEqual(console, require('node:console'));
+      assert.strictEqual(Object.prototype.toString.call(console), '[object console]');
+      console.debug('debug %d', 2);
+      console.dir({ key: 1 });
+      console.dirxml('dirxml');
+      console.table([{ value: 2, hidden: 3 }], ['value']);
+      console.count();
+      console.count();
+      console.countReset();
+      console.count();
+      console.group('outer');
+      console.groupCollapsed('inner');
+      console.log('nested');
+      console.groupEnd();
+      console.log('less nested');
+      console.clear();
+      console.log('unindented');
+      console.time('work');
+      console.timeLog('work', 'progress');
+      console.timeEnd('work');
+      console.timeLog('work');
+      console.trace('marker %d', 1);
+
+      (async () => {
+        const timers = require('node:timers');
+        assert.throws(() => timers.setTimeout('0'), { code: 'ERR_INVALID_ARG_TYPE' });
+        assert.throws(() => timers.setInterval('0'), { code: 'ERR_INVALID_ARG_TYPE' });
+        assert.throws(() => setTimeout(), TypeError);
+        await new Promise(resolve => {
+          const local = 1;
+          globalThis.finishTimer = resolve;
+          const handle = setTimeout('finishTimer(typeof local)');
+          assert.ok(+handle > 0);
+          assert.strictEqual(typeof handle.ref, 'function');
+        }).then(result => assert.strictEqual(result, 'undefined'));
+        await new Promise(resolve => setTimeout((...args) => {
+          assert.deepStrictEqual(args, [1, 2]);
+          resolve();
+        }, 0, 1, 2));
+        clearInterval(+setTimeout('throw new Error("cleared timeout ran")', 5));
+        clearTimeout(+setInterval('throw new Error("cleared interval ran")', 5));
+        let ticks = 0;
+        await new Promise(resolve => {
+          globalThis.intervalTick = () => {
+            if (++ticks === 2) {
+              clearInterval(+timer);
+              resolve();
+            }
+          };
+          const timer = setInterval('intervalTick()', 5);
+        });
+        assert.strictEqual(ticks, 2);
+        console.log('timers ok');
+      })();
+    "#);
+    let out = stdout(&output);
+    assert!(out.starts_with("debug 2\n{ key: 1 }\ndirxml\n"), "{out}");
+    assert!(out.contains("│ (index) │ value │"), "{out}");
+    assert!(out.contains("default: 1\ndefault: 2\ndefault: 1\n"), "{out}");
+    assert!(out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"), "{out}");
+    assert!(out.ends_with("timers ok\n"), "{out}");
+    assert!(
+        out.lines().any(|line| line.starts_with("work: ") && line.ends_with("ms progress")),
+        "{out}"
+    );
+    assert!(
+        out.lines().any(|line| line.starts_with("work: ") && line.ends_with("ms")),
+        "{out}"
+    );
+    assert!(
+        stderr(&output).starts_with("Timer 'work' does not exist\nTrace: marker 1\n"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn event_iterator_and_promise_timers_clean_up_listeners_and_handles() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
