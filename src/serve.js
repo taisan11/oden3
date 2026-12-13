@@ -34,7 +34,9 @@
       if (!(response instanceof Response) || response.status < 200) throw new TypeError('Expected an HTTP Response');
       const buffered = method !== 'HEAD' ? takeServerBody(response) : undefined;
       if (buffered === undefined && response.body && method !== 'HEAD') reader = response.body.getReader();
-      const pairs = [...response.headers].map(([name, value]) => [name, Buffer.from(value, 'latin1')]);
+      const pairs = Array.from(response.headers, ([name, value]) => [
+        name, typeof value === 'string' ? value : Buffer.from(value, 'latin1'),
+      ]);
       sent = host('serve', 'respond', id, response.status, pairs, buffered ?? !!reader);
       if (method === 'HEAD') response.body?.cancel().catch(() => {});
       if (!sent) {

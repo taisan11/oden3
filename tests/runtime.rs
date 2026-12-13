@@ -538,6 +538,7 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
   let onDisconnect;
   const disconnected = new Promise((resolve) => { onDisconnect = resolve; });
   let completedSignal;
+  let savedRequest;
   const server = Oden.serve({
     hostname: '127.0.0.1',
     port: 0,
@@ -548,6 +549,10 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
       assert.ok(request.headers instanceof Headers);
       assert.ok(request.signal instanceof AbortSignal);
       const url = new URL(request.url);
+      if (url.pathname === '/headers') {
+        savedRequest = request;
+        return new Response('ok', { headers: { 'x-latin1': 'café' } });
+      }
       if (url.pathname === '/ready') return new Response(null, { status: 204 });
       if (url.pathname === '/fail') throw new Error('handler failed');
       if (url.pathname === '/head') return new Response('ignored', { headers: { 'x-head': 'yes' } });
@@ -597,6 +602,12 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
   assert.equal(request.headers.get('x-reply'), 'yes');
   assert.deepEqual(request.headers.getSetCookie(), ['one=1', 'two=2']);
   assert.equal(await request.text(), 'REQUEST BODY');
+  const headersReply = await fetch(new URL('/headers', server.url), { headers: { 'x-test': 'lazy' } });
+  assert.equal(headersReply.headers.get('x-latin1'), 'café');
+  assert.equal(await headersReply.text(), 'ok');
+  assert.equal(savedRequest.clone().headers.get('x-test'), 'lazy');
+  assert.equal(new Request(savedRequest).headers.get('x-test'), 'lazy');
+  assert.throws(() => savedRequest.headers.set('x-test', 'new'), TypeError);
   assert.equal((await fetch(new URL('/fail', server.url))).status, 500);
   const head = await fetch(new URL('/head', server.url), { method: 'HEAD' });
   assert.equal(head.headers.get('x-head'), 'yes');

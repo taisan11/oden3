@@ -288,6 +288,13 @@
     if (!choices.includes(text)) throw new TypeError('Invalid Request option: ' + text);
     return text;
   }
+  function requestHeaders(state) {
+    if (state.headers === null) {
+      state.headers = immutable(new Headers(state.pairs));
+      state.pairs = undefined;
+    }
+    return state.headers;
+  }
   class Request extends Body {
     constructor(input, init = {}) {
       super();
@@ -295,7 +302,7 @@
       const prior = requests.get(input);
       const url = prior?.url ?? parseURL(input);
       const method = init.method === undefined ? prior?.method ?? 'GET' : requestMethod(init.method);
-      const requestHeaders = new Headers(init.headers ?? prior?.headers);
+      const ownHeaders = new Headers(init.headers ?? (prior && requestHeaders(prior)));
       const signal = init.signal === undefined ? prior?.signal : init.signal;
       if (signal != null && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
       const redirect = option(init.redirect, prior?.redirect ?? 'follow', ['follow', 'error', 'manual']);
@@ -309,7 +316,7 @@
         const [body, type] = bodyInit(init.body);
         if (body instanceof ReadableStream) throw new TypeError('Streaming request uploads are not supported');
         attach(this, body);
-        if (type && !requestHeaders.has('content-type')) requestHeaders.set('content-type', type);
+        if (type && !ownHeaders.has('content-type')) ownHeaders.set('content-type', type);
       } else if (prior) {
         const state = bodies.get(input);
         if (bodyUnusable(state)) throw new TypeError('Body is unusable');
@@ -321,7 +328,7 @@
       } else {
         attach(this, null);
       }
-      requests.set(this, { url, method, headers: requestHeaders, signal: AbortSignal.any(signal ? [signal] : []),
+      requests.set(this, { url, method, headers: ownHeaders, signal: AbortSignal.any(signal ? [signal] : []),
         redirect, credentials, mode, cache, keepalive: Boolean(init.keepalive ?? prior?.keepalive),
         referrer: init.referrer === undefined ? prior?.referrer ?? 'about:client' : String(init.referrer),
         referrerPolicy: init.referrerPolicy === undefined ? prior?.referrerPolicy ?? '' : String(init.referrerPolicy),
@@ -329,7 +336,7 @@
     }
     get url() { return requests.get(this).url; }
     get method() { return requests.get(this).method; }
-    get headers() { return requests.get(this).headers; }
+    get headers() { return requestHeaders(requests.get(this)); }
     get signal() { return requests.get(this).signal; }
     get redirect() { return requests.get(this).redirect; }
     get credentials() { return requests.get(this).credentials; }
@@ -344,7 +351,8 @@
     clone() {
       const result = Object.create(Request.prototype);
       const state = requests.get(this);
-      requests.set(result, { ...state, headers: new Headers(state.headers), signal: AbortSignal.any([state.signal]) });
+      const clonedHeaders = new Headers(requestHeaders(state));
+      requests.set(result, { ...state, headers: clonedHeaders, signal: AbortSignal.any([state.signal]) });
       cloneBody(this, result);
       return result;
     }
@@ -352,7 +360,7 @@
 
   function makeServerRequest(url, method, pairs, stream, signal) {
     const request = Object.create(Request.prototype);
-    requests.set(request, { url: parseURL(url), method, headers: immutable(new Headers(pairs)), signal,
+    requests.set(request, { url, method, headers: null, pairs, signal,
       redirect: 'follow', credentials: 'same-origin', mode: 'cors', cache: 'default', keepalive: false,
       referrer: 'about:client', referrerPolicy: '', integrity: '' });
     attach(request, stream, true, signal);

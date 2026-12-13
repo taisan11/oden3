@@ -195,19 +195,15 @@ fn request_url(parts: &hyper::http::request::Parts, address: SocketAddr) -> Opti
             .ok()
     });
     let authority = parts.uri.authority().or(header.as_ref());
-    let origin = match authority {
-        Some(authority) if !authority.as_str().contains('@') => format!("http://{authority}"),
-        Some(_) => return None,
-        None => format!("http://{address}"),
-    };
     let path = parts
         .uri
         .path_and_query()
         .map_or("/", |value| value.as_str());
-    Some(if path == "*" {
-        format!("{origin}/")
-    } else {
-        format!("{origin}{path}")
+    let path = if path == "*" { "/" } else { path };
+    Some(match authority {
+        Some(authority) if !authority.as_str().contains('@') => format!("http://{authority}{path}"),
+        Some(_) => return None,
+        None => format!("http://{address}{path}"),
     })
 }
 
@@ -225,6 +221,12 @@ async fn exchange(
     let Some(url) = request_url(&parts, address) else {
         return Ok(empty(StatusCode::BAD_REQUEST));
     };
+    let Ok(url) = url::Url::parse(&url) else {
+        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
+    };
+    if !url.username().is_empty() || url.password().is_some_and(|password| !password.is_empty()) {
+        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
+    }
     let upload = (!matches!(parts.method, Method::GET | Method::HEAD) && !body.is_end_stream())
         .then(|| {
             Arc::new(Upload {
@@ -254,7 +256,7 @@ async fn exchange(
         });
     }
     let exchange = Exchange {
-        url,
+        url: url.into(),
         method: parts.method,
         headers: parts.headers,
         upload,
@@ -534,7 +536,19 @@ fn respond<'s>(
         let name = pair.get_index(scope, 0)?;
         let value = pair.get_index(scope, 1)?;
         let name = HeaderName::from_bytes(string(scope, name)?.as_bytes()).ok()?;
-        let Ok(value) = HeaderValue::from_bytes(&bytes(scope, value)?) else {
+        let value = if let Ok(text) = Local::<v8::String>::try_from(value) {
+            let view = v8::ValueView::new(scope, text);
+            match view.data() {
+                v8::ValueViewData::OneByte(data) => HeaderValue::from_bytes(data),
+                v8::ValueViewData::TwoByte(data) => {
+                    let data: Vec<_> = data.iter().map(|&unit| unit as u8).collect();
+                    HeaderValue::from_bytes(&data)
+                }
+            }
+        } else {
+            HeaderValue::from_bytes(&bytes(scope, value)?)
+        };
+        let Ok(value) = value else {
             return Some(throw_error(scope, "Invalid HTTP response header"));
         };
         response.headers_mut().append(name, value);
