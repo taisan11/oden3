@@ -1094,10 +1094,15 @@
     }
 
     close(code = 0, callback) {
+      if (this.destroyed || (this._explicitReset && code === 0)) return;
       if (typeof callback === 'function') this.once('close', callback);
       this.rstCode = code;
       this._explicitReset = true;
-      this.destroy();
+      if (code === 0 && this.writableEnded && !this.writableFinished) {
+        this.once('finish', () => this.destroy());
+      } else {
+        this.destroy();
+      }
     }
 
     _destroy(err, callback) {
