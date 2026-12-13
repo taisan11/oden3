@@ -5447,6 +5447,20 @@ fn process_accepts_space_separated_title_and_warning_file() {
 }
 
 #[test]
+#[cfg(unix)]
+fn abort_on_uncaught_bypasses_exception_listener() {
+    use std::os::unix::process::ExitStatusExt;
+    let f = Fixture::new();
+    let out = f.run(&[
+        "--abort-on-uncaught-exception",
+        "-e",
+        "process.on('uncaughtException', () => { throw Error('listener'); }); throw Error('original');",
+    ]);
+    assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Error: original"), "{}", stderr(&out));
+}
+
+#[test]
 fn process_env_define_property_requires_value() {
     let f = Fixture::new();
     f.check(

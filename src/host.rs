@@ -680,6 +680,14 @@ fn invoke<'s>(
                 Err(error) => throw_error(scope, &error.to_string()),
             }
         }
+        "abortOnUncaught" => {
+            let runtime = scope.get_slot::<Runtime>()?;
+            v8::Boolean::new(
+                scope,
+                runtime.is_main_thread && runtime.abort_on_uncaught_exception,
+            )
+            .into()
+        }
         "setAbortOnUncaught" => {
             let enabled = value.boolean_value(scope);
             scope.get_slot_mut::<Runtime>()?.abort_on_uncaught_exception = enabled;
