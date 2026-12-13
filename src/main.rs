@@ -138,6 +138,7 @@ pub(crate) struct Runtime {
     time_origin: f64,
     timers: builtins::timers::Deadlines,
     rejections: Vec<UnhandledRejection>,
+    handled_rejections: Vec<(Global<v8::Promise>, Global<Value>)>,
     io: async_jobs::Jobs,
     files: builtins::fs::Files,
     fetch: builtins::fetch::Fetch,
@@ -248,6 +249,7 @@ pub(crate) fn run_isolate(
             .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0),
         timers: Default::default(),
         rejections: Vec::new(),
+        handled_rejections: Vec::new(),
         io,
         files: Default::default(),
         fetch: Default::default(),
@@ -481,6 +483,7 @@ fn run(
     let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
     let rejection = js_string(scope, "rejection");
+    let rejection_handled = js_string(scope, "rejectionHandled");
     let destroy = js_string(scope, "destroyAsyncResources");
     let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
@@ -548,6 +551,16 @@ fn run(
             eprint!("Unhandled promise rejection: ");
             report_error(scope, reason);
             return Some(1);
+        }
+        let handled =
+            std::mem::take(&mut scope.get_slot_mut::<Runtime>().unwrap().handled_rejections);
+        if !handled.is_empty() {
+            for (promise, reason) in handled {
+                let promise = Local::new(scope, promise);
+                let reason = Local::new(scope, reason);
+                step.call(scope, nil, &[rejection_handled, reason, promise.into()])?;
+            }
+            continue;
         }
         if step.call(scope, nil, &[destroy])?.is_true() {
             continue;
@@ -750,12 +763,16 @@ extern "C" fn on_rejection(message: v8::PromiseRejectMessage) {
             }
         }
         v8::PromiseRejectEvent::PromiseHandlerAddedAfterReject => {
+            let reason = Global::new(scope, promise.result(scope));
             let promise = Global::new(scope, promise);
-            scope
-                .get_slot_mut::<Runtime>()
-                .unwrap()
+            let runtime = scope.get_slot_mut::<Runtime>().unwrap();
+            let queued = runtime.rejections.len();
+            runtime
                 .rejections
                 .retain(|rejection| rejection.promise != promise);
+            if runtime.rejections.len() == queued {
+                runtime.handled_rejections.push((promise, reason));
+            }
         }
         _ => {}
     }

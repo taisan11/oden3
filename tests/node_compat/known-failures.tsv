@@ -129,7 +129,7 @@ node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	Assert
 node	node/parallel/test-process-title-cli.js	behavior-mismatch	AssertionError: undefined strictEqual 'foo
 node	node/parallel/test-process-uid-gid.js	missing-api	TypeError: process.setuid is not a function
 node	node/parallel/test-process-umask.js	behavior-mismatch	AssertionError: TypeError: The "mode" argument must be of type number
-node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError: '' strictEqual 'Monitored: Shall exit\n
+node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError:
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-querystring-escape.js	behavior-mismatch	URIError: URI malformed
