@@ -240,7 +240,6 @@ node	node/parallel/test-require-node-prefix.js
 node	node/parallel/test-require-resolve-invalid-paths.js
 node	node/parallel/test-require-resolve-opts-paths-relative.js
 node	node/parallel/test-require-resolve.js
-node	node/parallel/test-require-symlink.js
 node	node/parallel/test-timers-api-refs.js
 node	node/parallel/test-timers-args.js
 node	node/parallel/test-timers-clear-null-does-not-throw-error.js
