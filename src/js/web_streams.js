@@ -994,9 +994,9 @@
     if (signal?.aborted) { abort(); return result.promise; }
     if (signal) removeAbort = onAbort(signal, abort);
     if (s.state === 'errored') sourceError(s.error);
-    else if (d.state === 'errored' || d.state === 'erroring') destinationError(d.error);
+    else if (d.state === 'errored') destinationError(d.error);
     else if (s.state === 'closed') sourceClosed();
-    else if (d.closing || d.state === 'closed') destinationError(new TypeError('Destination stream is closed'));
+    else if ((d.state === 'writable' && d.closing) || d.state === 'closed') destinationError(new TypeError('Destination stream is closed'));
     else {
       let reading = false;
       then(reader.closed, () => { if (!reading) sourceClosed(); }, sourceError);
@@ -1004,7 +1004,7 @@
       void (async () => {
         while (!shuttingDown) {
           try { await writer.ready; }
-          catch (error) { destinationError(error); break; }
+          catch { break; }
           if (shuttingDown) break;
           if (s.state === 'closed') { sourceClosed(); break; }
           let item;
@@ -1020,7 +1020,7 @@
             break;
           }
           lastWrite = writer.write(item.value);
-          then(lastWrite, undefined, destinationError);
+          observe(lastWrite);
           if (s.state === 'closed') sourceClosed();
         }
       })();

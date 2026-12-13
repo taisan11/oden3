@@ -8149,6 +8149,43 @@ fn web_stream_byte_tee_isolates_incomplete_elements_at_close() {
 }
 
 #[test]
+fn web_stream_pipe_waits_for_a_write_in_an_erroring_sink() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const reason = new Error('controller error');
+        const entered = Promise.withResolvers();
+        const gate = Promise.withResolvers();
+        let canceled;
+        let settled = false;
+        const source = new ReadableStream({
+          start(controller) { controller.enqueue('chunk'); },
+          cancel(error) { canceled = error; },
+        });
+        const sink = new WritableStream({
+          write(chunk, controller) {
+            controller.error(reason);
+            entered.resolve();
+            return gate.promise;
+          },
+        });
+        const piping = assert.rejects(source.pipeTo(sink), error => error === reason).then(() => { settled = true; });
+        await entered.promise;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.strictEqual(canceled, undefined);
+        assert.strictEqual(settled, false);
+        assert.ok(source.locked && sink.locked);
+        gate.reject(new Error('later write error'));
+        await piping;
+        assert.strictEqual(canceled, reason);
+        assert.ok(!source.locked && !sink.locked);
+        console.log('pipe waited for the erroring sink');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "pipe waited for the erroring sink\n");
+}
+
+#[test]
 fn web_streams_handle_byob_backpressure_and_cancellation() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
