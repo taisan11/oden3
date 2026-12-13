@@ -535,8 +535,7 @@
         if (workerExecArgv != null && !Array.isArray(workerExecArgv)) {
           throw invalidArgumentValue('options.execArgv', 'an instance of Array', workerExecArgv);
         }
-        const env = Object.entries(options?.env ?? process.env);
-        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, workerExecArgv, env);
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, workerExecArgv);
         this.threadId = threadId;
         this._exitPromise = done.then(([exitCode, errorMessage]) => {
           if (errorMessage != null) {
