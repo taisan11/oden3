@@ -67,7 +67,8 @@
   class Headers {
     #entries = new Map();
     constructor(input, checkHost = false) {
-      const pairs = !Array.isArray(input) ? Object.entries(input || {}) : Array.isArray(input[0]) ? input :
+      if (!input) return;
+      const pairs = !Array.isArray(input) ? Object.entries(input) : Array.isArray(input[0]) ? input :
         Array.from({ length: Math.ceil(input.length / 2) }, (_, i) => [input[2 * i], input[2 * i + 1]]);
       for (const pair of pairs) {
         if (!Array.isArray(pair)) throw invalid('Each header must be an array when headers is passed as an array of pairs');
