@@ -587,7 +587,7 @@
       if (typeof value === 'string') {
         if (typeof offset === 'string') [offset, end, encoding] = [0, this.length, offset];
         else if (typeof end === 'string') [end, encoding] = [this.length, end];
-        if (encoding !== undefined && typeof encoding !== 'string') {
+        if (encoding != null && typeof encoding !== 'string') {
           throw invalidArgumentValue('encoding', 'of type string', encoding);
         }
         encoding = encodingName(encoding || 'utf8');

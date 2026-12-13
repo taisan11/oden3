@@ -8109,6 +8109,8 @@ fn buffer_writes_searches_and_swaps() {
       const { Buffer } = require('node:buffer');
       const assert = require('node:assert/strict');
       const buf = Buffer.alloc(7, 0xff);
+      assert.strictEqual(Buffer.alloc(2, 'é', null).toString('hex'), 'c3a9');
+      assert.strictEqual(Buffer.alloc(2).fill('é', 0, 2, null).toString('hex'), 'c3a9');
       assert.strictEqual(buf.write('a€', 0, 3), 1);
       assert.strictEqual(buf.write('øa', 2, 3, 'ucs2'), 2);
       assert.strictEqual(buf.toString('hex'), '61fff800ffffff');
