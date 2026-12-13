@@ -1834,12 +1834,21 @@
     if (typeof callback !== 'function') {
       throw codeError(TypeError, 'ERR_INVALID_ARG_TYPE', 'The "callback" argument must be of type function');
     }
-    let streams = Array.isArray(args[0]) ? args[0].slice() : args;
+    const isPipelineOptions = (v) => Boolean(
+      v && typeof v === 'object' && !Array.isArray(v) &&
+      typeof v.pipe !== 'function' && typeof v.write !== 'function' &&
+      !v[Symbol.iterator] && !v[Symbol.asyncIterator]
+    );
     let options = {};
-    if (streams.length > 0 && streams[streams.length - 1] && typeof streams[streams.length - 1] === 'object' &&
-        typeof streams[streams.length - 1].pipe !== 'function' && typeof streams[streams.length - 1].write !== 'function' &&
-        !streams[streams.length - 1][Symbol.iterator] && !streams[streams.length - 1][Symbol.asyncIterator]) {
-      options = streams.pop();
+    let streams;
+    if (Array.isArray(args[0]) && (args.length === 1 || (args.length === 2 && isPipelineOptions(args[1])))) {
+      streams = args[0].slice();
+      if (args.length === 2) options = args[1];
+    } else {
+      streams = args;
+      if (streams.length > 0 && isPipelineOptions(streams[streams.length - 1])) {
+        options = streams.pop();
+      }
     }
     streams = streams.map((s, i) => normalizePipelineStream(s, i === 0));
 
