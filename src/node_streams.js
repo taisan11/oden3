@@ -1630,6 +1630,18 @@
       if (typeof options.transform === 'function') this._transform = options.transform;
       if (typeof options.flush === 'function') this._flush = options.flush;
     }
+    if (this._final !== Transform.prototype._final) {
+      const userFinal = this._final;
+      this._final = function transformFinal(cb) {
+        userFinal.call(this, (err) => {
+          if (err) {
+            cb(err);
+            return;
+          }
+          Transform.prototype._final.call(this, cb);
+        });
+      };
+    }
   }
   Object.setPrototypeOf(Transform.prototype, Duplex.prototype);
   Object.setPrototypeOf(Transform, Duplex);
