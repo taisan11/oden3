@@ -2804,6 +2804,181 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
 }
 
 #[test]
+fn wintertc_fetch_uploads_incrementally_and_checks_integrity() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const encoder = new TextEncoder();
+const reason = new Error('stop upload');
+const timeout = () => AbortSignal.timeout(3000);
+let sawFirst;
+let cancelled;
+const first = new Promise(resolve => { sawFirst = resolve; });
+const server = Oden.serve({ port: 0, async fetch(request) {
+  switch (new URL(request.url).pathname) {
+    case '/upload': {
+      const reader = request.body.getReader();
+      const chunks = [];
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+        sawFirst();
+      }
+      return new Response(Buffer.concat(chunks));
+    }
+    case '/redirect': return Response.redirect(new URL('/target', request.url), 303);
+    case '/retry': return Response.redirect(new URL('/target', request.url), 307);
+    case '/target': return new Response(request.method);
+    case '/referer': return new Response(request.headers.get('referer') ?? 'none');
+    case '/referrer-redirect': return new Response(null, { status: 302, headers: {
+      location: '/referer', 'referrer-policy': 'no-referrer',
+    } });
+    case '/abort': return new Response(await request.text());
+    default: return new Response('hello');
+  }
+} });
+(async () => {
+  try {
+    const url = new URL('/upload', server.url);
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(encoder.encode('first'));
+        await first;
+        controller.enqueue(encoder.encode(' second'));
+        controller.close();
+      },
+    });
+    const request = new Request(url, { method: 'POST', duplex: 'half', body: stream });
+    assert.equal(request.body, stream);
+    assert.equal(await (await fetch(request, { signal: timeout() })).text(), 'first second');
+    assert.equal(request.bodyUsed, true);
+    const upload = () => ({
+      method: 'POST', duplex: 'half', signal: timeout(),
+      body: new ReadableStream({ start(c) { c.enqueue(encoder.encode('body')); c.close(); } }),
+    });
+    assert.equal(await (await fetch(new URL('/redirect', server.url), upload())).text(), 'GET');
+    await assert.rejects(fetch(new URL('/retry', server.url), upload()), TypeError);
+
+    const controller = new AbortController();
+    const stalled = new ReadableStream({
+      start(c) { c.enqueue(encoder.encode('first')); },
+      cancel(error) { cancelled = error; },
+    });
+    const pending = fetch(new URL('/abort', server.url), {
+      method: 'POST', duplex: 'half', body: stalled, signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(reason), 20);
+    await assert.rejects(pending, error => error === reason);
+    assert.equal(cancelled, reason);
+
+    const sha256 = createHash('sha256').update('hello').digest('base64');
+    const sha512 = createHash('sha512').update('else').digest('base64');
+    const strongest = createHash('sha512').update('hello').digest('base64url');
+    const verified = await fetch(server.url, { integrity: 'sha256-' + sha256 });
+    assert.equal(verified.bodyUsed, false);
+    assert.equal(await verified.text(), 'hello');
+    assert.equal(await (await fetch('data:,hello', { integrity: 'sha512-' + strongest })).text(), 'hello');
+    await assert.rejects(fetch(server.url, { integrity: 'sha256-' + sha256 + ' sha512-' + sha512 }), TypeError);
+    await assert.rejects(fetch(server.url, { method: 'HEAD', integrity: 'sha256-' + sha256 }), TypeError);
+    await assert.rejects(fetch(server.url, { mode: 'same-origin', cache: 'only-if-cached' }), TypeError);
+    const referrer = new URL('/source?x=1#secret', server.url);
+    assert.equal(await (await fetch(new URL('/referer', server.url), { referrer })).text(),
+      new URL('/source?x=1', server.url).href);
+    assert.equal(await (await fetch(new URL('/referrer-redirect', server.url), { referrer })).text(), 'none');
+    const http = createServer((request, response) => { response.writeHead(200, 'Custom reason'); response.end('ok'); });
+    http.listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    try {
+      const custom = await fetch('http://127.0.0.1:' + http.address().port);
+      assert.equal(custom.statusText, 'Custom reason');
+      assert.equal(await custom.text(), 'ok');
+    } finally { http.close(); }
+    console.log('fetch upload and integrity ok');
+  } finally { await server.stop(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "fetch upload and integrity ok\n");
+}
+
+#[test]
+fn wintertc_fetch_guards_and_parses_multipart_parameters() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const url = 'https://example.test/';
+const request = new Request(url, { headers: {
+  'content-length': '999', 'sec-fetch-mode': 'navigate', 'x-method-override': 'GET, TRACE', 'x-ok': 'yes',
+} });
+assert.deepEqual([...request.headers], [['x-ok', 'yes']]);
+request.headers.set('host', 'other.test');
+assert.equal(request.headers.has('host'), false);
+const noCors = new Request(url, { method: 'POST', mode: 'no-cors', headers: {
+  accept: 'x'.repeat(120), 'x-extra': 'no', 'content-type': 'application/json', range: 'bytes=0-2',
+}, body: 'text' });
+noCors.headers.append('accept', 'way too long');
+assert.equal(noCors.headers.get('accept'), 'x'.repeat(120));
+assert.equal(noCors.headers.get('content-type'), 'text/plain;charset=UTF-8');
+assert.equal(noCors.headers.has('x-extra'), false);
+assert.equal(noCors.headers.has('range'), false);
+noCors.clone().headers.append('content-language', 'fr-FR');
+const copied = new Request(request, { mode: 'no-cors' });
+assert.equal(copied.headers.has('x-ok'), false);
+assert.throws(() => new Request(url, { method: 'POST', body: new ReadableStream() }), TypeError);
+assert.throws(() => new Request(url, { method: 'POST', mode: 'no-cors', duplex: 'half', body: new ReadableStream() }), TypeError);
+assert.throws(() => new Request(url, { method: 'POST', keepalive: true, duplex: 'half', body: new ReadableStream() }), TypeError);
+assert.throws(() => new Request(url, { duplex: 'full' }), TypeError);
+assert.throws(() => new Request(url, { referrerPolicy: 'invalid' }), TypeError);
+assert.throws(() => new Request(url, { referrer: '/relative-with-no-base' }), TypeError);
+assert.equal(new Request(url, { referrer: 'https://example.test' }).referrer, url);
+assert.equal(new Request(url, null).method, 'GET');
+assert.throws(() => new Request(url, { window: {} }), TypeError);
+assert.equal(request.isReloadNavigation, false);
+assert.equal(request.isHistoryNavigation, false);
+assert.equal(Object.prototype.toString.call(request), '[object Request]');
+const response = new Response(null, { headers: { 'set-cookie2': 'filtered', 'set-cookie': 'explicit=1' } });
+response.headers.append('set-cookie2', 'filtered again');
+assert.deepEqual([...response.headers], [['set-cookie', 'explicit=1']]);
+assert.throws(() => Response.redirect(url).clone().headers.delete('location'), TypeError);
+const headers = new Headers({ a: 'a', c: 'c' });
+const iterator = headers.entries();
+assert.deepEqual(iterator.next().value, ['a', 'a']);
+headers.set('b', 'b');
+assert.deepEqual([...iterator], [['b', 'b'], ['c', 'c']]);
+assert.throws(() => new Headers(['ab']), TypeError);
+assert.throws(() => new Headers().forEach(null), TypeError);
+(async () => {
+  const multipart = [
+    'preamble', '--the-boundary ', 'Content-Disposition: form-data; name=field', '',
+    '\ufeffvalue', '--the-boundary--false-delimiter',
+    '--the-boundary', 'Content-Disposition: form-data; name=file; filename="a\\";b.txt"', '',
+    'content', '--the-boundary--', 'epilogue',
+  ].join('\r\n');
+  const form = await new Response(multipart, { headers: {
+    'content-type': 'Multipart/Form-Data; boundary="the-boundary"',
+  } }).formData();
+  assert.equal(form.get('field'), '\ufeffvalue\r\n--the-boundary--false-delimiter');
+  assert.equal(form.get('file').name, 'a";b.txt');
+  assert.equal(form.get('file').type, 'text/plain');
+  assert.equal(await form.get('file').text(), 'content');
+  const encoded = await new Response('?name=value', { headers: {
+    'content-type': 'application/x-www-form-urlencoded',
+  } }).formData();
+  assert.equal(encoded.get('?name'), 'value');
+  assert.equal(await (await fetch('data:,ok', { method: 'POST' })).text(), 'ok');
+  assert.equal((await fetch('data:,ok', { method: 'HEAD' })).body, null);
+  console.log('fetch guards and multipart ok');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "fetch guards and multipart ok\n");
+}
+
+#[test]
 fn wintertc_fetch_data_and_web_globals() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
