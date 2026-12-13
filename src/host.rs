@@ -34,7 +34,7 @@ fn invoke<'s>(
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
         "serve" => return crate::builtins::serve::dispatch(scope, args),
-        "cjsLexerSource" => js_string(scope, include_str!("vendor/cjs-module-lexer/lexer.js")),
+        "cjsLexerSource" => js_string(scope, runtime_js!("cjs_lexer.js")),
         "detectModule" => {
             let name = string(scope, value)?;
             let source = Local::<v8::String>::try_from(args.get(2)).ok()?;
