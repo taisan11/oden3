@@ -400,7 +400,16 @@ fn run(
     let source = v8::String::new(scope, include_str!("child_process.js"))?;
     let origin = crate::origin(scope, "oden3:child_process", false)?;
     let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("web.js"))?;
+    let source = v8::String::new(
+        scope,
+        concat!(
+            "(function (makeWebCrypto) { return ",
+            include_str!("web.js"),
+            "\n})(",
+            include_str!("webcrypto.js"),
+            ")",
+        ),
+    )?;
     let origin = crate::origin(scope, "oden3:web", false)?;
     let web = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let source = v8::String::new(
