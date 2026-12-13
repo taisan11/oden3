@@ -1,10 +1,71 @@
 use super::{DigestContext, Key, KeyContext, lc};
 use std::ptr::{null, null_mut};
+use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
 pub(in super::super) enum Algorithm {
     Kem(i32),
     Dsa(i32),
+}
+
+fn expanded_private(key: &Key) -> Option<Zeroizing<Vec<u8>>> {
+    // SAFETY: The key is live and the buffer is sized using the getter.
+    unsafe {
+        let mut len = 0;
+        if lc::EVP_PKEY_get_raw_private_key(key.ptr(), null_mut(), &mut len) != 1 {
+            return None;
+        }
+        let mut out = Zeroizing::new(vec![0; len]);
+        (lc::EVP_PKEY_get_raw_private_key(key.ptr(), out.as_mut_ptr(), &mut len) == 1
+            && len == out.len())
+        .then_some(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn der(tag: u8, data: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match u8::try_from(data.len()).ok().filter(|&len| len < 128) {
+            Some(len) => out.push(len),
+            None => {
+                out.push(0x82);
+                out.extend_from_slice(&u16::try_from(data.len()).unwrap().to_be_bytes());
+            }
+        }
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn mldsa44_pkcs8(private: &[u8]) -> Vec<u8> {
+        let mut body = vec![
+            0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04,
+            0x03, 0x11,
+        ];
+        body.extend(der(0x04, private));
+        der(0x30, &body)
+    }
+
+    #[test]
+    fn mldsa_pkcs8_requires_matching_expanded_private_key() {
+        let alg = Algorithm::named("ML-DSA-44").unwrap();
+        let seed = [0x42; 32];
+        let key = alg.keygen(Some(&seed)).unwrap();
+        let mut expanded = expanded_private(&key).unwrap();
+        let both = |expanded: &[u8]| {
+            let mut body = der(0x04, &seed);
+            body.extend(der(0x04, expanded));
+            mldsa44_pkcs8(&der(0x30, &body))
+        };
+        assert_eq!(
+            alg.transform("import-pkcs8", &both(&expanded)),
+            Some(key.der(true))
+        );
+        expanded[32] ^= 1;
+        assert!(alg.transform("import-pkcs8", &both(&expanded)).is_none());
+    }
 }
 
 impl Algorithm {
@@ -120,6 +181,31 @@ impl Algorithm {
                 // SAFETY: With a null output the getter only reports the seed length.
                 if unsafe { lc::EVP_PKEY_get_private_seed(key.ptr(), null_mut(), &mut len) } != 1 {
                     return Some(None);
+                }
+                if matches!(self, Self::Dsa(_)) {
+                    let mut seed = Zeroizing::new(vec![0; len]);
+                    // SAFETY: The seed buffer has the length reported by the getter.
+                    if unsafe {
+                        lc::EVP_PKEY_get_private_seed(key.ptr(), seed.as_mut_ptr(), &mut len)
+                    } != 1
+                        || len != seed.len()
+                    {
+                        return None;
+                    }
+                    let expected = expanded_private(&self.keygen(Some(&seed))?)?;
+                    let expanded = expanded_private(&key)?;
+                    // SAFETY: Both buffers remain live and are compared only at equal lengths.
+                    if expected.len() != expanded.len()
+                        || unsafe {
+                            lc::CRYPTO_memcmp(
+                                expected.as_ptr().cast(),
+                                expanded.as_ptr().cast(),
+                                expanded.len(),
+                            )
+                        } != 0
+                    {
+                        return None;
+                    }
                 }
                 Some(key.der(true)?)
             }
