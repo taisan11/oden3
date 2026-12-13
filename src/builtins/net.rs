@@ -41,20 +41,24 @@ struct Connection {
     stop_read: CancellationToken,
 }
 
-enum Transport {
+pub(super) enum Transport {
     Tcp(TcpTransport, Mutex<TcpReadBuffer>, Mutex<()>),
     Tls(Box<TlsIo>),
 }
 
 impl Transport {
-    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+    pub(super) fn tcp(tcp: TcpTransport) -> Self {
+        Self::Tcp(tcp, Mutex::default(), Mutex::default())
+    }
+
+    pub(super) async fn read(&self) -> io::Result<Option<Vec<u8>>> {
         match self {
             Self::Tcp(tcp, reader, _) => reader.lock().await.read_batch(tcp).await,
             Self::Tls(tls) => tls.read().await,
         }
     }
 
-    async fn write(&self, data: &[u8]) -> io::Result<()> {
+    pub(super) async fn write(&self, data: &[u8]) -> io::Result<()> {
         match self {
             Self::Tcp(tcp, _, writer) => {
                 let _writer = writer.lock().await;
@@ -64,7 +68,7 @@ impl Transport {
         }
     }
 
-    async fn shutdown(&self) -> io::Result<()> {
+    pub(super) async fn shutdown(&self) -> io::Result<()> {
         match self {
             Self::Tcp(tcp, _, writer) => {
                 let _writer = writer.lock().await;
@@ -96,6 +100,14 @@ struct PendingHandshake {
 }
 
 impl Net {
+    pub(super) fn take_transport(&mut self, id: u32) -> Option<(Transport, CancellationToken)> {
+        let handle = self.sockets.get_mut(&id)?;
+        let connection = Arc::get_mut(&mut handle.connection)?;
+        let cancel = connection.cancel.clone();
+        let connection = Arc::into_inner(self.sockets.remove(&id)?.connection)?;
+        Some((connection.transport, cancel))
+    }
+
     fn allocate_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
@@ -108,7 +120,7 @@ impl Net {
             id,
             TcpHandle {
                 connection: Arc::new(Connection {
-                    transport: Transport::Tcp(transport, Mutex::default(), Mutex::default()),
+                    transport: Transport::tcp(transport),
                     cancel: CancellationToken::new(),
                     stop_read: CancellationToken::new(),
                 }),

@@ -3847,6 +3847,7 @@ dependencies = [
  "sha1",
  "sha2",
  "shiguredo_http11",
+ "shiguredo_http2",
  "simdutf8",
  "socket2 0.6.7",
  "subtle",
@@ -5125,6 +5126,12 @@ name = "shiguredo_http11"
 version = "2026.7.0-canary.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61a61239e1c29b3f52a2ed9268010f9fa51a13b3314155a3b8d13b46d06c683b"
+
+[[package]]
+name = "shiguredo_http2"
+version = "2026.1.0-canary.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2ec7ecce5f50733b7647ee9f99859e2c2df854727f7f20586405be7aede00b10"
 
 [[package]]
 name = "shlex"

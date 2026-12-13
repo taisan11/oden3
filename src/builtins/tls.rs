@@ -448,7 +448,7 @@ impl Handshake {
 
 pub(super) struct Peer {
     certificate: Option<Vec<u8>>,
-    alpn: Option<Vec<u8>>,
+    pub(super) alpn: Option<Vec<u8>>,
     servername: Option<String>,
     failure: Option<&'static str>,
 }

@@ -5,6 +5,7 @@ pub mod dns;
 pub mod fetch;
 pub mod fs;
 pub mod http;
+pub mod http2;
 pub mod net;
 pub mod path;
 pub mod querystring;

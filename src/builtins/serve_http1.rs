@@ -1,3 +1,4 @@
+use super::tls::TlsIo;
 use http::{StatusCode, Uri, uri::Authority};
 use shiguredo_http11::{
     BodyKind, BodyProgress, DecoderLimits, HeaderName, RequestDecoder, Response,
@@ -14,15 +15,42 @@ const HEAD_LIMIT: usize = 64 * 1024;
 const READ_SIZE: usize = 8192;
 const CACHED_HEAD_LIMIT: usize = 1024;
 
+pub(super) enum Stream {
+    Tcp(TcpStream),
+    Tls(TlsIo),
+}
+
+impl Stream {
+    pub(super) async fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
+        let Self::Tcp(stream) = self else {
+            let Self::Tls(stream) = self else {
+                unreachable!()
+            };
+            return stream.write_all(data).await;
+        };
+        while !data.is_empty() {
+            match stream.try_write(data) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => data = &data[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    stream.writable().await?
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) struct ReadBuffer {
-    stream: Arc<TcpStream>,
+    stream: Arc<Stream>,
     decoder: RequestDecoder,
     head_bytes: usize,
     cached_head: Option<(Vec<u8>, RequestHead)>,
 }
 
 impl ReadBuffer {
-    pub(super) fn new(stream: Arc<TcpStream>) -> Self {
+    pub(super) fn new(stream: Arc<Stream>) -> Self {
         Self {
             stream,
             decoder: request_decoder(),
@@ -31,7 +59,17 @@ impl ReadBuffer {
         }
     }
 
+    pub(super) fn with_prefix(stream: Arc<Stream>, prefix: &[u8]) -> io::Result<Self> {
+        let mut input = Self::new(stream);
+        input.decoder.feed(prefix).map_err(decode_error)?;
+        Ok(input)
+    }
+
     fn decode_head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
+        let scheme = match &*self.stream {
+            Stream::Tcp(_) => "http://",
+            Stream::Tls(_) => "https://",
+        };
         let wire = self.decoder.remaining();
         if self.head_bytes == 0 {
             if let Some((previous, head)) = &self.cached_head
@@ -48,7 +86,12 @@ impl ReadBuffer {
                     .map_or_else(Vec::new, |(wire, _)| wire);
                 candidate.clear();
                 candidate.extend_from_slice(wire);
-                let head = decode_head(&mut self.decoder, &mut self.head_bytes, address)?;
+                let head = decode_head_with_scheme(
+                    &mut self.decoder,
+                    &mut self.head_bytes,
+                    address,
+                    scheme,
+                )?;
                 if let Some(head) = &head
                     && head.keep_alive
                     && !head.has_body
@@ -60,10 +103,13 @@ impl ReadBuffer {
                 return Ok(head);
             }
         }
-        decode_head(&mut self.decoder, &mut self.head_bytes, address)
+        decode_head_with_scheme(&mut self.decoder, &mut self.head_bytes, address, scheme)
     }
 
     fn try_fill(&mut self) -> io::Result<usize> {
+        let Stream::Tcp(stream) = &*self.stream else {
+            return Err(io::ErrorKind::WouldBlock.into());
+        };
         let size = HEAD_LIMIT
             .saturating_sub(self.decoder.remaining().len())
             .min(READ_SIZE);
@@ -71,23 +117,39 @@ impl ReadBuffer {
             return Err(invalid("HTTP decoder buffer is full"));
         }
         let buffer = self.decoder.mut_buf(size).map_err(decode_error)?;
-        let result = self.stream.try_read(buffer);
+        let result = stream.try_read(buffer);
         self.decoder
             .advance_buf(result.as_ref().copied().unwrap_or(0));
         result
     }
 
     async fn fill(&mut self) -> io::Result<bool> {
+        if let Stream::Tls(stream) = &*self.stream {
+            let Some(bytes) = stream.read().await? else {
+                return Ok(false);
+            };
+            self.decoder.feed(&bytes).map_err(decode_error)?;
+            return Ok(true);
+        }
         loop {
             match self.try_fill() {
                 Ok(0) => return Ok(false),
                 Ok(_) => return Ok(true),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.stream.readable().await?;
+                    let Stream::Tcp(stream) = &*self.stream else {
+                        unreachable!()
+                    };
+                    stream.readable().await?;
                 }
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    pub(super) async fn watch_tls_read(&mut self) -> io::Result<()> {
+        while self.decoder.remaining().len() < HEAD_LIMIT && self.fill().await? {}
+        // A close_notify only closes the peer's write side. It can still read the response.
+        Ok(())
     }
 
     pub(super) fn try_head(
@@ -142,10 +204,20 @@ fn request_decoder() -> RequestDecoder {
     })
 }
 
+#[cfg(test)]
 fn decode_head(
     decoder: &mut RequestDecoder,
     head_bytes: &mut usize,
     address: SocketAddr,
+) -> io::Result<Option<RequestHead>> {
+    decode_head_with_scheme(decoder, head_bytes, address, "http://")
+}
+
+fn decode_head_with_scheme(
+    decoder: &mut RequestDecoder,
+    head_bytes: &mut usize,
+    address: SocketAddr,
+    scheme: &str,
 ) -> io::Result<Option<RequestHead>> {
     let data = decoder.remaining();
     let available = data.len();
@@ -182,7 +254,7 @@ fn decode_head(
     match head {
         Some((head, body)) if *head_bytes <= HEAD_LIMIT => {
             *head_bytes = 0;
-            RequestHead::from_decoded(head, body, address).map(Some)
+            RequestHead::from_decoded(head, body, address, scheme).map(Some)
         }
         None if *head_bytes + remaining < HEAD_LIMIT => Ok(None),
         _ => Err(invalid("Request headers are too large")),
@@ -354,7 +426,17 @@ fn is_simple_path_and_query(path: &[u8]) -> bool {
     true
 }
 
+#[cfg(test)]
 fn parse_url_slow(raw_path: &str, host: Option<&[u8]>, address: SocketAddr) -> io::Result<String> {
+    parse_url_with_scheme(raw_path, host, address, "http://")
+}
+
+fn parse_url_with_scheme(
+    raw_path: &str,
+    host: Option<&[u8]>,
+    address: SocketAddr,
+    scheme: &str,
+) -> io::Result<String> {
     let target: Uri = raw_path
         .parse()
         .map_err(|_| invalid("Invalid request target"))?;
@@ -364,10 +446,10 @@ fn parse_url_slow(raw_path: &str, host: Option<&[u8]>, address: SocketAddr) -> i
     let path = if path == "*" { "/" } else { path };
     let url = match authority {
         Some(authority) if !authority.as_str().contains('@') => {
-            format!("http://{authority}{path}")
+            format!("{scheme}{authority}{path}")
         }
         Some(_) => return Err(invalid("Invalid authority")),
-        None => format!("http://{address}{path}"),
+        None => format!("{scheme}{address}{path}"),
     };
     let url = super::url::parse_url(&url, None).ok_or_else(|| invalid("Invalid request URL"))?;
     if url.has_credentials() {
@@ -381,6 +463,7 @@ impl RequestHead {
         request: shiguredo_http11::RequestHead,
         body: BodyKind,
         address: SocketAddr,
+        scheme: &str,
     ) -> io::Result<Self> {
         let method_str = request.method();
         let (is_connect, is_head, allows_body) = match method_str {
@@ -453,12 +536,12 @@ impl RequestHead {
             if let Some(auth) = fast_auth
                 && is_simple_path_and_query(raw_path.as_bytes())
             {
-                let url_len = 7 + auth.len() + raw_path.len();
+                let url_len = scheme.len() + auth.len() + raw_path.len();
                 let mut metadata =
                     Vec::with_capacity(method_str.len() + 1 + url_len + 1 + header_bytes);
                 metadata.extend_from_slice(method_str.as_bytes());
                 metadata.push(0);
-                metadata.extend_from_slice(b"http://");
+                metadata.extend_from_slice(scheme.as_bytes());
                 metadata.extend_from_slice(auth);
                 metadata.extend_from_slice(raw_path.as_bytes());
                 metadata.push(0);
@@ -472,7 +555,7 @@ impl RequestHead {
                 }
                 Arc::new(metadata)
             } else {
-                let url = parse_url_slow(raw_path, host, address)?;
+                let url = parse_url_with_scheme(raw_path, host, address, scheme)?;
                 let mut metadata =
                     Vec::with_capacity(method_str.len() + 1 + url.len() + 1 + header_bytes);
                 metadata.extend_from_slice(method_str.as_bytes());
@@ -885,7 +968,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let _client = TcpStream::connect(addr).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
-        let mut input = ReadBuffer::new(Arc::new(stream));
+        let mut input = ReadBuffer::new(Arc::new(super::Stream::Tcp(stream)));
         let get = b"GET /repeat HTTP/1.1\r\nHost: localhost\r\n\r\n";
         input.decoder.feed(get).unwrap();
         let first = input.decode_head(addr).unwrap().unwrap();
@@ -910,7 +993,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let _client = TcpStream::connect(addr).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
-        let mut input = ReadBuffer::new(Arc::new(stream));
+        let mut input = ReadBuffer::new(Arc::new(super::Stream::Tcp(stream)));
         input.decoder.feed(
             b"POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n\
               3;example=yes\r\nabc\r\n0\r\nX-End: done\r\n\r\n\

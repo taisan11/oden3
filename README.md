@@ -114,7 +114,7 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
   - `console`: `log`, `info`, `warn`, `error`.
   - `perf_hooks`: monotonic `performance.now()` and epoch-based `performance.timeOrigin`, also available on the global `performance`.
   - `tty`: `isatty(fd)` and standard stream descriptor/TTY detection. `ReadStream` is available for type checks; interactive TTY input is not implemented.
-  - `http2`: `Http2ServerResponse` is available for type checks, but HTTP/2 connections and servers are not implemented.
+  - `http2`: HTTP/2 client sessions, cleartext prior-knowledge and TLS servers, multiplexed streams, and request/response compatibility handlers. Server push is not supported.
   - `module`: `createRequire` from absolute paths and file URLs, `isBuiltin`, and the list of builtins implemented by oden3. CommonJS also exposes `require.resolve.paths` and searches `NODE_PATH` after local `node_modules`.
   - `process`: `argv`, `argv0`, `pid`, Linux `ppid`, `env`, `exit`, `exitCode`, `cwd`, `chdir`, Unix `umask`, `platform`, `arch`, `execPath`, `nextTick`, `hrtime`, `uptime`, `ref` / `unref`, and `stdout.write` / `stderr.write`. `getActiveResourcesInfo()` tracks referenced timers, immediates, and pending `fs.promises` requests. Supports `beforeExit`, `exit`, and asynchronous warnings. Changes to `env` are inherited by children launched through `child_process`, not applied to the host environment.
   - `child_process`: `spawn`, `spawnSync`, `exec`, `execSync`, `execFile`, `execFileSync`, and `fork` for oden3 scripts. Supports pipe, inherit, and ignore for standard I/O. Piped output uses `Readable` with backpressure; piped input uses `Writable`, but its native queue acknowledges writes before the child reads them. `fork` does not provide IPC or support Node CLI flags. Explicit child termination only supports `SIGKILL` (the default for this subset); timeout and output-limit cancellation terminate only the direct child. `exec` and `execSync` run through a shell.
@@ -156,7 +156,9 @@ const server = Oden.serve({
 });
 ```
 
-`Oden.serve(handler)` uses the defaults: HTTP/1.1 on `127.0.0.1:3000`. Set
+`Oden.serve(handler)` listens on `127.0.0.1:3000` by default and accepts HTTP/1.1 or
+HTTP/2 with a prior-knowledge preface. Set `tls: { cert, key }` to enable TLS
+with HTTP/2 and HTTP/1.1 selected by ALPN. Set
 `hostname` to change the bind address or use `port: 0` to select a free port.
 The server exposes `hostname`, the actual `port`, and a `url` (a `URL` object).
 Handlers receive a Web `Request` and return a `Response` or a promise for one.
