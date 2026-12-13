@@ -2837,10 +2837,17 @@ const server = Oden.serve({ port: 0, async fetch(request) {
     case '/referrer-redirect': return new Response(null, { status: 302, headers: {
       location: '/referer', 'referrer-policy': 'no-referrer',
     } });
+    case '/referrer-strip': return new Response(null, { status: 302, headers: {
+      location: '/referrer-relax', 'referrer-policy': 'no-referrer',
+    } });
+    case '/referrer-relax': return new Response(null, { status: 302, headers: {
+      location: crossOrigin, 'referrer-policy': 'unsafe-url',
+    } });
     case '/abort': return new Response(await request.text());
     default: return new Response('hello');
   }
 } });
+let crossOrigin;
 (async () => {
   try {
     const url = new URL('/upload', server.url);
@@ -2889,13 +2896,18 @@ const server = Oden.serve({ port: 0, async fetch(request) {
     assert.equal(await (await fetch(new URL('/referer', server.url), { referrer })).text(),
       new URL('/source?x=1', server.url).href);
     assert.equal(await (await fetch(new URL('/referrer-redirect', server.url), { referrer })).text(), 'none');
-    const http = createServer((request, response) => { response.writeHead(200, 'Custom reason'); response.end('ok'); });
+    const http = createServer((request, response) => {
+      response.writeHead(200, 'Custom reason');
+      response.end(request.url === '/referer' ? request.headers.referer ?? 'none' : 'ok');
+    });
     http.listen(0, '127.0.0.1');
     await once(http, 'listening');
     try {
       const custom = await fetch('http://127.0.0.1:' + http.address().port);
       assert.equal(custom.statusText, 'Custom reason');
       assert.equal(await custom.text(), 'ok');
+      crossOrigin = 'http://127.0.0.1:' + http.address().port + '/referer';
+      assert.equal(await (await fetch(new URL('/referrer-strip', server.url), { referrer })).text(), 'none');
     } finally { http.close(); }
     console.log('fetch upload and integrity ok');
   } finally { await server.stop(); }

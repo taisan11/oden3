@@ -123,7 +123,7 @@ fn matches_integrity(metadata: &str, bytes: &[u8]) -> bool {
     })
 }
 
-fn referrer_header(referrer: &Url, target: &Url, policy: &str) -> Option<HeaderValue> {
+fn determine_referrer(referrer: Url, target: &Url, policy: &str) -> Option<Url> {
     let downgrade = referrer.scheme() == "https"
         && target.scheme() == "http"
         && !matches!(target.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
@@ -138,9 +138,9 @@ fn referrer_header(referrer: &Url, target: &Url, policy: &str) -> Option<HeaderV
         _ => false,
     };
     if origin_only || referrer.as_str().len() > 4096 {
-        HeaderValue::from_str(&(referrer.origin().ascii_serialization() + "/")).ok()
+        Url::parse(&referrer.origin().ascii_serialization()).ok()
     } else {
-        HeaderValue::from_str(referrer.as_str()).ok()
+        Some(referrer)
     }
 }
 
@@ -304,10 +304,9 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         let mut request = client
             .request(method.clone(), url.clone())
             .headers(headers.clone());
-        if let Some(referrer) = &referrer
-            && let Some(value) = referrer_header(referrer, &url, &referrer_policy)
-        {
-            request = request.header(header::REFERER, value);
+        referrer = referrer.and_then(|value| determine_referrer(value, &url, &referrer_policy));
+        if let Some(referrer) = &referrer {
+            request = request.header(header::REFERER, referrer.as_str());
         }
         if let Some(body) = &body {
             request = request.body(body.clone());
