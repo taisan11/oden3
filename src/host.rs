@@ -605,7 +605,21 @@ fn child_options(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<su
             if fd == i {
                 return Some(subprocess::StdioConfig::Inherit);
             }
-            let cloned = scope.get_slot::<Runtime>()?.files.try_clone(fd);
+            let cloned = if fd <= 2 {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::BorrowedFd;
+                    unsafe { BorrowedFd::borrow_raw(fd as i32) }
+                        .try_clone_to_owned()
+                        .map(std::fs::File::from)
+                }
+                #[cfg(not(unix))]
+                {
+                    Err(std::io::Error::from_raw_os_error(9))
+                }
+            } else {
+                scope.get_slot::<Runtime>()?.files.try_clone(fd)
+            };
             return match cloned {
                 Ok(file) => Some(subprocess::StdioConfig::File(file)),
                 Err(err) => {
