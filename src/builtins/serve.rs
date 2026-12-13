@@ -216,6 +216,7 @@ struct Upload {
     expect: Mutex<Option<Arc<Stream>>>,
     discard: CancellationToken,
     disconnected: CancellationToken,
+    tls_body_complete: Option<CancellationToken>,
 }
 
 struct UploadBody {
@@ -235,7 +236,14 @@ impl Upload {
             _ = self.discard.cancelled() => return Ok(None),
             chunk = body.decoder.read(&mut input) => chunk,
         } {
-            Ok(chunk) => Ok(chunk),
+            Ok(chunk) => {
+                if body.decoder.is_done()
+                    && let Some(complete) = &self.tls_body_complete
+                {
+                    complete.cancel();
+                }
+                Ok(chunk)
+            }
             Err(error) => {
                 body.error = Some(error.to_string());
                 self.disconnected.cancel();
@@ -256,7 +264,8 @@ impl Upload {
             let mut expect = self.expect.lock().await;
             if let Some(stream) = expect.take() {
                 let head = http1::response(StatusCode::CONTINUE, false)?
-                    .encode_headers().map_err(io::Error::other)?;
+                    .encode_headers()
+                    .map_err(io::Error::other)?;
                 stream.write_all(&head).await?;
             }
         }
@@ -360,6 +369,13 @@ impl ConnectionInput {
             Self::Shared(buf) => buf.lock().await.head(address).await,
         }
     }
+
+    async fn watch_tls_read(&mut self) -> io::Result<()> {
+        match self {
+            Self::Direct(buf) => buf.watch_tls_read().await,
+            Self::Shared(buf) => buf.lock().await.watch_tls_read().await,
+        }
+    }
 }
 
 async fn serve_http1(
@@ -371,6 +387,7 @@ async fn serve_http1(
     disconnected: &CancellationToken,
     read_eof: &CancellationToken,
 ) -> io::Result<()> {
+    let tls = matches!(&*stream, Stream::Tls(_));
     let mut input = ConnectionInput::Direct(ReadBuffer::with_prefix(stream.clone(), &prefix)?);
     let mut output = Vec::new();
     loop {
@@ -449,6 +466,7 @@ async fn serve_http1(
                 expect: Mutex::new(expect_continue.then(|| stream.clone())),
                 discard: CancellationToken::new(),
                 disconnected: disconnected.clone(),
+                tls_body_complete: tls.then(CancellationToken::new),
             })
         });
         let (head, response) = oneshot::channel();
@@ -513,7 +531,24 @@ async fn serve_http1(
                 }
             }
         };
-        let result = if let Some(upload) = &upload {
+        let result = if tls {
+            let watch = async {
+                if let Some(complete) = upload
+                    .as_ref()
+                    .and_then(|upload| upload.tls_body_complete.as_ref())
+                {
+                    complete.cancelled().await;
+                }
+                input.watch_tls_read().await?;
+                std::future::pending::<io::Result<bool>>().await
+            };
+            tokio::select! {
+                biased;
+                _ = disconnected.cancelled() => Err(io::Error::new(io::ErrorKind::ConnectionAborted, "Request disconnected")),
+                result = serve => result,
+                result = watch => result,
+            }
+        } else if let Some(upload) = &upload {
             let watch_upload = async {
                 read_eof.cancelled().await;
                 upload.complete_at_eof().await;
@@ -844,8 +879,9 @@ async fn serve_connection(
             .await;
         }
         let disconnected = CancellationToken::new();
+        let stream = Arc::new(Stream::Tls(io));
         let result = serve_http1(
-            Arc::new(Stream::Tls(io)),
+            stream.clone(),
             Vec::new(),
             address,
             &stop,
@@ -855,6 +891,11 @@ async fn serve_connection(
         )
         .await;
         disconnected.cancel();
+        if result.is_ok()
+            && let Stream::Tls(io) = &*stream
+        {
+            return io.shutdown().await;
+        }
         return result;
     }
     let (transport, peer) = TcpTransport::with_peer_monitor(stream)?;
@@ -1634,6 +1675,7 @@ mod tests {
             expect: Mutex::new(None),
             discard: CancellationToken::new(),
             disconnected: CancellationToken::new(),
+            tls_body_complete: None,
         };
         assert_eq!(
             upload.read().await.unwrap_err().to_string(),

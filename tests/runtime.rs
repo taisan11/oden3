@@ -421,6 +421,62 @@ const fetch = request => {
 }
 
 #[test]
+fn oden_serve_tls_http1_aborts_after_disconnect_and_preserves_half_close() {
+    let output = tls_fixture().check(r#"
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { once } = require('node:events');
+const tls = require('node:tls');
+const timeout = setTimeout(() => { throw new Error('TLS HTTP/1.1 disconnect timed out'); }, 5000);
+let ready, observed;
+const bodyRead = new Promise(resolve => { ready = resolve; });
+const disconnected = new Promise(resolve => { observed = resolve; });
+const server = Oden.serve({
+  port: 0,
+  tls: { cert: readFileSync('cert.pem'), key: readFileSync('key.pem') },
+  async fetch(request) {
+    const aborted = new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
+    assert.equal(await request.text(), 'body');
+    if (new URL(request.url).pathname === '/half-close') {
+      await new Promise(resolve => setTimeout(resolve, 25));
+      assert.equal(request.signal.aborted, false);
+      return new Response('ok', { headers: { Connection: 'close' } });
+    }
+    ready();
+    await aborted;
+    observed();
+    return new Response(null);
+  },
+});
+async function connect() {
+  const socket = tls.connect({ port: server.port, host: '127.0.0.1', servername: 'localhost',
+    ALPNProtocols: ['http/1.1'], ca: readFileSync('ca.pem'), allowHalfOpen: true });
+  await once(socket, 'secureConnect');
+  return socket;
+}
+(async () => {
+  const half = await connect();
+  let response = '';
+  half.on('data', chunk => { response += chunk; });
+  const end = once(half, 'end');
+  half.end('POST /half-close HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nbody');
+  await end;
+  assert.match(response, /^HTTP\/1\.1 200 [\s\S]*\r\n\r\nok$/);
+  const peer = await connect();
+  peer.write('POST /disconnect HTTP/1.1\r\nHost: localhost\r\nContent-Length: 4\r\n\r\nbody');
+  await bodyRead;
+  const stopped = server.stop();
+  peer.destroy();
+  await disconnected;
+  await stopped;
+  clearTimeout(timeout);
+  console.log('TLS HTTP/1.1 disconnect handled');
+})();
+"#);
+    assert_eq!(stdout(&output).trim(), "TLS HTTP/1.1 disconnect handled");
+}
+
+#[test]
 fn oden_serve_http2_interoperates_with_curl_when_available() {
     use std::io::{BufRead, BufReader};
     use std::process::Stdio;

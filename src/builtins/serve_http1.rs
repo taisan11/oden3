@@ -86,7 +86,12 @@ impl ReadBuffer {
                     .map_or_else(Vec::new, |(wire, _)| wire);
                 candidate.clear();
                 candidate.extend_from_slice(wire);
-                let head = decode_head_with_scheme(&mut self.decoder, &mut self.head_bytes, address, scheme)?;
+                let head = decode_head_with_scheme(
+                    &mut self.decoder,
+                    &mut self.head_bytes,
+                    address,
+                    scheme,
+                )?;
                 if let Some(head) = &head
                     && head.keep_alive
                     && !head.has_body
@@ -139,6 +144,12 @@ impl ReadBuffer {
                 Err(error) => return Err(error),
             }
         }
+    }
+
+    pub(super) async fn watch_tls_read(&mut self) -> io::Result<()> {
+        while self.decoder.remaining().len() < HEAD_LIMIT && self.fill().await? {}
+        // A close_notify only closes the peer's write side. It can still read the response.
+        Ok(())
     }
 
     pub(super) fn try_head(
@@ -420,7 +431,12 @@ fn parse_url_slow(raw_path: &str, host: Option<&[u8]>, address: SocketAddr) -> i
     parse_url_with_scheme(raw_path, host, address, "http://")
 }
 
-fn parse_url_with_scheme(raw_path: &str, host: Option<&[u8]>, address: SocketAddr, scheme: &str) -> io::Result<String> {
+fn parse_url_with_scheme(
+    raw_path: &str,
+    host: Option<&[u8]>,
+    address: SocketAddr,
+    scheme: &str,
+) -> io::Result<String> {
     let target: Uri = raw_path
         .parse()
         .map_err(|_| invalid("Invalid request target"))?;
@@ -977,7 +993,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let _client = TcpStream::connect(addr).await.unwrap();
         let (stream, _) = listener.accept().await.unwrap();
-        let mut input = ReadBuffer::new(Arc::new(stream));
+        let mut input = ReadBuffer::new(Arc::new(super::Stream::Tcp(stream)));
         input.decoder.feed(
             b"POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n\
               3;example=yes\r\nabc\r\n0\r\nX-End: done\r\n\r\n\
