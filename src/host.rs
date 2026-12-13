@@ -92,7 +92,7 @@ fn invoke<'s>(
         "parseEnv" => {
             let source = string(scope, value)?;
             let result = v8::Object::new(scope);
-            deno_dotenv::parse_env_content_hook(&source, &mut |name, value| {
+            crate::dotenv::parse(&source, |name, value| {
                 if let (Some(name), Some(value)) =
                     (v8::String::new(scope, name), v8::String::new(scope, value))
                 {

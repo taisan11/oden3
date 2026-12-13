@@ -7,6 +7,7 @@ macro_rules! runtime_js {
 mod async_jobs;
 mod builtins;
 mod cli;
+mod dotenv;
 mod esm;
 mod host;
 mod subprocess;
