@@ -1055,6 +1055,10 @@
       testBuiltin.check();
       return finishExit();
     }
+    if (operation === 'fatalBeforeExit') {
+      process.exitCode = 1;
+      return finishExit();
+    }
     if (operation === 'ticks') {
       for (let i = 0; i < ticks.length; ++i) {
         const { resource, callback, args } = ticks[i];

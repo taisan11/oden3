@@ -5387,6 +5387,54 @@ fn process_exit_events_and_warnings() {
 }
 
 #[test]
+fn process_exit_code_validation_and_before_exit_errors() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      assert.throws(() => { process.exitCode = ''; }, { code: 'ERR_INVALID_ARG_TYPE' });
+      assert.throws(() => { process.exitCode = 0.5; }, { code: 'ERR_OUT_OF_RANGE' });
+      process.exitCode = '12';
+      assert.strictEqual(process.exitCode, 12);
+      process.on('beforeExit', (code) => {
+        assert.strictEqual(code, 12);
+        throw new Error('beforeExit failed');
+      });
+      process.on('exit', (code) => {
+        assert.strictEqual(code, 1);
+        process.exitCode = 0;
+        console.log('exit listener ran');
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "exit listener ran\n");
+    assert!(stderr(&output).contains("Error: beforeExit failed"));
+}
+
+#[test]
+#[cfg(unix)]
+fn process_execve_replaces_current_process_without_exit_events() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      if (process.argv[2] === 'replaced') {
+        assert.strictEqual(process.env.ODEN_EXECVE_TEST, String(process.pid));
+        assert.strictEqual(process.env.ODEN3_TEST, undefined);
+        console.log('replaced');
+      } else {
+        process.on('exit', () => { throw new Error('unexpected exit event'); });
+        process.execve(process.execPath, ['custom-argv0', __filename, 'replaced'], {
+          ODEN_EXECVE_TEST: String(process.pid),
+        });
+        assert.fail('execve returned');
+      }
+    "#,
+    );
+    assert_eq!(stdout(&output), "replaced\n");
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn node_main_preload_bootstraps_common_without_mocking_test_imports() {
     let f = Fixture::new();

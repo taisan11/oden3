@@ -304,20 +304,149 @@ fn invoke<'s>(
             },
         ),
         "pid" => v8::Integer::new_from_unsigned(scope, std::process::id()).into(),
-        #[cfg(unix)]
-        "checkProcess" => {
-            let pid = value.int32_value(scope)?;
-            // Signal zero checks existence and permissions without sending a signal.
-            if unsafe { libc::kill(pid, 0) } == 0 {
-                v8::undefined(scope).into()
+        "signals" => {
+            #[cfg(unix)]
+            let signals = crate::posix_process::SIGNALS;
+            #[cfg(not(unix))]
+            let signals: &[(&str, i32)] = &[
+                ("SIGHUP", 1),
+                ("SIGINT", 2),
+                ("SIGKILL", 9),
+                ("SIGTERM", 15),
+            ];
+            let entries: Vec<_> = signals
+                .iter()
+                .map(|(name, number)| {
+                    let name = js_string(scope, name);
+                    let number = v8::Integer::new(scope, *number).into();
+                    v8::Array::new_with_elements(scope, &[name, number]).into()
+                })
+                .collect();
+            v8::Array::new_with_elements(scope, &entries).into()
+        }
+        "killProcess" => {
+            let signal = args.get(2).number_value(scope)?;
+            let code = if signal.fract() != 0.0 || !(0.0..=i32::MAX as f64).contains(&signal) {
+                "EINVAL"
             } else {
-                let code = match io::Error::last_os_error().raw_os_error() {
-                    Some(libc::ESRCH) => "ESRCH",
-                    Some(libc::EPERM) => "EPERM",
-                    _ => "EINVAL",
-                };
-                js_string(scope, code)
+                #[cfg(unix)]
+                {
+                    let pid = value.int32_value(scope)?;
+                    if unsafe { libc::kill(pid, signal as i32) } == 0 {
+                        return Some(v8::undefined(scope).into());
+                    }
+                    match io::Error::last_os_error().raw_os_error() {
+                        Some(libc::ESRCH) => "ESRCH",
+                        Some(libc::EPERM) => "EPERM",
+                        _ => "EINVAL",
+                    }
+                }
+                #[cfg(not(unix))]
+                if signal > 31.0 { "EINVAL" } else { "ENOSYS" }
+            };
+            js_string(scope, code)
+        }
+        #[cfg(unix)]
+        "execve" => {
+            use std::ffi::CString;
+            fn cstrings(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<Vec<CString>> {
+                let array = Local::<v8::Array>::try_from(value).ok()?;
+                (0..array.length())
+                    .map(|i| {
+                        let item = array.get_index(scope, i)?;
+                        CString::new(string(scope, item)?).ok()
+                    })
+                    .collect()
             }
+            let path = CString::new(string(scope, value)?).ok()?;
+            let argv = cstrings(scope, args.get(2))?;
+            let envp = cstrings(scope, args.get(3))?;
+            let error = crate::posix_process::execve(&path, &argv, &envp);
+            let code = match error.raw_os_error() {
+                Some(libc::E2BIG) => "E2BIG",
+                Some(libc::ENOEXEC) => "ENOEXEC",
+                Some(libc::ETXTBSY) => "ETXTBSY",
+                _ => process_error_code(&error),
+            };
+            js_string(scope, code)
+        }
+        #[cfg(unix)]
+        "getuid" | "geteuid" | "getgid" | "getegid" => {
+            let id = unsafe {
+                match op.as_str() {
+                    "getuid" => libc::getuid(),
+                    "geteuid" => libc::geteuid(),
+                    "getgid" => libc::getgid(),
+                    _ => libc::getegid(),
+                }
+            };
+            v8::Integer::new_from_unsigned(scope, id).into()
+        }
+        #[cfg(unix)]
+        "getgroups" => match crate::posix_process::groups() {
+            Ok(groups) => {
+                let groups: Vec<_> = groups
+                    .into_iter()
+                    .map(|id| v8::Integer::new_from_unsigned(scope, id).into())
+                    .collect();
+                v8::Array::new_with_elements(scope, &groups).into()
+            }
+            Err(error) => return credential_error(scope, &op, error),
+        },
+        #[cfg(unix)]
+        "setuid" | "seteuid" | "setgid" | "setegid" => {
+            let id = credential_id(scope, &op, op.ends_with("uid"), value)?;
+            let result = unsafe {
+                match op.as_str() {
+                    "setuid" => libc::setuid(id),
+                    "seteuid" => libc::seteuid(id),
+                    "setgid" => libc::setgid(id),
+                    _ => libc::setegid(id),
+                }
+            };
+            if result != 0 {
+                return credential_error(scope, &op, io::Error::last_os_error());
+            }
+            v8::undefined(scope).into()
+        }
+        #[cfg(unix)]
+        "setgroups" => {
+            let values: Local<v8::Array> = value.try_into().ok()?;
+            let mut groups = Vec::with_capacity(values.length() as usize);
+            for i in 0..values.length() {
+                let value = values.get_index(scope, i)?;
+                groups.push(credential_id(scope, &op, false, value)?);
+            }
+            if let Err(error) = crate::posix_process::set_groups(&groups) {
+                return credential_error(scope, &op, error);
+            }
+            v8::undefined(scope).into()
+        }
+        #[cfg(unix)]
+        "initgroups" => {
+            use std::ffi::CString;
+            let group = credential_id(scope, &op, false, args.get(2))?;
+            let user = if value.is_string() {
+                let name = CString::new(string(scope, value)?).ok();
+                match name.as_deref().map(crate::posix_process::user_id) {
+                    Some(Ok(Some(_))) => name,
+                    Some(Err(error)) => return credential_error(scope, &op, error),
+                    _ => None,
+                }
+            } else {
+                let id = value.uint32_value(scope)?;
+                match crate::posix_process::user_name(id) {
+                    Ok(user) => user,
+                    Err(error) => return credential_error(scope, &op, error),
+                }
+            };
+            let Some(user) = user else {
+                return unknown_credential(scope, true, value);
+            };
+            if unsafe { libc::initgroups(user.as_ptr(), group as _) } != 0 {
+                return credential_error(scope, &op, io::Error::last_os_error());
+            }
+            v8::undefined(scope).into()
         }
         "ppid" => {
             let status = fs::read_to_string("/proc/self/status").ok();
@@ -422,11 +551,28 @@ fn invoke<'s>(
             Err(err) => throw_error(scope, &err.to_string()),
         },
         "chdir" => {
-            let path = string(scope, value)?;
-            match std::env::set_current_dir(&path) {
+            let dest = string(scope, value)?;
+            let cwd = std::env::current_dir();
+            match std::env::set_current_dir(&dest) {
                 Ok(()) => v8::undefined(scope).into(),
                 Err(err) => {
-                    let error = file_error(scope, &path, err);
+                    let code = process_error_code(&err);
+                    let reason = process_error_reason(&err).to_ascii_lowercase();
+                    let cwd = cwd
+                        .as_deref()
+                        .map(|p| p.to_string_lossy())
+                        .unwrap_or_default();
+                    let text = format!("{code}: {reason}, chdir '{cwd}' -> '{dest}'");
+                    let error = coded_error(
+                        scope,
+                        &text,
+                        &[
+                            ("code", code),
+                            ("path", &cwd),
+                            ("dest", &dest),
+                            ("syscall", "chdir"),
+                        ],
+                    )?;
                     scope.throw_exception(error)
                 }
             }
@@ -774,6 +920,85 @@ pub(crate) fn coded_error<'s>(
         object.set(scope, key, value)?;
     }
     Some(error)
+}
+
+fn process_error_code(error: &io::Error) -> &'static str {
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::EPERM) {
+        return "EPERM";
+    }
+    match error.kind() {
+        io::ErrorKind::NotFound => "ENOENT",
+        io::ErrorKind::PermissionDenied => "EACCES",
+        io::ErrorKind::NotADirectory => "ENOTDIR",
+        io::ErrorKind::InvalidInput => "EINVAL",
+        _ => "EIO",
+    }
+}
+
+fn process_error_reason(error: &io::Error) -> String {
+    let text = error.to_string();
+    text.split(" (os error ").next().unwrap_or(&text).to_owned()
+}
+
+#[cfg(unix)]
+fn credential_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    syscall: &str,
+    error: io::Error,
+) -> Option<Local<'s, Value>> {
+    let code = process_error_code(&error);
+    let text = format!("{code}, {}", process_error_reason(&error));
+    let result = coded_error(scope, &text, &[("code", code), ("syscall", syscall)])?;
+    let object: Local<v8::Object> = result.try_into().ok()?;
+    let key = js_string(scope, "errno");
+    let errno = v8::Integer::new(scope, error.raw_os_error().unwrap_or(libc::EIO));
+    object.set(scope, key, errno.into())?;
+    scope.throw_exception(result);
+    None
+}
+
+#[cfg(unix)]
+fn unknown_credential<'s>(
+    scope: &mut PinScope<'s, '_>,
+    user: bool,
+    value: Local<'s, Value>,
+) -> Option<Local<'s, Value>> {
+    let kind = if user { "User" } else { "Group" };
+    let identifier = string(scope, value)?;
+    let text = format!("{kind} identifier does not exist: {identifier}");
+    let error = coded_error(scope, &text, &[("code", "ERR_UNKNOWN_CREDENTIAL")])?;
+    scope.throw_exception(error);
+    None
+}
+
+#[cfg(unix)]
+fn credential_id<'s>(
+    scope: &mut PinScope<'s, '_>,
+    syscall: &str,
+    user: bool,
+    value: Local<'s, Value>,
+) -> Option<u32> {
+    if value.is_number() {
+        return value.uint32_value(scope);
+    }
+    let name = std::ffi::CString::new(string(scope, value)?);
+    let lookup = match name {
+        Ok(name) if user => crate::posix_process::user_id(&name),
+        Ok(name) => crate::posix_process::group_id(&name),
+        Err(_) => Ok(None),
+    };
+    match lookup {
+        Ok(Some(id)) => Some(id),
+        Ok(None) => {
+            unknown_credential(scope, user, value);
+            None
+        }
+        Err(error) => {
+            credential_error(scope, syscall, error);
+            None
+        }
+    }
 }
 
 fn resource_error<'s>(

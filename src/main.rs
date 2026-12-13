@@ -11,6 +11,8 @@ mod dotenv;
 mod esm;
 mod host;
 mod host_resources;
+#[cfg(unix)]
+mod posix_process;
 mod subprocess;
 
 use std::{
@@ -586,7 +588,25 @@ fn run(
             std::thread::sleep(sleep_dur);
         } else {
             if !emitted_before_exit {
-                step.call(scope, nil, &[before_exit])?;
+                let failed = {
+                    v8::tc_scope!(let scope, scope);
+                    if step.call(scope, nil, &[before_exit]).is_some() {
+                        false
+                    } else {
+                        let error = scope.exception()?;
+                        let runtime = scope.get_slot::<Runtime>()?;
+                        if !runtime.is_main_thread || runtime.abort_on_uncaught_exception {
+                            scope.rethrow();
+                            return None;
+                        }
+                        report_error(scope, error);
+                        true
+                    }
+                };
+                if failed {
+                    let fatal = js_string(scope, "fatalBeforeExit");
+                    return Some(step.call(scope, nil, &[fatal])?.uint32_value(scope)? as u8);
+                }
                 emitted_before_exit = true;
                 continue;
             }

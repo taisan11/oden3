@@ -68,52 +68,34 @@ node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-process-beforeexit-throw-exit.js	behavior-mismatch	exit status: 1:
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding-util.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-process-chdir-errormessage.js	behavior-mismatch	AssertionError: Error: ENOENT:
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-process-dlopen-error-message-crash.js	missing-fixture	access 'test/addons/not-a-binding'
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
 node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'has')
 node	node/parallel/test-process-env-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
-node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-tz.js	behavior-mismatch	AssertionError:
-node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
-node	node/parallel/test-process-euid-egid.js	missing-api	TypeError: process.seteuid is not a function
+node	node/parallel/test-process-env.js	behavior-mismatch	DataCloneError: #<Object> could not be cloned.
 node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-api	TypeError: v8.setFlagsFromString is not a function
 node	node/parallel/test-process-exec-argv.js	missing-api	reading 'setEncoding'
-node	node/parallel/test-process-execve-abort.js	missing-api	AssertionError:
-node	node/parallel/test-process-execve-on-exit.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-permission-fail.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-permission-granted.js	missing-api	TypeError: process.execve is not a function
+node	node/parallel/test-process-execve-abort.js	behavior-mismatch	AssertionError: process.execve failed with error code ENOENT
+node	node/parallel/test-process-execve-permission-fail.js	unsupported-feature	AssertionError: process.execve should not have been allowed.
 node	node/parallel/test-process-execve-socket.js	behavior-mismatch	Error: listen EADDRINUSE
-node	node/parallel/test-process-execve-validation.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-exit-code-validation.js	behavior-mismatch	AssertionError: Missing expected exception.
 node	node/parallel/test-process-exit-code.js	missing-fixture	Error: Cannot find module '../common/process-exit-code-cases' from
 node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
 node	node/parallel/test-process-getactivehandles.js	missing-api	TypeError: process._getActiveHandles is not a function
 node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: process._getActiveRequests is not a function
 node	node/parallel/test-process-getactiveresources-track-active-handles.js	behavior-mismatch	AssertionError: 0 strictEqual 16
-node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
-node	node/parallel/test-process-initgroups.js	missing-api	TypeError: process.initgroups is not a function
-node	node/parallel/test-process-kill-null.js	missing-api	Only process existence checks are supported on Unix
-node	node/parallel/test-process-kill-pid.js	behavior-mismatch	The "pid" argument must be a positive process ID
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
 node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
-node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
 node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
 node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
-node	node/parallel/test-process-setgroups.js	missing-api	TypeError: process.setgroups is not a function
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
 node	node/parallel/test-process-title-cli.js	behavior-mismatch	AssertionError: undefined strictEqual 'foo
-node	node/parallel/test-process-uid-gid.js	missing-api	TypeError: process.setuid is not a function
-node	node/parallel/test-process-umask.js	behavior-mismatch	AssertionError: TypeError: The "mode" argument must be of type number
 node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError:
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
