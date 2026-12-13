@@ -249,11 +249,16 @@
     if (records.length === 0) listeners.delete(type);
   }
   const globalListeners = new Map();
+  let prependEventListener;
   class EventTarget {
     #listeners = new Map();
     static {
       eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
       dispatchTrustedEvent = (target, event) => dispatchEvent(event, target, EventTarget.#of(target), true);
+      prependEventListener = (target, type) => {
+        const records = EventTarget.#of(target).get(type);
+        records.unshift(records.pop());
+      };
     }
     static #of(target) {
       target ??= globalThis;
@@ -310,6 +315,7 @@
   const performance = new Performance(performanceToken);
   const portToken = Symbol();
   const emitter = EventEmitter.prototype;
+  const nodeListenerAdapters = new WeakMap();
   let isMessagePort, connectPorts, preparePortTransfer;
   class MessagePort extends EventTarget {
     #endpoint;
@@ -382,20 +388,54 @@
         const { data, ports } = endpoint.queue.shift();
         this.#schedule();
         dispatchTrustedEvent(this, createMessageEvent(data, ports));
-        emitter.emit.call(this, 'message', data);
       });
       if (!this.#referenced) this.#pending.unref();
     }
-    addListener(name, listener) {
-      emitter.addListener.call(this, name, listener);
+    #addNodeListener(name, listener, prepend) {
+      const add = prepend ? emitter.prependListener : emitter.addListener;
+      if (typeof name === 'symbol' || typeof listener !== 'function') return add.call(this, name, listener);
+      name = String(name);
+      const wrapped = (...args) => Reflect.apply(listener, this, args);
+      wrapped.listener = listener.listener ?? listener;
+      const dispatch = (event) => {
+        if (event instanceof MessageEvent) wrapped(event.data);
+        else if (event.type === 'close') wrapped();
+        else wrapped(event);
+      };
+      nodeListenerAdapters.set(wrapped, { listener, dispatch });
+      add.call(this, name, wrapped);
+      super.addEventListener(name, dispatch);
+      if (prepend) prependEventListener(this, name);
       if (name === 'message') this.#schedule();
       return this;
     }
+    addListener(name, listener) { return this.#addNodeListener(name, listener, false); }
     on(name, listener) { return this.addListener(name, listener); }
-    prependListener(name, listener) {
-      emitter.prependListener.call(this, name, listener);
-      if (name === 'message') this.#schedule();
+    prependListener(name, listener) { return this.#addNodeListener(name, listener, true); }
+    removeListener(name, listener) {
+      const wrapped = emitter.rawListeners.call(this, name).findLast((candidate) =>
+        candidate === listener || candidate.listener === listener ||
+        nodeListenerAdapters.get(candidate)?.listener === listener);
+      const adapter = nodeListenerAdapters.get(wrapped);
+      if (adapter) super.removeEventListener(name, adapter.dispatch);
+      return emitter.removeListener.call(this, name, wrapped ?? listener);
+    }
+    off(name, listener) { return this.removeListener(name, listener); }
+    removeAllListeners(...args) {
+      const names = args.length ? args : emitter.eventNames.call(this);
+      const listeners = names.map(name => [name, emitter.rawListeners.call(this, name)]);
+      emitter.removeAllListeners.apply(this, args);
+      for (const [name, previous] of listeners) {
+        const active = emitter.rawListeners.call(this, name);
+        for (const wrapped of previous) {
+          const adapter = nodeListenerAdapters.get(wrapped);
+          if (adapter && !active.includes(wrapped)) super.removeEventListener(name, adapter.dispatch);
+        }
+      }
       return this;
+    }
+    rawListeners(name) {
+      return emitter.rawListeners.call(this, name).map(listener => nodeListenerAdapters.get(listener)?.listener ?? listener);
     }
     start() {
       this.#started = true;
@@ -435,7 +475,6 @@
       if (this.#closeNotified) return;
       this.#closeNotified = true;
       dispatchTrustedEvent(this, new Event('close'));
-      emitter.emit.call(this, 'close');
     }
     close() {
       const endpoint = this.#endpoint;

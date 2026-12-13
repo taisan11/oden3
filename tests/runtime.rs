@@ -667,6 +667,41 @@ port1.close();
 }
 
 #[test]
+fn message_port_dispatches_web_and_node_listeners_in_one_order() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { port1, port2 } = new MessageChannel();
+const seen = [];
+const removed = () => assert.fail('removed listener ran');
+port2.once('message', value => seen.push(['node once', value]));
+port2.addEventListener('message', event => {
+  seen.push(['web once', event.data]);
+  event.stopImmediatePropagation();
+}, { once: true });
+port2.on('message', removed);
+port2.off('message', removed);
+port2.on('message', value => seen.push(['node', value]));
+port2.addEventListener('message', event => seen.push(['web', event.data]));
+port2.prependListener('message', value => seen.push(['prepended', value]));
+const closed = once(port2, 'close');
+port1.postMessage(1);
+port1.postMessage(2);
+port1.close();
+closed.then(() => {
+  assert.deepEqual(seen, [
+    ['prepended', 1], ['node once', 1], ['web once', 1],
+    ['prepended', 2], ['node', 2], ['web', 2],
+  ]);
+  console.log('mixed port listeners preserve order');
+});
+"#,
+    );
+    assert_eq!(stdout(&output), "mixed port listeners preserve order\n");
+}
+
+#[test]
 fn structured_clone_preserves_web_objects_and_transfer_failures() {
     let output = Fixture::new().check(
         r#"
