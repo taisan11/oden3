@@ -412,9 +412,12 @@
       const limit = concurrency === true ? Math.max(builtins.os.availableParallelism() - 1, 1) : concurrency || 1;
       const serializedPatterns = JSON.stringify([names, skips].map(patterns =>
         patterns.map(pattern => [pattern.source, pattern.flags])));
-      const execArgv = process.execArgv.filter((arg, i, argv) =>
-        arg !== '-e' && arg !== '--eval' && !arg.startsWith('--eval=') &&
-        argv[i - 1] !== '-e' && argv[i - 1] !== '--eval');
+      const execArgv = [];
+      for (let i = 0; i < process.execArgv.length; i++) {
+        const arg = process.execArgv[i];
+        if (['-e', '--eval', '-pe'].includes(arg)) i++;
+        else if (!arg.startsWith('--eval=')) execArgv.push(arg);
+      }
       async function work(_, workerIndex) {
         while (index < files.length && !stream.destroyed && !signal?.aborted) {
           await runFile(files[index++], workerIndex + 1);

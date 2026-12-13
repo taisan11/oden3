@@ -437,7 +437,7 @@
       const listeners = this[kEvents];
       const records = listeners.get(type);
       if (!records?.length) return false;
-      dispatchEvent(new Event(type), this, listeners, false, [value]);
+      dispatchEvent(new CustomEvent(type, { detail: value }), this, listeners, false, [value]);
       return true;
     }
   }

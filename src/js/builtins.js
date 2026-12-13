@@ -1692,6 +1692,7 @@
     const settings = { ...inspectDefaults, ...options };
     const { depth, maxArrayLength, breakLength, compact, colors, customInspect } = settings;
     function stylize(text, style) {
+      text = String(text);
       const color = colors && inspect.colors[inspect.styles[style]];
       return color ? '\x1b[' + color[0] + 'm' + text + '\x1b[' + color[1] + 'm' : text;
     }

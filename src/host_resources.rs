@@ -257,7 +257,14 @@ pub(super) fn os_cpus() -> Vec<Cpu> {
 
 #[cfg(not(target_os = "linux"))]
 pub(super) fn os_cpus() -> Vec<Cpu> {
-    Vec::new()
+    let count = std::thread::available_parallelism().map_or(1, usize::from);
+    (0..count)
+        .map(|_| Cpu {
+            model: "unknown".into(),
+            speed: 0.0,
+            times: [0.0; 5],
+        })
+        .collect()
 }
 
 #[cfg(windows)]

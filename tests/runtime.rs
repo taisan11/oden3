@@ -1149,6 +1149,11 @@ assert.ok(os.uptime() >= 0);
 assert.equal(os.loadavg().length, 3);
 assert.ok(os.version());
 assert.equal(String(os.machine), os.machine());
+const cpus = os.cpus();
+assert.ok(cpus.length > 0);
+assert.equal(typeof cpus[0].model, 'string');
+assert.equal(typeof cpus[0].speed, 'number');
+assert.equal(typeof cpus[0].times.user, 'number');
 const user = os.userInfo(null);
 assert.ok(user.homedir);
 assert.equal(os.userInfo({ encoding: 'BUFFER' }).username.toString(), user.username);
@@ -1163,7 +1168,6 @@ if (process.platform !== 'win32') {
   process.env.TMPDIR = '';
   process.env.TMP = '/chosen/';
   assert.equal(os.tmpdir(), '/chosen');
-  assert.ok(os.cpus().length > 0 || process.platform !== 'linux');
 }
 assert.ok(process.availableMemory() >= 0 && process.availableMemory() <= os.totalmem());
 assert.ok(process.constrainedMemory() >= 0);
@@ -5053,6 +5057,36 @@ fn node_test_run_streams_file_results_without_failing_the_caller() {
 }
 
 #[test]
+fn node_test_run_does_not_forward_print_eval_to_children() {
+    let f = Fixture::new();
+    f.write(
+        "child.cjs",
+        "require('node:test').test('child test from file', () => {});",
+    );
+    let output = f.run(&[
+        "-pe",
+        r#"
+        if (process.env.NODE_TEST_CONTEXT === 'child-v8') throw new Error('eval reached test child');
+        void (async () => {
+          const { run } = require('node:test');
+          const files = [require('node:path').resolve('child.cjs')];
+          for await (const event of run({ files })) {
+            if (event.type === 'test:pass') console.log(event.data.name);
+          }
+        })();
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output)
+            .lines()
+            .any(|line| line == "child test from file"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
 fn worker_entry_does_not_dispatch_test_cli() {
     let f = Fixture::new();
     f.write(
@@ -6158,6 +6192,34 @@ fn package_script_receives_signals_at_the_runner_pid() {
 }
 
 #[test]
+fn node_event_target_emits_custom_events_for_web_listeners() {
+    let f = Fixture::new();
+    let output = f.run(&[
+        "--expose-internals",
+        "-e",
+        r#"
+        const assert = require('node:assert/strict');
+        const { NodeEventTarget } = require('internal/event_target');
+        const target = new NodeEventTarget();
+        assert.strictEqual(target.emit('data'), false);
+        const payload = {};
+        const eventDetails = [];
+        const values = [];
+        target.addEventListener('data', event => {
+          assert.ok(event instanceof CustomEvent);
+          eventDetails.push(event.detail);
+        });
+        target.on('data', value => values.push(value));
+        assert.strictEqual(target.emit('data', payload), true);
+        assert.strictEqual(target.emit('data'), true);
+        assert.deepStrictEqual(eventDetails, [payload, null]);
+        assert.deepStrictEqual(values, [payload, undefined]);
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn inspect_error_properties_without_invoking_accessors() {
     let f = Fixture::new();
     f.check(
@@ -6178,8 +6240,26 @@ fn inspect_error_properties_without_invoking_accessors() {
       inspect.styles.number = 'green';
       check(inspect(42) === '\x1b[32m42\x1b[39m', 'custom style');
       check(inspect(42, { colors: false }) === '42', 'per-call option');
+      const styled = { [inspect.custom](depth, options) { return options.stylize('styled', 'number'); } };
+      check(inspect(styled, { colors: false }) === 'styled', 'plain custom style');
+      check(inspect(styled, { colors: true }) === '\x1b[32mstyled\x1b[39m', 'ANSI custom style');
     "#,
     );
+}
+
+#[test]
+fn console_dir_and_assertions_do_not_call_custom_inspect_by_default() {
+    let output = Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { inspect } = require('node:util');
+        const value = { key: 42, [inspect.custom]() { throw new Error('custom hook'); } };
+        console.dir(value);
+        assert.throws(() => console.dir(value, { customInspect: true }), /custom hook/);
+        assert.throws(() => assert.strictEqual(value, 42), { code: 'ERR_ASSERTION' });
+        "#,
+    );
+    assert!(stdout(&output).contains("key: 42"), "{}", stdout(&output));
 }
 
 #[test]
