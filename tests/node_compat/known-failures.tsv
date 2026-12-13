@@ -117,8 +117,6 @@ node	node/parallel/test-process-umask.js	behavior-mismatch	AssertionError: TypeE
 node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError:
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
-node	node/parallel/test-querystring-escape.js	behavior-mismatch	URIError: URI malformed
-node	node/parallel/test-querystring.js	behavior-mismatch	AssertionError: URIError: URI malformed
 node	node/parallel/test-require-cache.js	missing-fixture	Error: Cannot find module '../fixtures/semicolon' from
 node	node/parallel/test-require-delete-array-iterator.js	upstream-harness	Cannot import module '../fixtures/es-modules/test-esm-ok.mjs'
 node	node/parallel/test-require-exceptions.js	missing-fixture	AssertionError: Error: Cannot find module
@@ -155,7 +153,6 @@ node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Err
 node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.parse is not a function
 node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
-node	node/parallel/test-url-pathtofileurl.js	behavior-mismatch	AssertionError: 'file://
 node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
 node	node/parallel/test-util-format.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
 node	node/parallel/test-util-inspect-getters-accessing-this.js	behavior-mismatch	AssertionError: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
@@ -202,19 +199,12 @@ direct	bun/process/stdin/stdin-fixtures.test.ts	typescript	SyntaxError: Cannot u
 direct	bun/timers/node-timers.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 direct	bun/timers.promises/timers.promises.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 direct	bun/url/pathToFileURL.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/url/url-canParse-whatwg.test.js	upstream-harness	Error: URL.canParse: test.todo is not a function
 bun-esm	bun/url/url-domain-ascii-unicode.test.js	behavior-mismatch	'null' deepStrictEqual null
-bun-esm	bun/url/url-fileurltopath.test.js	upstream-harness	Error: url.fileURLToPath: test.todo is not a function
-bun-esm	bun/url/url-format-invalid-input.test.js	upstream-harness	Error: url.format: test.todo is not a function
 bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
 bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
 bun-esm	bun/url/url-parse-format.test.js	missing-api	Error: url.parse then url.format: url.parse: url.parse is not a function
-bun-esm	bun/url/url-parse-invalid-input.test.js	upstream-harness	Error: url.parse: test.todo is not a function
 direct	bun/url/url-parse-ipv6.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/url/url-parse-query.test.js	upstream-harness	Error: url.parse: test.todo is not a function
-bun-esm	bun/url/url-pathtofileurl.test.js	upstream-harness	Error: url.pathToFileURL: test.todo is not a function
 bun-esm	bun/url/url-relative.test.js	missing-api	Error: url.resolveObject: source is false: url.resolveObject is not a function
-bun-esm	bun/url/url-revokeobjecturl.test.js	upstream-harness	TypeError: describe.todo is not a function
 direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined

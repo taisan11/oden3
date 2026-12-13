@@ -41,15 +41,18 @@
   function unescapeQuery(value) {
     return host('querystring', 1, value);
   }
+  function unescapeBuffer(value, decodeSpaces) {
+    return Buffer.from(host('querystring', 3, String(value), Boolean(decodeSpaces)));
+  }
   function escapeQuery(value) {
     const encoded = host('querystring', 2, value);
-    if (encoded === null) throw new URIError('URI malformed');
+    if (encoded === null) throw Object.assign(new URIError('URI malformed'), { code: 'ERR_INVALID_URI' });
     return encoded;
   }
   function parseQuery(value, separator = '&', equals = '=', options) {
     if (typeof value !== 'string' || !value) return Object.create(null);
-    separator = String(separator || '&') || '&';
-    equals = String(equals || '=') || '=';
+    separator = String(separator || '&');
+    equals = String(equals || '=');
     const max = typeof options?.maxKeys === 'number' ? options.maxKeys : 1000;
     const decode = options?.decodeURIComponent || querystring.unescape;
     const decodePart = decode === unescapeQuery ? undefined : (encoded) => {
@@ -73,7 +76,7 @@
   }
   const querystring = {
     parse: parseQuery, decode: parseQuery, stringify: stringifyQuery, encode: stringifyQuery,
-    escape: escapeQuery, unescape: unescapeQuery,
+    escape: escapeQuery, unescape: unescapeQuery, unescapeBuffer,
   };
 
   let bindSearchParams;
@@ -155,10 +158,17 @@
   }
   Object.defineProperty(URL, 'canParse', { enumerable: true });
   Object.defineProperty(URL, 'parse', { enumerable: true });
-  function fileURLToPath(input) {
+  function fileURLToPath(input, options) {
     const url = typeof input === 'string' ? new URL(input) : input;
     if (!(url instanceof URL)) throw invalidArgument('path', 'a string or URL', typeof url);
-    const result = host('url', 2, url.pathname, Boolean(url.hostname), url.protocol === 'file:', url.href);
+    if (options !== undefined && options !== null && typeof options !== 'object') {
+      throw invalidArgument('options', 'of type object', describeReceived(options));
+    }
+    const windows = options?.windows !== undefined ? options.windows : path === win32;
+    if (typeof windows !== 'boolean') {
+      throw invalidArgument('options.windows', 'of type boolean', describeReceived(windows));
+    }
+    const result = host('url', 2, url.pathname, url.hostname, url.protocol === 'file:', windows);
     switch (result) {
       case 1: throw Object.assign(new TypeError('The URL must be of scheme file'), { code: 'ERR_INVALID_URL_SCHEME' });
       case 2: throw Object.assign(new TypeError('File URL host must be "localhost" or empty'), { code: 'ERR_INVALID_FILE_URL_HOST' });
@@ -168,10 +178,26 @@
       default: return result;
     }
   }
-  function pathToFileURL(filename) {
-    const resolved = path.resolve(filename);
-    const href = host('url', 1, resolved, filename.endsWith('/') || (path === win32 && filename.endsWith('\\')));
-    if (href === null) throw new URIError('URI malformed');
+  function pathToFileURL(filename, options) {
+    if (typeof filename !== 'string') {
+      throw invalidArgument('path', 'of type string', describeReceived(filename));
+    }
+    if (options !== undefined && options !== null && typeof options !== 'object') {
+      throw invalidArgument('options', 'of type object', describeReceived(options));
+    }
+    const windows = options?.windows !== undefined ? options.windows : path === win32;
+    if (typeof windows !== 'boolean') {
+      throw invalidArgument('options.windows', 'of type boolean', describeReceived(windows));
+    }
+    const resolved = (windows ? win32 : posix).resolve(filename);
+    const trailing = filename.endsWith('/') || (windows && filename.endsWith('\\'));
+    const href = host('url', 1, resolved, trailing, windows, filename);
+    if (href === 1) {
+      throw Object.assign(new TypeError("The argument 'path' Empty UNC servername. Received " + inspect(filename)), { code: 'ERR_INVALID_ARG_VALUE' });
+    }
+    if (href === 2) {
+      throw Object.assign(new TypeError("The argument 'path' Missing UNC resource path. Received " + inspect(filename)), { code: 'ERR_INVALID_ARG_VALUE' });
+    }
     return new URL(href);
   }
   function domainName(value, op) {
