@@ -36,6 +36,7 @@ for (const name of [
   'network.js',
   'node_streams.js',
   'serve.js',
+  'web_streams.js',
 ]) {
   emit(name, read(`src/js/${name}`));
 }
@@ -47,7 +48,4 @@ emit('test_builtin.js', `(function () {
 emit('web.js', `(function (makeWebCrypto) {
   return ${read('src/js/web.js')};
 })(${read('src/js/webcrypto.js')})`);
-emit('web_streams.js', `(function () {
-${read('build/node_modules/web-streams-polyfill/dist/polyfill.js')}
-})`);
 emit('cjs_lexer.js', read('build/node_modules/cjs-module-lexer/lexer.js'));

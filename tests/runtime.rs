@@ -8100,6 +8100,66 @@ fn network_dns_dgram_ipc_and_tls_basics() {
 }
 
 #[test]
+fn web_streams_handle_byob_backpressure_and_cancellation() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        let source;
+        const stream = new ReadableStream({ type: 'bytes', start(c) { source = c; } });
+        const [left, right] = stream.tee();
+        const one = left.getReader({ mode: 'byob' });
+        const two = right.getReader();
+        const buffer = new ArrayBuffer(8);
+        const pending = one.read(new Uint16Array(buffer, 2, 2), { min: 2 });
+        assert.strictEqual(buffer.byteLength, 0);
+        const chunk = new Uint8Array([1, 2, 3, 4]);
+        source.enqueue(chunk);
+        assert.strictEqual(chunk.byteLength, 0);
+        source.close();
+        const { value, done } = await pending;
+        assert.strictEqual(done, false);
+        assert.strictEqual(value.byteOffset, 2);
+        assert.deepStrictEqual([...new Uint8Array(value.buffer, 2, 4)], [1, 2, 3, 4]);
+        assert.deepStrictEqual([...(await two.read()).value], [1, 2, 3, 4]);
+        assert.strictEqual((await one.read(new Uint8Array(1))).done, true);
+        assert.strictEqual((await two.read()).done, true);
+
+        const transformed = new TransformStream({ transform(chunk, controller) { controller.enqueue(chunk * 2); } });
+        const writer = transformed.writable.getWriter();
+        const written = writer.write(21);
+        assert.strictEqual(writer.desiredSize, 0);
+        const reader = transformed.readable.getReader();
+        assert.deepStrictEqual(await reader.read(), { value: 42, done: false });
+        await written;
+        await writer.ready;
+        await writer.close();
+        assert.deepStrictEqual(await reader.read(), { value: undefined, done: true });
+
+        const signal = new AbortController();
+        const reason = new Error('stop');
+        const canceled = [];
+        const input = new ReadableStream({ cancel(value) { canceled.push(value); } }, { highWaterMark: 0 });
+        const output = new WritableStream({ abort(value) { canceled.push(value); } });
+        const piped = input.pipeTo(output, { signal: signal.signal });
+        signal.abort(reason);
+        await assert.rejects(piped, error => error === reason);
+        assert.deepStrictEqual(canceled, [reason, reason]);
+        assert.strictEqual(input.locked, false);
+        assert.strictEqual(output.locked, false);
+
+        const response = new Response('body');
+        const bodyReader = response.body.getReader();
+        await bodyReader.read();
+        bodyReader.releaseLock();
+        assert.strictEqual(response.bodyUsed, true);
+        await assert.rejects(response.text(), TypeError);
+        console.log('web streams ok');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "web streams ok\n");
+}
+
+#[test]
 fn web_text_encoding_streams() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');

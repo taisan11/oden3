@@ -92,9 +92,7 @@ jobs:
         run: |
           mkdir -p package/licenses
           cp "target/$TARGET/release/$BINARY" package/
-          for library in web-streams-polyfill cjs-module-lexer; do
-            cp "build/node_modules/$library/LICENSE" "package/licenses/$library.txt"
-          done
+          cp build/node_modules/cjs-module-lexer/LICENSE package/licenses/cjs-module-lexer.txt
           cp vendor/urlpattern/LICENSE package/licenses/urlpattern.txt
       - name: Package Unix binary
         if: runner.os != 'Windows'
