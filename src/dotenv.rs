@@ -67,7 +67,9 @@ fn trim(text: &str) -> &str {
 }
 
 fn after_line(text: &str, from: usize) -> &str {
-    text[from..].find('\n').map_or("", |i| &text[from + i + 1..])
+    text[from..]
+        .find('\n')
+        .map_or("", |i| &text[from + i + 1..])
 }
 
 /// The nearest matching quote closes the value unless more text follows it on
@@ -76,7 +78,9 @@ fn after_line(text: &str, from: usize) -> &str {
 fn closing_quote(text: &str, quote: u8) -> Option<usize> {
     let bytes = text.as_bytes();
     let first = 1 + bytes[1..].iter().position(|&c| c == quote)?;
-    let line_end = text[first + 1..].find('\n').map_or(text.len(), |i| first + 1 + i);
+    let line_end = text[first + 1..]
+        .find('\n')
+        .map_or(text.len(), |i| first + 1 + i);
     let tail = |i: usize| trim(&text[i + 1..line_end]);
     let after_first = tail(first);
     if after_first.is_empty() || after_first.starts_with('#') {
@@ -104,7 +108,10 @@ mod tests {
     }
 
     fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
-        expected.iter().map(|(k, v)| ((*k).into(), (*v).into())).collect()
+        expected
+            .iter()
+            .map(|(k, v)| ((*k).into(), (*v).into()))
+            .collect()
     }
 
     #[test]
