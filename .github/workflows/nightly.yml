@@ -1,27 +1,12 @@
 name: Nightly build
 
 on:
-  pull_request:
-    paths:
-      - 'src/**'
-      - 'build/**'
-      - 'build.rs'
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - '.cargo/**'
-      - 'rust-toolchain.toml'
-      - 'examples/hello.js'
-      - '.github/workflows/nightly.yml'
   workflow_dispatch:
     inputs:
       publish:
         description: Publish a GitHub nightly prerelease
         type: boolean
         default: false
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -103,7 +88,6 @@ jobs:
         shell: bash
         run: "./target/$TARGET/release/$BINARY examples/hello.js Rust"
       - name: Stage binary and bundled licenses
-        if: github.event_name != 'pull_request'
         shell: bash
         run: |
           mkdir -p package/licenses
@@ -113,15 +97,14 @@ jobs:
           done
           cp src/vendor/urlpattern/LICENSE package/licenses/urlpattern.txt
       - name: Package Unix binary
-        if: github.event_name != 'pull_request' && runner.os != 'Windows'
+        if: runner.os != 'Windows'
         shell: bash
         run: tar -czf "$ARCHIVE" -C package "$BINARY" licenses
       - name: Package Windows binary
-        if: github.event_name != 'pull_request' && runner.os == 'Windows'
+        if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -LiteralPath "package/$env:BINARY", package/licenses -DestinationPath $env:ARCHIVE
       - uses: actions/upload-artifact@v4
-        if: github.event_name != 'pull_request'
         with:
           name: oden3-${{ matrix.target }}
           path: ${{ env.ARCHIVE }}
