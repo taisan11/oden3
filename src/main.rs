@@ -20,6 +20,9 @@ use std::{
 };
 use v8::{Global, Local, PinScope, Value};
 
+#[global_allocator]
+static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
     path.canonicalize().map(display_path)
 }

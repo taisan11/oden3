@@ -30,6 +30,7 @@ hyper = { version = "1", features = ["http1"] }
 idna = "1.1.0"
 md-5 = "0.10"
 memchr = "2"
+mimalloc = "0.1.52"
 pbkdf2 = "0.12"
 pkcs8 = { version = "0.11", features = ["alloc"] }
 regress = "0.12.0"
