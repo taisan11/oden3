@@ -599,6 +599,14 @@
       this.options = { ...options };
     }
     createConnection(options) { return tls.connect(options); }
+    getName(options = {}) {
+      const { ca, crl, servername, rejectUnauthorized, ALPNProtocols } = { ...options, ...this.options };
+      const hash = (pem) => pem === undefined ? null :
+        [].concat(pem).map((value) => builtins.crypto.hash('sha256', Buffer.from(value)));
+      return super.getName(options) + ':' + JSON.stringify([
+        servername, rejectUnauthorized !== false, hash(ca), hash(crl), ALPNProtocols,
+      ]);
+    }
   }
   const httpsAgent = new HttpsAgent();
   function setGlobalProxyFromEnv(env = process.env) {
@@ -641,7 +649,8 @@
     if (/[\\/?#@\s]/.test(rawHost)) throw invalid('Invalid request hostname');
     const hostname = unbracket(rawHost).toLowerCase();
     const defaultAgent = protocol === 'https:' ? builtins.https.globalAgent : builtins.http.globalAgent;
-    const agent = options.agent === false ? new Agent({ proxyEnv: null }, protocol) : options.agent ?? defaultAgent;
+    const agent = options.agent === false
+      ? new (protocol === 'https:' ? HttpsAgent : Agent)({ proxyEnv: null }) : options.agent ?? defaultAgent;
     if (!(agent instanceof Agent)) throw error('ERR_INVALID_ARG_TYPE', 'agent must be an Agent', TypeError);
     if (agent.protocol !== protocol) throw error('ERR_INVALID_PROTOCOL', 'Unsupported Agent protocol', TypeError);
     const createConnection = protocol === 'https:' && options.agent == null && typeof options.createConnection === 'function'
@@ -718,7 +727,27 @@
       }
       const connectTo = proxy ? unbracket(proxy.hostname) : hostname;
       const connectPort = proxy ? +(proxy.port || 80) : port;
-      const name = agent.getName({ hostname, port }) + (proxy ? ' via ' + proxy.href : '');
+      const connectOptions = {
+        host: connectTo, port: connectPort, lookup: proxy ? undefined : options.lookup,
+        allowHalfOpen: true, noDelay: true,
+      };
+      let tlsOptions, name;
+      try {
+        if (secure) {
+          tlsOptions = {
+            ...options, ...(createConnection ? undefined : agent.options), ...connectOptions, socket: undefined,
+          };
+          tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
+          tlsOptions.ALPNProtocols = ['http/1.1'];
+          tlsOptions.path = tlsOptions.socketPath;
+        }
+        name = (createConnection ? '' : agent.getName(secure ? { ...tlsOptions, hostname } : { hostname, port })) +
+          (proxy ? ' via ' + proxy.href : '');
+      } catch (reason) {
+        this.destroy(reason);
+        resolve(null);
+        return;
+      }
       const failed = (reason) => {
         agent.done(name);
         this.destroy(reason);
@@ -795,10 +824,6 @@
       agent.enqueue(name, () => {
         if (this.destroyed) { agent.done(name); resolve(null); return; }
         const reused = !secure && !options.lookup && agent.take(name);
-        const connectOptions = {
-          host: connectTo, port: connectPort, lookup: proxy ? undefined : options.lookup,
-          allowHalfOpen: true, noDelay: true,
-        };
         const factory = secure && (createConnection || agent.createConnection);
         let socket;
         let settled = false;
@@ -813,15 +838,7 @@
         };
         try {
           if (!secure) socket = reused || net.connect(connectOptions);
-          else {
-            const tlsOptions = {
-              ...options, ...(createConnection ? undefined : agent.options), ...connectOptions, socket: undefined,
-            };
-            tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
-            tlsOptions.ALPNProtocols = ['http/1.1'];
-            tlsOptions.path = tlsOptions.socketPath;
-            socket = factory ? factory.call(createConnection ? options : agent, tlsOptions, connected) : tls.connect(tlsOptions);
-          }
+          else socket = factory ? factory.call(createConnection ? options : agent, tlsOptions, connected) : tls.connect(tlsOptions);
         } catch (reason) {
           connected(reason);
           return;

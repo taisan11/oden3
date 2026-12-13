@@ -45,6 +45,10 @@ const { once } = require('node:events');
   if (mode === 'agent') {
     await checkResponse(https.get(url, { agent: new https.Agent(trust), servername: 'wrong.example' }));
     const crl = fs.readFileSync('crl.pem');
+    const agent = new https.Agent(trust);
+    assert.notEqual(agent.getName({}), agent.getName({ crl }));
+    assert.notEqual(agent.getName({}), agent.getName({ rejectUnauthorized: false }));
+    assert.equal(agent.getName({ servername: 'wrong.example' }), agent.getName({}));
     const req = https.get(url, { agent: new https.Agent({ ...trust, crl }) });
     const [err] = await once(req, 'error');
     assert.equal(err.code, 'CERT_REVOKED');
