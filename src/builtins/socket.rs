@@ -6,9 +6,10 @@ use std::{
 use tokio::{
     io::Interest,
     net::{
-        TcpListener, TcpStream,
+        TcpListener, TcpStream, UdpSocket,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
     },
+    sync::Mutex,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -21,6 +22,75 @@ pub fn bind(address: impl ToSocketAddrs) -> io::Result<(std::net::TcpListener, S
 
 pub fn register(listener: std::net::TcpListener) -> io::Result<TcpListener> {
     TcpListener::from_std(listener)
+}
+
+pub(super) struct UdpTransport {
+    socket: UdpSocket,
+    read: Mutex<(Box<[u8]>, Option<io::Error>)>,
+}
+
+impl UdpTransport {
+    pub(super) fn open(
+        ipv6: bool,
+        reuse_addr: bool,
+        ipv6_only: bool,
+    ) -> io::Result<socket2::Socket> {
+        let domain = if ipv6 {
+            socket2::Domain::IPV6
+        } else {
+            socket2::Domain::IPV4
+        };
+        let socket =
+            socket2::Socket::new(domain, socket2::Type::DGRAM, Some(socket2::Protocol::UDP))?;
+        socket.set_nonblocking(true)?;
+        if reuse_addr {
+            socket.set_reuse_address(true)?;
+        }
+        if ipv6 {
+            socket.set_only_v6(ipv6_only)?;
+        }
+        Ok(socket)
+    }
+
+    pub(super) fn register(socket: socket2::Socket) -> io::Result<Self> {
+        Ok(Self {
+            socket: UdpSocket::from_std(socket.into())?,
+            read: Mutex::new((vec![0; 65536].into_boxed_slice(), None)),
+        })
+    }
+
+    pub(super) fn socket(&self) -> &UdpSocket {
+        &self.socket
+    }
+
+    pub(super) async fn recv_batch(&self) -> io::Result<Vec<(Vec<u8>, SocketAddr)>> {
+        let mut read = self.read.lock().await;
+        let (buffer, pending_error) = &mut *read;
+        if let Some(err) = pending_error.take() {
+            return Err(err);
+        }
+        let (size, peer) = self.socket.recv_from(buffer).await?;
+        let mut packets = vec![(buffer[..size].to_vec(), peer)];
+        for _ in 1..16 {
+            match self.socket.try_recv_from(buffer) {
+                Ok((size, peer)) => packets.push((buffer[..size].to_vec(), peer)),
+                Err(err) => {
+                    if err.kind() != io::ErrorKind::WouldBlock {
+                        *pending_error = Some(err);
+                    }
+                    break;
+                }
+            }
+        }
+        Ok(packets)
+    }
+
+    pub(super) async fn send(&self, data: &[u8], target: Option<SocketAddr>) -> io::Result<usize> {
+        match target {
+            Some(address) => self.socket.send_to(data, address).await,
+            None => self.socket.send(data).await,
+        }
+    }
 }
 
 pub struct TcpTransport {

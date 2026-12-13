@@ -1308,7 +1308,7 @@
       this._family = opts.type === 'udp6' ? 6 : 4;
       this._reuseAddr = Boolean(opts.reuseAddr);
       this._lookup = typeof opts.lookup === 'function' ? opts.lookup : dns.lookup;
-      this._id = host('dgram', 'create', this._family, this._reuseAddr);
+      this._id = host('dgram', 'create', this._family, this._reuseAddr, opts.ipv6Only === true);
       this._bound = false;
       this._closed = false;
       this._connected = false;
@@ -1329,19 +1329,15 @@
           return;
         }
         host('dgram', 'recv', this._id).then(
-          (pkt) => {
-            if (pkt === null || this._closed) {
+          (packets) => {
+            if (packets === null || this._closed) {
               this._receiving = false;
               return;
             }
-            const buf = Buffer.from(pkt.data);
-            const rinfo = {
-              address: pkt.address,
-              family: pkt.family,
-              port: pkt.port,
-              size: pkt.size,
-            };
-            this.emit('message', buf, rinfo);
+            for (const { data, ...rinfo } of packets) {
+              if (this._closed) break;
+              this.emit('message', Buffer.from(data.buffer, data.byteOffset, data.byteLength), rinfo);
+            }
             if (!this._closed) loop();
             else this._receiving = false;
           },
@@ -1465,12 +1461,12 @@
     send(msg, offset, length, port, address, callback) {
       let buf;
       if (Array.isArray(msg)) {
-        buf = Buffer.concat(msg.map((m) => (typeof m === 'string' ? Buffer.from(m) : Buffer.from(m))));
+        buf = Buffer.concat(msg.map((m) => Buffer.isBuffer(m) ? m : Buffer.from(m)));
         callback = port;
         address = length;
         port = offset;
       } else {
-        const raw = typeof msg === 'string' ? Buffer.from(msg) : Buffer.from(msg);
+        const raw = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
         if (typeof offset === 'number' && typeof length === 'number') {
           buf = raw.subarray(offset, offset + length);
         } else {
@@ -1601,6 +1597,7 @@
       if (!multicastAddress) {
         throw Object.assign(new Error('Multicast address must be specified'), { code: 'ERR_MISSING_ARGS' });
       }
+      this._ensureBoundSync();
       host('dgram', 'addMembership', this._id, String(multicastAddress), multicastInterface ?? undefined);
     }
 

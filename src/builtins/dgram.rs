@@ -1,24 +1,24 @@
 use crate::{
     Runtime,
-    builtins::net::io_error_code,
-    host::{byte_array, string},
+    builtins::{net::io_error_code, socket::UdpTransport},
+    host::{byte_array, bytes, string},
     js_string,
 };
 use std::{
     collections::HashMap,
-    ffi::CString,
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     sync::Arc,
 };
-use tokio::net::UdpSocket;
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
+use socket2::SockRef;
 #[cfg(unix)]
-use crate::host::bytes;
-#[cfg(unix)]
-use std::os::unix::io::{AsRawFd, FromRawFd, RawFd};
+use std::{
+    ffi::CString,
+    os::unix::io::{AsRawFd, RawFd},
+};
 
 #[derive(Default)]
 pub struct Dgram {
@@ -27,8 +27,8 @@ pub struct Dgram {
 }
 
 enum UdpState {
-    Unbound(std::net::UdpSocket),
-    Bound(Arc<UdpSocket>),
+    Unbound(socket2::Socket),
+    Bound(Arc<UdpTransport>),
 }
 
 struct UdpHandle {
@@ -37,22 +37,30 @@ struct UdpHandle {
     cancel: CancellationToken,
     refed: bool,
     active_recv_job: Option<usize>,
-    connected_peer: Option<SocketAddr>,
 }
 
 impl UdpHandle {
+    fn socket(&self) -> Option<SockRef<'_>> {
+        match self.state.as_ref()? {
+            UdpState::Unbound(s) => Some(SockRef::from(s)),
+            UdpState::Bound(s) => Some(SockRef::from(s.socket())),
+        }
+    }
+
     #[cfg(unix)]
     fn raw_fd(&self) -> Option<RawFd> {
         match self.state.as_ref()? {
             UdpState::Unbound(s) => Some(s.as_raw_fd()),
-            UdpState::Bound(s) => Some(s.as_raw_fd()),
+            UdpState::Bound(s) => Some(s.socket().as_raw_fd()),
         }
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
         match self.state.as_ref() {
-            Some(UdpState::Unbound(s)) => s.local_addr(),
-            Some(UdpState::Bound(s)) => s.local_addr(),
+            Some(UdpState::Unbound(s)) => s.local_addr()?.as_socket().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidInput, "invalid socket address")
+            }),
+            Some(UdpState::Bound(s)) => s.socket().local_addr(),
             None => Err(io::Error::new(io::ErrorKind::NotConnected, "closed")),
         }
     }
@@ -94,87 +102,6 @@ fn addr_to_v8<'s>(scope: &mut PinScope<'s, '_>, addr: SocketAddr) -> Option<Loca
 }
 
 #[cfg(unix)]
-fn create_raw_udp(family: u8, reuse_addr: bool) -> io::Result<std::net::UdpSocket> {
-    let domain = if family == 6 {
-        libc::AF_INET6
-    } else {
-        libc::AF_INET
-    };
-    #[cfg(target_vendor = "apple")]
-    let socket_type = libc::SOCK_DGRAM;
-    #[cfg(not(target_vendor = "apple"))]
-    let socket_type = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
-    let fd = unsafe { libc::socket(domain, socket_type, 0) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
-    #[cfg(target_vendor = "apple")]
-    if unsafe { libc::fcntl(sock.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    sock.set_nonblocking(true)?;
-    if reuse_addr {
-        let one: libc::c_int = 1;
-        let rc = unsafe {
-            libc::setsockopt(
-                sock.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_REUSEADDR,
-                &one as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(sock)
-}
-
-#[cfg(unix)]
-fn bind_raw(fd: RawFd, addr: SocketAddr) -> io::Result<()> {
-    let rc = match addr {
-        SocketAddr::V4(v4) => {
-            let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-            sa.sin_family = libc::AF_INET as libc::sa_family_t;
-            sa.sin_port = v4.port().to_be();
-            sa.sin_addr = libc::in_addr {
-                s_addr: u32::from(*v4.ip()).to_be(),
-            };
-            unsafe {
-                libc::bind(
-                    fd,
-                    &sa as *const _ as *const libc::sockaddr,
-                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                )
-            }
-        }
-        SocketAddr::V6(v6) => {
-            let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-            sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-            sa.sin6_port = v6.port().to_be();
-            sa.sin6_addr = libc::in6_addr {
-                s6_addr: v6.ip().octets(),
-            };
-            sa.sin6_scope_id = v6.scope_id();
-            unsafe {
-                libc::bind(
-                    fd,
-                    &sa as *const _ as *const libc::sockaddr,
-                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                )
-            }
-        }
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
 fn find_ipv6_scope_id(addr: Ipv6Addr) -> u32 {
     let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut ifap) } != 0 {
@@ -184,7 +111,8 @@ fn find_ipv6_scope_id(addr: Ipv6Addr) -> u32 {
     let mut cur = ifap;
     while !cur.is_null() {
         let ifa = unsafe { &*cur };
-        if !ifa.ifa_addr.is_null() && unsafe { (*ifa.ifa_addr).sa_family as i32 } == libc::AF_INET6 {
+        if !ifa.ifa_addr.is_null() && unsafe { (*ifa.ifa_addr).sa_family as i32 } == libc::AF_INET6
+        {
             let sa6 = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
             if Ipv6Addr::from(sa6.sin6_addr.s6_addr) == addr {
                 scope_id = unsafe { libc::if_nametoindex(ifa.ifa_name) };
@@ -197,16 +125,20 @@ fn find_ipv6_scope_id(addr: Ipv6Addr) -> u32 {
     scope_id
 }
 
-#[cfg(unix)]
 fn parse_ipv6_iface_index(iface: Option<&str>, fallback_addr: Option<Ipv6Addr>) -> u32 {
     if let Some(s) = iface {
         let name = s.split('%').last().unwrap_or(s);
+        if let Ok(index) = name.parse::<u32>() {
+            return index;
+        }
+        #[cfg(unix)]
         if let Ok(cname) = CString::new(name) {
             let idx = unsafe { libc::if_nametoindex(cname.as_ptr()) };
             if idx != 0 {
                 return idx;
             }
         }
+        #[cfg(unix)]
         if let Ok(ip) = s.parse::<Ipv6Addr>() {
             let idx = find_ipv6_scope_id(ip);
             if idx != 0 {
@@ -214,33 +146,87 @@ fn parse_ipv6_iface_index(iface: Option<&str>, fallback_addr: Option<Ipv6Addr>) 
             }
         }
     }
+    #[cfg(unix)]
     if let Some(ip) = fallback_addr {
         let idx = find_ipv6_scope_id(ip);
         if idx != 0 {
             return idx;
         }
     }
+    #[cfg(not(unix))]
+    let _ = fallback_addr;
     0
 }
 
-#[cfg(unix)]
+fn multicast_option(
+    socket: &socket2::Socket,
+    family: u8,
+    op: &str,
+    address: &str,
+    iface: Option<&str>,
+) -> io::Result<()> {
+    let invalid = |_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid multicast address or interface",
+        )
+    };
+    if family == 6 {
+        if op == "setMulticastInterface" {
+            return socket.set_multicast_if_v6(parse_ipv6_iface_index(Some(address), None));
+        }
+        let group = address.parse::<Ipv6Addr>().map_err(invalid)?;
+        let iface = parse_ipv6_iface_index(iface, None);
+        if op == "addMembership" {
+            socket.join_multicast_v6(&group, iface)
+        } else {
+            socket.leave_multicast_v6(&group, iface)
+        }
+    } else {
+        let addr = address.parse::<Ipv4Addr>().map_err(invalid)?;
+        if op == "setMulticastInterface" {
+            return socket.set_multicast_if_v4(&addr);
+        }
+        let iface = match iface.filter(|s| !s.is_empty()) {
+            Some(iface) => iface.parse::<Ipv4Addr>().map_err(invalid)?,
+            None => Ipv4Addr::UNSPECIFIED,
+        };
+        if op == "addMembership" {
+            socket.join_multicast_v4(&addr, &iface)
+        } else {
+            socket.leave_multicast_v4(&addr, &iface)
+        }
+    }
+}
+
+fn option_result<'s>(
+    scope: &mut PinScope<'s, '_>,
+    op: &str,
+    result: io::Result<()>,
+) -> Option<Local<'s, Value>> {
+    if let Err(err) = result {
+        let exc = dgram_error(scope, op, &err)?;
+        scope.throw_exception(exc);
+        return None;
+    }
+    Some(v8::undefined(scope).into())
+}
+
 fn ensure_bound(
     runtime: &mut Runtime,
     id: u32,
     bind_addr: Option<SocketAddr>,
-) -> io::Result<(Arc<UdpSocket>, SocketAddr)> {
+) -> io::Result<Arc<UdpTransport>> {
     let handle = runtime
         .dgram
         .sockets
         .get_mut(&id)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "closed"))?;
+    if let Some(UdpState::Bound(sock)) = &handle.state {
+        return Ok(sock.clone());
+    }
     match handle.state.take() {
-        Some(UdpState::Bound(sock)) => {
-            let local = sock.local_addr()?;
-            handle.state = Some(UdpState::Bound(sock.clone()));
-            Ok((sock, local))
-        }
-        Some(UdpState::Unbound(std_sock)) => {
+        Some(UdpState::Unbound(socket)) => {
             let addr = bind_addr.unwrap_or_else(|| {
                 if handle.family == 6 {
                     SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
@@ -248,119 +234,19 @@ fn ensure_bound(
                     SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
                 }
             });
-            if let Err(e) = bind_raw(std_sock.as_raw_fd(), addr) {
-                handle.state = Some(UdpState::Unbound(std_sock));
+            if let Err(e) = socket.bind(&addr.into()) {
+                handle.state = Some(UdpState::Unbound(socket));
                 return Err(e);
             }
-            let local = std_sock.local_addr().unwrap_or(addr);
             let rt_handle = runtime.io.handle();
             let _guard = rt_handle.enter();
-            let tokio_sock = Arc::new(UdpSocket::from_std(std_sock)?);
-            handle.state = Some(UdpState::Bound(tokio_sock.clone()));
-            Ok((tokio_sock, local))
+            let transport = Arc::new(UdpTransport::register(socket)?);
+            handle.state = Some(UdpState::Bound(transport.clone()));
+            Ok(transport)
         }
+        Some(UdpState::Bound(_)) => unreachable!(),
         None => Err(io::Error::new(io::ErrorKind::NotConnected, "closed")),
     }
-}
-
-#[cfg(unix)]
-fn set_int_opt(fd: RawFd, level: libc::c_int, opt: libc::c_int, val: libc::c_int) -> io::Result<()> {
-    let rc = unsafe {
-        libc::setsockopt(
-            fd,
-            level,
-            opt,
-            &val as *const _ as *const libc::c_void,
-            std::mem::size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if rc < 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
-}
-
-#[cfg(unix)]
-fn set_membership(
-    fd: RawFd,
-    family: u8,
-    add: bool,
-    mcast: &str,
-    iface: Option<&str>,
-) -> io::Result<()> {
-    if family == 6 {
-        let multi: Ipv6Addr = mcast
-            .parse()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid ipv6"))?;
-        let ifindex = parse_ipv6_iface_index(iface, None);
-        let mreq = libc::ipv6_mreq {
-            ipv6mr_multiaddr: libc::in6_addr {
-                s6_addr: multi.octets(),
-            },
-            ipv6mr_interface: ifindex,
-        };
-        #[cfg(target_vendor = "apple")]
-        let opt = if add {
-            libc::IPV6_JOIN_GROUP
-        } else {
-            libc::IPV6_LEAVE_GROUP
-        };
-        #[cfg(not(target_vendor = "apple"))]
-        let opt = if add {
-            libc::IPV6_ADD_MEMBERSHIP
-        } else {
-            libc::IPV6_DROP_MEMBERSHIP
-        };
-        let rc = unsafe {
-            libc::setsockopt(
-                fd,
-                libc::IPPROTO_IPV6,
-                opt,
-                &mreq as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::ipv6_mreq>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    } else {
-        let multi: Ipv4Addr = mcast
-            .parse()
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid ipv4"))?;
-        let iface_ip: Ipv4Addr = match iface {
-            Some(s) if !s.is_empty() => s
-                .parse()
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid iface"))?,
-            _ => Ipv4Addr::UNSPECIFIED,
-        };
-        let mreq = libc::ip_mreq {
-            imr_multiaddr: libc::in_addr {
-                s_addr: u32::from(multi).to_be(),
-            },
-            imr_interface: libc::in_addr {
-                s_addr: u32::from(iface_ip).to_be(),
-            },
-        };
-        let opt = if add {
-            libc::IP_ADD_MEMBERSHIP
-        } else {
-            libc::IP_DROP_MEMBERSHIP
-        };
-        let rc = unsafe {
-            libc::setsockopt(
-                fd,
-                libc::IPPROTO_IP,
-                opt,
-                &mreq as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::ip_mreq>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-    Ok(())
 }
 
 #[cfg(unix)]
@@ -394,7 +280,9 @@ fn set_ssm_membership(
                 addr.sin6_len = std::mem::size_of::<libc::sockaddr_in6>() as u8;
             }
             addr.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-            addr.sin6_addr = libc::in6_addr { s6_addr: ip.octets() };
+            addr.sin6_addr = libc::in6_addr {
+                s6_addr: ip.octets(),
+            };
         }
         gsr.gsr_group = group;
         gsr.gsr_source = source;
@@ -469,32 +357,12 @@ pub fn dispatch<'s>(
         "create" => {
             let family = args.get(2).uint32_value(scope).unwrap_or(4) as u8;
             let reuse_addr = args.get(3).is_true();
-            #[cfg(unix)]
-            let sock = match create_raw_udp(family, reuse_addr) {
+            let sock = match UdpTransport::open(family == 6, reuse_addr, args.get(4).is_true()) {
                 Ok(s) => s,
                 Err(e) => {
                     let exc = dgram_error(scope, "socket", &e)?;
                     scope.throw_exception(exc);
                     return None;
-                }
-            };
-            #[cfg(not(unix))]
-            let sock = {
-                let bind_a: SocketAddr = if family == 6 {
-                    SocketAddr::new(IpAddr::V6(Ipv6Addr::UNSPECIFIED), 0)
-                } else {
-                    SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
-                };
-                match std::net::UdpSocket::bind(bind_a) {
-                    Ok(s) => {
-                        let _ = s.set_nonblocking(true);
-                        s
-                    }
-                    Err(e) => {
-                        let exc = dgram_error(scope, "socket", &e)?;
-                        scope.throw_exception(exc);
-                        return None;
-                    }
                 }
             };
             let runtime = scope.get_slot_mut::<Runtime>()?;
@@ -508,7 +376,6 @@ pub fn dispatch<'s>(
                     cancel: CancellationToken::new(),
                     refed: true,
                     active_recv_job: None,
-                    connected_peer: None,
                 },
             );
             Some(v8::Integer::new_from_unsigned(scope, id).into())
@@ -518,7 +385,12 @@ pub fn dispatch<'s>(
             let address = string(scope, args.get(3));
             let port = args.get(4).uint32_value(scope).unwrap_or(0) as u16;
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            let family = runtime.dgram.sockets.get(&id).map(|h| h.family).unwrap_or(4);
+            let family = runtime
+                .dgram
+                .sockets
+                .get(&id)
+                .map(|h| h.family)
+                .unwrap_or(4);
             let ip: IpAddr = match address.as_deref() {
                 Some(s) if !s.is_empty() => match s.parse() {
                     Ok(ip) => ip,
@@ -537,19 +409,15 @@ pub fn dispatch<'s>(
                     }
                 }
             };
-            #[cfg(unix)]
-            match ensure_bound(runtime, id, Some(SocketAddr::new(ip, port))) {
-                Ok((_, local)) => addr_to_v8(scope, local),
+            match ensure_bound(runtime, id, Some(SocketAddr::new(ip, port)))
+                .and_then(|sock| sock.socket().local_addr())
+            {
+                Ok(local) => addr_to_v8(scope, local),
                 Err(e) => {
                     let exc = dgram_error(scope, "bind", &e)?;
                     scope.throw_exception(exc);
                     None
                 }
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = (ip, port);
-                None
             }
         }
         "connect" => {
@@ -567,64 +435,15 @@ pub fn dispatch<'s>(
             };
             let peer = SocketAddr::new(ip, port);
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            #[cfg(unix)]
-            {
-                let (sock, _) = match ensure_bound(runtime, id, None) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let exc = dgram_error(scope, "connect", &e)?;
-                        scope.throw_exception(exc);
-                        return None;
-                    }
-                };
-                let fd = sock.as_raw_fd();
-                let rc = match peer {
-                    SocketAddr::V4(v4) => {
-                        let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-                        sa.sin_family = libc::AF_INET as libc::sa_family_t;
-                        sa.sin_port = v4.port().to_be();
-                        sa.sin_addr = libc::in_addr {
-                            s_addr: u32::from(*v4.ip()).to_be(),
-                        };
-                        unsafe {
-                            libc::connect(
-                                fd,
-                                &sa as *const _ as *const libc::sockaddr,
-                                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                            )
-                        }
-                    }
-                    SocketAddr::V6(v6) => {
-                        let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-                        sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-                        sa.sin6_port = v6.port().to_be();
-                        sa.sin6_addr = libc::in6_addr {
-                            s6_addr: v6.ip().octets(),
-                        };
-                        unsafe {
-                            libc::connect(
-                                fd,
-                                &sa as *const _ as *const libc::sockaddr,
-                                std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                            )
-                        }
-                    }
-                };
-                if rc < 0 {
-                    let err = io::Error::last_os_error();
-                    let exc = dgram_error(scope, "connect", &err)?;
+            let result = ensure_bound(runtime, id, None)
+                .and_then(|sock| SockRef::from(sock.socket()).connect(&peer.into()));
+            match result {
+                Ok(()) => addr_to_v8(scope, peer),
+                Err(e) => {
+                    let exc = dgram_error(scope, "connect", &e)?;
                     scope.throw_exception(exc);
-                    return None;
+                    None
                 }
-                if let Some(h) = runtime.dgram.sockets.get_mut(&id) {
-                    h.connected_peer = Some(peer);
-                }
-                addr_to_v8(scope, peer)
-            }
-            #[cfg(not(unix))]
-            {
-                let _ = peer;
-                None
             }
         }
         "recv" => {
@@ -649,38 +468,28 @@ pub fn dispatch<'s>(
                 global,
                 refed,
                 async move {
-                    let mut buf = vec![0u8; 65536];
                     tokio::select! {
+                        biased;
                         _ = cancel.cancelled() => Ok(None),
-                        res = sock.recv_from(&mut buf) => match res {
-                            Ok((n, peer)) => {
-                                buf.truncate(n);
-                                Ok(Some((buf, peer)))
-                            }
-                            Err(e) => Err(e),
-                        }
+                        res = sock.recv_batch() => res.map(Some),
                     }
                 },
                 |scope, result| match result {
-                    Ok(Some((data, peer))) => {
-                        let obj = v8::Object::new(scope);
-                        let size = data.len() as u32;
-                        let dk = js_string(scope, "data");
-                        let dv = byte_array(scope, data)?;
-                        obj.set(scope, dk, dv)?;
-                        let ak = js_string(scope, "address");
-                        let av = js_string(scope, &peer.ip().to_string());
-                        obj.set(scope, ak, av)?;
-                        let fk = js_string(scope, "family");
-                        let fv = js_string(scope, if peer.is_ipv6() { "IPv6" } else { "IPv4" });
-                        obj.set(scope, fk, fv)?;
-                        let pk = js_string(scope, "port");
-                        let pv = v8::Integer::new_from_unsigned(scope, peer.port() as u32).into();
-                        obj.set(scope, pk, pv)?;
-                        let sk = js_string(scope, "size");
-                        let sv = v8::Integer::new_from_unsigned(scope, size).into();
-                        obj.set(scope, sk, sv)?;
-                        Some(Ok(obj.into()))
+                    Ok(Some(packets)) => {
+                        let array = v8::Array::new(scope, packets.len() as i32);
+                        for (index, (data, peer)) in packets.into_iter().enumerate() {
+                            let obj =
+                                Local::<v8::Object>::try_from(addr_to_v8(scope, peer)?).ok()?;
+                            let size = data.len() as u32;
+                            let dk = js_string(scope, "data");
+                            let dv = byte_array(scope, data)?;
+                            obj.set(scope, dk, dv)?;
+                            let sk = js_string(scope, "size");
+                            let sv = v8::Integer::new_from_unsigned(scope, size).into();
+                            obj.set(scope, sk, sv)?;
+                            array.set_index(scope, index as u32, obj.into())?;
+                        }
+                        Some(Ok(array.into()))
                     }
                     Ok(None) => Some(Ok(v8::null(scope).into())),
                     Err(e) => Some(Err(dgram_error(scope, "recv", &e)?)),
@@ -691,9 +500,6 @@ pub fn dispatch<'s>(
             }
             Some(resolver.get_promise(scope).into())
         }
-        #[cfg(not(unix))]
-        "send" => None,
-        #[cfg(unix)]
         "send" => {
             let id = args.get(2).uint32_value(scope)?;
             let data = bytes(scope, args.get(3))?;
@@ -702,7 +508,7 @@ pub fn dispatch<'s>(
             let resolver = v8::PromiseResolver::new(scope)?;
             let global = Global::new(scope, resolver);
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            let (sock, _) = match ensure_bound(runtime, id, None) {
+            let sock = match ensure_bound(runtime, id, None) {
                 Ok(v) => v,
                 Err(e) => {
                     let exc = dgram_error(scope, "send", &e)?;
@@ -722,12 +528,14 @@ pub fn dispatch<'s>(
                 },
                 _ => None,
             };
+            let cancel = runtime.dgram.sockets.get(&id)?.cancel.clone();
             runtime.io.submit(
                 global,
                 async move {
-                    match target {
-                        Some(addr) => sock.send_to(&data, addr).await,
-                        None => sock.send(&data).await,
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => Err(io::ErrorKind::NotConnected.into()),
+                        res = sock.send(&data, target) => res,
                     }
                 },
                 |scope, result| match result {
@@ -775,122 +583,35 @@ pub fn dispatch<'s>(
             Some(v8::undefined(scope).into())
         }
         "setBroadcast" | "setTTL" | "setMulticastTTL" | "setMulticastLoopback" => {
-            #[cfg(unix)]
-            {
-                let id = args.get(2).uint32_value(scope)?;
-                let val = args.get(3).int32_value(scope).unwrap_or(0);
-                let runtime = scope.get_slot::<Runtime>()?;
-                let Some(handle) = runtime.dgram.sockets.get(&id) else {
-                    return Some(v8::undefined(scope).into());
-                };
-                let Some(fd) = handle.raw_fd() else {
-                    return Some(v8::undefined(scope).into());
-                };
-                let res = match op.as_str() {
-                    "setBroadcast" => set_int_opt(fd, libc::SOL_SOCKET, libc::SO_BROADCAST, val),
-                    "setTTL" => {
-                        if handle.family == 6 {
-                            set_int_opt(fd, libc::IPPROTO_IPV6, libc::IPV6_UNICAST_HOPS, val)
-                        } else {
-                            set_int_opt(fd, libc::IPPROTO_IP, libc::IP_TTL, val)
-                        }
-                    }
-                    "setMulticastTTL" => {
-                        if handle.family == 6 {
-                            set_int_opt(fd, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_HOPS, val)
-                        } else {
-                            set_int_opt(fd, libc::IPPROTO_IP, libc::IP_MULTICAST_TTL, val)
-                        }
-                    }
-                    "setMulticastLoopback" => {
-                        if handle.family == 6 {
-                            set_int_opt(fd, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_LOOP, val)
-                        } else {
-                            set_int_opt(fd, libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP, val)
-                        }
-                    }
-                    _ => Ok(()),
-                };
-                if let Err(e) = res {
-                    let exc = dgram_error(scope, &op, &e)?;
-                    scope.throw_exception(exc);
-                    return None;
-                }
-            }
-            Some(v8::undefined(scope).into())
+            let id = args.get(2).uint32_value(scope)?;
+            let val = args.get(3).int32_value(scope).unwrap_or(0);
+            let runtime = scope.get_slot::<Runtime>()?;
+            let handle = runtime.dgram.sockets.get(&id)?;
+            let socket = handle.socket()?;
+            let res = match (op.as_str(), handle.family) {
+                ("setBroadcast", _) => socket.set_broadcast(val != 0),
+                ("setTTL", 6) => socket.set_unicast_hops_v6(val as u32),
+                ("setTTL", _) => socket.set_ttl_v4(val as u32),
+                ("setMulticastTTL", 6) => socket.set_multicast_hops_v6(val as u32),
+                ("setMulticastTTL", _) => socket.set_multicast_ttl_v4(val as u32),
+                ("setMulticastLoopback", 6) => socket.set_multicast_loop_v6(val != 0),
+                _ => socket.set_multicast_loop_v4(val != 0),
+            };
+            option_result(scope, &op, res)
         }
-        "setMulticastInterface" => {
-            #[cfg(unix)]
-            {
-                let id = args.get(2).uint32_value(scope)?;
-                let iface = string(scope, args.get(3))?;
-                let runtime = scope.get_slot::<Runtime>()?;
-                let Some(handle) = runtime.dgram.sockets.get(&id) else {
-                    return Some(v8::undefined(scope).into());
-                };
-                let Some(fd) = handle.raw_fd() else {
-                    return Some(v8::undefined(scope).into());
-                };
-                let res = if handle.family == 6 {
-                    let idx = parse_ipv6_iface_index(Some(&iface), None) as libc::c_int;
-                    set_int_opt(fd, libc::IPPROTO_IPV6, libc::IPV6_MULTICAST_IF, idx)
-                } else {
-                    match iface.parse::<Ipv4Addr>() {
-                        Ok(ip) => {
-                            let in_addr = libc::in_addr {
-                                s_addr: u32::from(ip).to_be(),
-                            };
-                            let rc = unsafe {
-                                libc::setsockopt(
-                                    fd,
-                                    libc::IPPROTO_IP,
-                                    libc::IP_MULTICAST_IF,
-                                    &in_addr as *const _ as *const libc::c_void,
-                                    std::mem::size_of::<libc::in_addr>() as libc::socklen_t,
-                                )
-                            };
-                            if rc < 0 {
-                                Err(io::Error::last_os_error())
-                            } else {
-                                Ok(())
-                            }
-                        }
-                        Err(_) => Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid iface")),
-                    }
-                };
-                if let Err(e) = res {
-                    let exc = dgram_error(scope, "setMulticastInterface", &e)?;
-                    scope.throw_exception(exc);
-                    return None;
-                }
-            }
-            Some(v8::undefined(scope).into())
-        }
-        "addMembership" | "dropMembership" => {
-            #[cfg(unix)]
-            {
-                let id = args.get(2).uint32_value(scope)?;
-                let mcast = string(scope, args.get(3))?;
-                let iface = if args.get(4).is_string() {
-                    string(scope, args.get(4))
-                } else {
-                    None
-                };
-                let runtime = scope.get_slot::<Runtime>()?;
-                let Some(handle) = runtime.dgram.sockets.get(&id) else {
-                    return Some(v8::undefined(scope).into());
-                };
-                let Some(fd) = handle.raw_fd() else {
-                    return Some(v8::undefined(scope).into());
-                };
-                let add = op == "addMembership";
-                if let Err(e) = set_membership(fd, handle.family, add, &mcast, iface.as_deref()) {
-                    let exc = dgram_error(scope, &op, &e)?;
-                    scope.throw_exception(exc);
-                    return None;
-                }
-            }
-            Some(v8::undefined(scope).into())
+        "setMulticastInterface" | "addMembership" | "dropMembership" => {
+            let id = args.get(2).uint32_value(scope)?;
+            let addr = string(scope, args.get(3))?;
+            let iface = if args.get(4).is_string() {
+                string(scope, args.get(4))
+            } else {
+                None
+            };
+            let runtime = scope.get_slot::<Runtime>()?;
+            let handle = runtime.dgram.sockets.get(&id)?;
+            let socket = handle.socket()?;
+            let res = multicast_option(&socket, handle.family, &op, &addr, iface.as_deref());
+            option_result(scope, &op, res)
         }
         "addSourceSpecificMembership" | "dropSourceSpecificMembership" => {
             #[cfg(unix)]
@@ -931,7 +652,7 @@ mod tests {
 
     #[test]
     fn raw_udp_socket_is_close_on_exec() {
-        let socket = create_raw_udp(4, false).unwrap();
+        let socket = UdpTransport::open(false, false, false).unwrap();
         let flags = unsafe { libc::fcntl(socket.as_raw_fd(), libc::F_GETFD) };
         assert!(flags >= 0);
         assert_ne!(flags & libc::FD_CLOEXEC, 0);

@@ -6087,6 +6087,91 @@ fn net_server_close_releases_listener_before_rebinding() {
 }
 
 #[test]
+fn dgram_preserves_packet_boundaries_and_peer_metadata() {
+    let fixture = Fixture::new();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { createSocket } = require('node:dgram');
+        const { once } = require('node:events');
+        async function exercise(type, host, family) {
+          const server = createSocket({ type, ipv6Only: type === 'udp6' });
+          server.bind(0, host);
+          await once(server, 'listening');
+          const peer = server.address();
+          const client = createSocket(type);
+          client.connect(peer.port, host);
+          await once(client, 'connect');
+          assert.equal(client.remoteAddress().port, peer.port);
+          const data = [Buffer.from('first'), Buffer.alloc(0), Buffer.alloc(60000, 42), Buffer.from('last')];
+          const received = [];
+          const complete = once(server, 'close');
+          server.on('message', (packet, info) => {
+            assert.equal(info.address, host);
+            assert.equal(info.family, family);
+            assert.equal(info.port, client.address().port);
+            assert.equal(info.size, packet.length);
+            received.push(packet);
+            if (received.length === data.length) server.close();
+          });
+          for (const packet of data) {
+            await new Promise((resolve, reject) => client.send(packet, (err, size) => {
+              if (err) reject(err);
+              else { assert.equal(size, packet.length); resolve(); }
+            }));
+          }
+          await complete;
+          assert.deepEqual(received, data);
+          client.close();
+        }
+        (async () => {
+          const timer = setTimeout(() => { throw Error('UDP exchange stalled'); }, 3000);
+          await exercise('udp4', '127.0.0.1', 'IPv4');
+          await exercise('udp6', '::1', 'IPv6');
+          clearTimeout(timer);
+          console.log('UDP packets');
+        })().catch((err) => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "UDP packets");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn dgram_receives_ipv4_multicast_on_the_loopback_interface() {
+    let fixture = Fixture::new();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { createSocket } = require('node:dgram');
+        const { once } = require('node:events');
+        (async () => {
+          const timer = setTimeout(() => { throw Error('Multicast stalled'); }, 3000);
+          const group = '239.255.42.1';
+          const receiver = createSocket({ type: 'udp4', reuseAddr: true });
+          receiver.addMembership(group, '127.0.0.1');
+          const sender = createSocket('udp4');
+          sender.bind(0, '127.0.0.1');
+          await once(sender, 'listening');
+          sender.setMulticastInterface('127.0.0.1');
+          sender.setMulticastTTL(1);
+          sender.setMulticastLoopback(true);
+          sender.send('multicast', receiver.address().port, group);
+          const [data, peer] = await once(receiver, 'message');
+          assert.equal(data.toString(), 'multicast');
+          assert.equal(peer.address, '127.0.0.1');
+          receiver.dropMembership(group, '127.0.0.1');
+          sender.close();
+          receiver.close();
+          clearTimeout(timer);
+          console.log('UDP multicast');
+        })().catch((err) => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "UDP multicast");
+}
+
+#[test]
 fn network_dns_dgram_ipc_and_tls_basics() {
     let f = Fixture::new();
     f.write(

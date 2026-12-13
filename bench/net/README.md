@@ -66,3 +66,27 @@ three 10-second trials per server, with server order alternated.
 | Oden | 38,994 | 38.08 | 0.690 | 2.971 |
 
 Oden delivered about half of Bun's throughput in this workload.
+
+## UDP echo
+
+`udp.mjs` runs the same `node:dgram` echo server on both runtimes and uses
+a common Bun client. Each of 32 connected UDP sockets sends one 1 KiB
+datagram at a time. The client warms up for 2 seconds and measures for
+10 seconds on IPv4 loopback.
+
+```sh
+bun bench/net/udp.mjs server
+# or
+target/release/oden3 bench/net/udp.mjs server
+# in another terminal, using the port the server printed
+bun bench/net/udp.mjs client PORT 32 10
+```
+
+Linux x86-64, Bun 1.4.5, release Oden. Each column is the median of
+three trials per server. The Oden baseline is commit `199dbf5`.
+
+| UDP server | Echoes/s | Echoed MiB/s | p50 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Bun | 82,046 | 80.12 | 0.279 | 1.908 |
+| Oden baseline | 31,163 | 30.43 | 0.883 | 2.289 |
+| Oden shared UDP core | 66,009 | 64.46 | 0.414 | 1.239 |

@@ -45,12 +45,14 @@ listener shutdown, and per-handle ordering.
 3. **`node:tls`**: upgrades the shared TCP connection to rustls with AWS-LC,
    keeping the stream and connection lifecycle in the same socket layer.
    The [TLS echo benchmark](../net/README.md#tls-echo) measures encrypted
-   traffic separately. **`node:https`** client requests use the HTTP/1.1
-   codec over TLS. HTTPS server request handling and Agent socket reuse
-   remain follow-ups; reuse must distinguish TLS trust and identity settings.
-4. **`node:dgram`**: share the same isolate event-batching model but keep UDP
-   datagram boundaries and source metadata. Do not use TCP's stream-style
-   write coalescing for UDP.
+   traffic separately. **`node:https`** uses the same HTTP/1.1 server and
+   client paths over TLSSocket. Its Agent pool separates TLS trust and
+   server identity settings. See the [HTTPS benchmark](../http/README.md#https).
+4. **`node:dgram`** uses the shared native socket layer with portable socket
+   setup and a reusable per-socket receive buffer. Receive completions can
+   deliver multiple packets at once, but each packet keeps its boundaries,
+   source metadata, and independent bytes. Sends are never coalesced.
+   See the [UDP echo benchmark](../net/README.md#udp-echo).
 
 Compare each migration against its own baseline before moving to the next API.
 Use the same [Hono benchmark](README.md) after changes that affect
