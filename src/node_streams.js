@@ -949,18 +949,20 @@
     const state = this._readableState;
     const doEnd = (!pipeOpts || pipeOpts.end !== false) && dest !== process.stdout && dest !== process.stderr;
 
-    let awaitDrain = 0;
     const ondrain = () => {
-      if (awaitDrain > 0) awaitDrain--;
-      if (awaitDrain === 0 && src.listenerCount('data') > 0) {
-        src.resume();
+      if (state.awaitDrainWriters) {
+        state.awaitDrainWriters.delete(dest);
+        if (state.awaitDrainWriters.size === 0 && src.listenerCount('data') > 0) {
+          src.resume();
+        }
       }
     };
 
     const ondata = (chunk) => {
       const ret = dest.write(chunk);
       if (ret === false) {
-        awaitDrain++;
+        if (!state.awaitDrainWriters) state.awaitDrainWriters = new Set();
+        state.awaitDrainWriters.add(dest);
         src.pause();
       }
     };
@@ -983,6 +985,11 @@
       src.removeListener('data', ondata);
       const idx = state.pipes.indexOf(dest);
       if (idx !== -1) state.pipes.splice(idx, 1);
+      if (state.awaitDrainWriters && state.awaitDrainWriters.delete(dest)) {
+        if (state.awaitDrainWriters.size === 0 && state.pipes.length > 0 && src.listenerCount('data') > 0) {
+          src.resume();
+        }
+      }
     };
 
     const onunpipe = (readable) => {
