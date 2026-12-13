@@ -112,7 +112,6 @@ direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement o
 direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined
 direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js	upstream-harness	TypeError: test.skip is not a function
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toStrictEqual is not a function
