@@ -13,6 +13,8 @@ use v8::{Local, PinScope, Value};
 mod asymmetric;
 mod curve448;
 
+use asymmetric::pqc;
+
 struct CipherContext(NonNull<lc::EVP_CIPHER_CTX>);
 
 impl Drop for CipherContext {
@@ -314,7 +316,10 @@ pub(super) fn dispatch<'s>(
             let bits = args.get(4).uint32_value(scope)?;
             let exponent = bytes(scope, args.get(5))?;
             material_job(scope, move || {
-                result(asymmetric::generate(&name, &param, bits, &exponent))
+                result(match pqc::Algorithm::named(&name) {
+                    Some(algorithm) => algorithm.generate(),
+                    None => asymmetric::generate(&name, &param, bits, &exponent),
+                })
             })
         }
         "subtleTransformKey" => {
@@ -322,6 +327,12 @@ pub(super) fn dispatch<'s>(
             let curve = string(scope, args.get(3))?;
             let format = string(scope, args.get(4))?;
             let input = bytes(scope, args.get(5))?;
+            if let Some(algorithm) = pqc::Algorithm::named(&name) {
+                return match algorithm.transform(&format, &input)? {
+                    Some(output) => crate::host::byte_array(scope, output),
+                    None => Some(v8::null(scope).into()),
+                };
+            }
             crate::host::byte_array(
                 scope,
                 asymmetric::transform(&name, &curve, &format, &input)?,
@@ -376,6 +387,14 @@ pub(super) fn dispatch<'s>(
             };
             let context = bytes(scope, args.get(9))?;
             byte_job(scope, true, move || {
+                if let Some(algorithm) = pqc::Algorithm::named(&name) {
+                    return result(algorithm.signature(
+                        &material,
+                        &input,
+                        signature.as_deref(),
+                        &context,
+                    ));
+                }
                 if name == "ED448" {
                     return result(curve448::sign(
                         &material,
@@ -393,6 +412,18 @@ pub(super) fn dispatch<'s>(
                     &input,
                     signature,
                 ))
+            })
+        }
+        "subtleKem" => {
+            let algorithm = pqc::Algorithm::named(&string(scope, args.get(2))?)?;
+            let material = bytes(scope, args.get(3))?;
+            let ciphertext = if args.get(4).is_undefined() {
+                None
+            } else {
+                Some(bytes(scope, args.get(4))?)
+            };
+            material_job(scope, move || {
+                result(algorithm.kem(&material, ciphertext.as_deref()))
             })
         }
         "subtleOaep" => {

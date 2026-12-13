@@ -6,6 +6,9 @@ use std::{
     slice,
 };
 
+#[path = "pqc.rs"]
+pub(super) mod pqc;
+
 macro_rules! owned {
     ($name:ident, $ty:ident, $free:ident) => {
         struct $name(NonNull<lc::$ty>);
