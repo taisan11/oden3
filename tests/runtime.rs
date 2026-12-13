@@ -87,6 +87,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_flushes_expect_headers_before_body() {
+    check_https_review("continue");
+}
+
+#[test]
 fn https_honors_request_and_agent_connection_factories() {
     check_https_review("factory");
 }

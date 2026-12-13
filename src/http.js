@@ -220,7 +220,10 @@
           consume(used);
           const headers = parseHeaders(rawHeaders);
           if (!request && first < 100) throw error('HPE_INVALID_STATUS', 'Invalid HTTP status');
-          if (!request && first >= 100 && first < 200 && first !== 101) continue;
+          if (!request && first >= 100 && first < 200 && first !== 101) {
+            options.onInformation?.(version, first, second, headers, rawHeaders);
+            continue;
+          }
           const noBody = options.emptyBody || (!request && [101, 204, 304].includes(first));
           chunked = !noBody && headers['transfer-encoding'] !== undefined;
           length = noBody ? 0 : +(headers['content-length'] ?? (request ? 0 : Infinity));
@@ -710,6 +713,10 @@
         else this.#removeAbort = onAbort(signal, abort);
       }
       this.#connected = new Promise((resolve) => process.nextTick(() => this.#connect(resolve)));
+      if (this.headers.has('expect')) this.flushHeaders();
+    }
+    flushHeaders() {
+      if (!this.headersSent) this._send(empty, false, (reason) => { if (reason) this.destroy(reason); });
     }
     _destroy(reason, callback) {
       this.#removeAbort?.();
@@ -817,7 +824,16 @@
             if (reason.code === 'ECONNRESET') reason = hangUp();
           }
           this.destroy(reason);
-        }, { emptyBody: this.method === 'HEAD' });
+        }, {
+          emptyBody: this.method === 'HEAD',
+          onInformation: (httpVersion, statusCode, statusMessage, headers, rawHeaders) => {
+            if (statusCode === 100) this.emit('continue');
+            this.emit('information', {
+              httpVersion, httpVersionMajor: +httpVersion[0], httpVersionMinor: +httpVersion[2],
+              statusCode, statusMessage, headers, rawHeaders,
+            });
+          },
+        });
         if (reused || (custom && !socket.connecting && !socket._tlsPending)) resolve(socket);
         else socket.once(secure && (!custom || socket.encrypted) ? 'secureConnect' : 'connect', () => resolve(socket));
       };
