@@ -1813,6 +1813,12 @@
       validateAbortSignal(options.signal, 'options.signal');
       if (options.signal.aborted) {
         const err = makeAbortError(options.signal.reason);
+        const noop = () => {};
+        for (const s of streams) {
+          if (s && typeof s.on === 'function' && s.listenerCount('error') === 0) {
+            s.on('error', noop);
+          }
+        }
         destroyAll(err);
         process.nextTick(done, err);
         return streams[streams.length - 1];
