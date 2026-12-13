@@ -1,10 +1,9 @@
 use crate::{
-    host::{byte_array, bytes, string},
+    host::{byte_array, bytes, set_str},
     throw_error,
 };
 use shiguredo_http11::{
-    DecoderLimits, HeaderName, Method, RequestDecoder, RequestHead, ResponseDecoder, ResponseHead,
-    decode_chunk_prefix, encode_chunk, encode_request_head, encode_response_head,
+    BodyProgress, DecoderLimits, Error, HeaderName, RequestDecoder, ResponseDecoder, encode_chunk,
 };
 use std::{
     borrow::Cow,
@@ -13,6 +12,7 @@ use std::{
 use v8::{Local, PinScope, Value};
 
 const HEAD_LIMIT: usize = 16 * 1024;
+type HeaderFields = Vec<(HeaderName, String)>;
 
 fn latin1<'s>(scope: &mut PinScope<'s, '_>, bytes: &[u8]) -> Option<Local<'s, Value>> {
     Some(v8::String::new_from_one_byte(scope, bytes, v8::NewStringType::Normal)?.into())
@@ -35,6 +35,164 @@ fn wire_string<'s>(scope: &mut PinScope<'s, '_>, value: &str) -> Option<Local<'s
         latin1(scope, value.as_bytes())
     } else {
         latin1(scope, &value.chars().map(|ch| ch as u8).collect::<Vec<_>>())
+    }
+}
+
+fn head_error_code(error: &io::Error) -> &'static str {
+    match error
+        .get_ref()
+        .and_then(|error| error.downcast_ref::<Error>())
+    {
+        Some(
+            Error::BufferOverflow { .. }
+            | Error::TooManyHeaders { .. }
+            | Error::HeaderLineTooLong { .. }
+            | Error::StartLineTooLong { .. },
+        ) => "HPE_HEADER_OVERFLOW",
+        Some(Error::InvalidData(message)) if message.starts_with("invalid Content-Length") => {
+            "HPE_INVALID_CONTENT_LENGTH"
+        }
+        Some(Error::InvalidData(message)) if message.contains("Transfer-Encoding") => {
+            "HPE_UNEXPECTED_CONTENT_LENGTH"
+        }
+        Some(Error::InvalidData(message))
+            if message.starts_with("invalid header line")
+                || message.starts_with("request contains multiple Host") =>
+        {
+            "HPE_INVALID_HEADER_TOKEN"
+        }
+        Some(Error::InvalidData(message))
+            if message.starts_with("invalid request line: invalid method") =>
+        {
+            "HPE_INVALID_METHOD"
+        }
+        Some(Error::InvalidData(message)) if message.starts_with("invalid request-target") => {
+            "HPE_INVALID_URL"
+        }
+        Some(Error::InvalidData(message)) if message.starts_with("invalid status line:") => {
+            "HPE_INVALID_STATUS"
+        }
+        _ if error.to_string().contains("too large") => "HPE_HEADER_OVERFLOW",
+        _ => "HPE_INVALID_CONSTANT",
+    }
+}
+
+fn throw_head_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    error: &io::Error,
+) -> Option<Local<'s, Value>> {
+    let message = v8::String::new(scope, &error.to_string())?;
+    let exception = v8::Exception::error(scope, message);
+    set_str(
+        scope,
+        Local::<v8::Object>::try_from(exception).ok()?,
+        "code",
+        head_error_code(error),
+    )?;
+    Some(scope.throw_exception(exception))
+}
+
+fn chunk_decoder(trailer_lines: &[u8]) -> io::Result<RequestDecoder> {
+    let mut decoder = RequestDecoder::with_limits(DecoderLimits {
+        max_buffer_size: 4 * HEAD_LIMIT,
+        max_header_line_size: 2 * HEAD_LIMIT,
+        max_chunk_line_size: HEAD_LIMIT,
+        max_body_size: u64::MAX,
+        ..DecoderLimits::default()
+    });
+    let decode = io::Error::other;
+    decoder
+        .feed(b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n")
+        .map_err(decode)?;
+    // Declare the observed names only in this private decoder. The original trailer
+    // fields still go through the crate's syntax and prohibited-field checks.
+    if !trailer_lines.is_empty() {
+        let mut declaration = Vec::from(&b"Trailer: "[..]);
+        for line in trailer_lines.split(|&b| b == b'\n') {
+            let colon = memchr::memchr(b':', line)
+                .ok_or_else(|| io::Error::other("Invalid chunk trailer"))?;
+            let name = HeaderName::new(&line[..colon]).map_err(io::Error::other)?;
+            declaration.extend_from_slice(name.as_bytes());
+            declaration.push(b',');
+        }
+        declaration.extend_from_slice(b"\r\n");
+        decoder.feed(&declaration).map_err(decode)?;
+    }
+    decoder.feed(b"\r\n").map_err(decode)?;
+    decoder.decode_headers().map_err(decode)?;
+    Ok(decoder)
+}
+
+fn decode_chunk_prefix(
+    data: &[u8],
+    after_data: bool,
+) -> io::Result<Option<(usize, u64, HeaderFields)>> {
+    let suffix = if after_data {
+        if data.len() < 2 {
+            return Ok(None);
+        }
+        if !data.starts_with(b"\r\n") {
+            return Err(io::Error::other("Invalid chunk delimiter"));
+        }
+        2
+    } else {
+        0
+    };
+    let data = &data[suffix..];
+    let limited = &data[..data.len().min(HEAD_LIMIT)];
+    let incomplete = || {
+        if data.len() < HEAD_LIMIT {
+            Ok(None)
+        } else {
+            Err(io::Error::other("Chunk framing is too large"))
+        }
+    };
+    let Some(line_end) = memchr::memmem::find(limited, b"\r\n") else {
+        return incomplete();
+    };
+    let chunks_at = line_end + 2;
+    let mut decoder = chunk_decoder(&[])?;
+    decoder
+        .feed(&limited[..chunks_at])
+        .map_err(io::Error::other)?;
+    decoder.progress().map_err(io::Error::other)?;
+    // The public decoder validates the size line, but does not expose the length
+    // needed by Node's streaming JS parser.
+    let digits = limited[..line_end]
+        .iter()
+        .position(|b| !b.is_ascii_hexdigit())
+        .unwrap_or(line_end);
+    let digits = std::str::from_utf8(&limited[..digits]).map_err(io::Error::other)?;
+    let size = u64::from_str_radix(digits, 16).map_err(io::Error::other)?;
+    if size != 0 {
+        return Ok(Some((suffix + chunks_at, size, Vec::new())));
+    }
+    let Some(end) = super::serve_http1::trailer_end(&limited[chunks_at..]) else {
+        return incomplete();
+    };
+    let trailers = &limited[chunks_at..chunks_at + end];
+    if end > 2 {
+        decoder = chunk_decoder(&trailers[..end - 4])?;
+        decoder
+            .feed(&limited[..chunks_at])
+            .map_err(io::Error::other)?;
+    }
+    let trailers = if trailers.is_ascii() {
+        Cow::Borrowed(trailers)
+    } else {
+        Cow::Owned(
+            trailers
+                .iter()
+                .copied()
+                .map(char::from)
+                .collect::<String>()
+                .into_bytes(),
+        )
+    };
+    decoder.feed(&trailers).map_err(io::Error::other)?;
+    match decoder.progress().map_err(io::Error::other)? {
+        BodyProgress::Complete { trailers } => Ok(Some((suffix + chunks_at + end, 0, trailers))),
+        _ => Err(io::Error::other("Invalid chunk trailers")),
     }
 }
 
@@ -109,59 +267,13 @@ pub fn dispatch<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
     match crate::host::string(scope, args.get(1))?.as_str() {
-        "encodeHead" => {
-            let version = string(scope, args.get(2))?;
-            let target = string(scope, args.get(4))?;
-            let pairs = Local::<v8::Array>::try_from(args.get(5)).ok()?;
-            let mut fields = Vec::with_capacity(pairs.length() as usize);
-            for i in 0..pairs.length() {
-                let pair = Local::<v8::Array>::try_from(pairs.get_index(scope, i)?).ok()?;
-                let name = pair.get_index(scope, 0)?;
-                let value = pair.get_index(scope, 1)?;
-                fields.push((string(scope, name)?, string(scope, value)?));
-            }
-            let kind = args.get(3);
-            let encoded = if kind.is_number() {
-                ResponseHead::with_version(&version, kind.uint32_value(scope)? as u16, &target)
-                    .and_then(|mut head| {
-                        for (name, value) in &fields {
-                            head.add_header(HeaderName::new(name)?, value)?;
-                        }
-                        Ok(encode_response_head(&head))
-                    })
-            } else {
-                let method = string(scope, kind)?;
-                Method::new(method)
-                    .map_err(Into::into)
-                    .and_then(|method| RequestHead::with_version(method, &target, &version))
-                    .and_then(|mut head| {
-                        for (name, value) in &fields {
-                            head.add_header(HeaderName::new(name)?, value)?;
-                        }
-                        Ok(encode_request_head(&head))
-                    })
-            };
-            match encoded {
-                Ok(mut output) => {
-                    if !output.is_ascii() {
-                        output = std::str::from_utf8(&output)
-                            .ok()?
-                            .chars()
-                            .map(|ch| ch as u8)
-                            .collect();
-                    }
-                    byte_array(scope, output)
-                }
-                Err(error) => Some(throw_error(scope, &error.to_string())),
-            }
-        }
         "parseHead" => {
             let data = bytes(scope, args.get(2))?;
             let (used, version, status, method, target, fields) =
                 match decode_head(&data, args.get(3).is_true()) {
                     Ok(Some(head)) => head,
                     Ok(None) => return Some(v8::null(scope).into()),
-                    Err(err) => return Some(throw_error(scope, &err.to_string())),
+                    Err(err) => return throw_head_error(scope, &err),
                 };
             let version = match version.as_str() {
                 "HTTP/1.0" => latin1(scope, b"1.0")?,
@@ -182,7 +294,7 @@ pub fn dispatch<'s>(
         }
         "parseChunk" => {
             let data = bytes(scope, args.get(2))?;
-            match decode_chunk_prefix(&data, args.get(3).is_true(), HEAD_LIMIT, true) {
+            match decode_chunk_prefix(&data, args.get(3).is_true()) {
                 Ok(Some((used, size, trailers))) if size < (1 << 53) => {
                     let used = v8::Integer::new_from_unsigned(scope, used as u32).into();
                     let size = v8::Number::new(scope, size as f64).into();
@@ -225,18 +337,33 @@ pub fn dispatch<'s>(
 
 #[cfg(test)]
 mod tests {
-    use shiguredo_http11::decode_chunk_prefix;
+    use super::{decode_chunk_prefix, decode_head, head_error_code};
 
     #[test]
     fn node_trailer_opt_in_only_relaxes_the_declaration_requirement() {
-        assert!(decode_chunk_prefix(b"0\r\nX-Trailer: yes\r\n\r\n", false, 1024, false).is_err());
         let fragment = b"0\r\nX-Trailer: caf\xe9\r\n\r\n";
-        let (used, size, trailers) = decode_chunk_prefix(fragment, false, 1024, true)
-            .unwrap()
-            .unwrap();
+        let (used, size, trailers) = decode_chunk_prefix(fragment, false).unwrap().unwrap();
         assert_eq!((used, size), (fragment.len(), 0));
         assert_eq!(trailers[0].0.as_str(), "X-Trailer");
         assert_eq!(trailers[0].1, "café");
-        assert!(decode_chunk_prefix(b"0\r\nContent-Length: 1\r\n\r\n", false, 1024, true).is_err());
+        assert!(decode_chunk_prefix(b"0\r\nContent-Length: 1\r\n\r\n", false).is_err());
+    }
+
+    #[test]
+    fn keeps_specific_node_header_errors() {
+        let invalid = b"POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: invalid\r\n\r\n";
+        assert_eq!(
+            head_error_code(&decode_head(invalid, true).unwrap_err()),
+            "HPE_INVALID_CONTENT_LENGTH"
+        );
+        let mut many = b"GET / HTTP/1.1\r\nHost: localhost\r\n".to_vec();
+        for _ in 0..100 {
+            many.extend_from_slice(b"X-Extra: yes\r\n");
+        }
+        many.extend_from_slice(b"\r\n");
+        assert_eq!(
+            head_error_code(&decode_head(&many, true).unwrap_err()),
+            "HPE_HEADER_OVERFLOW"
+        );
     }
 }

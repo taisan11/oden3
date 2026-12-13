@@ -34,7 +34,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 scrypt = { version = "0.11", default-features = false }
 sha1 = "0.10"
 sha2 = "0.10"
-shiguredo_http11 = { path = "src/vendor/shiguredo_http11" }
+shiguredo_http11 = "=2026.7.0-canary.3"
 simdutf8 = "0.1"
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2.6"

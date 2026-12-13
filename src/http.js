@@ -92,9 +92,9 @@
     has(name) { return this.#entries.has(String(name).toLowerCase()); }
     delete(name) { this.#entries.delete(String(name).toLowerCase()); }
     object() { return Object.fromEntries(Array.from(this.#entries, ([key, [, value]]) => [key, value])); }
-    pairs() {
-      return Array.from(this.#entries.values()).flatMap(([name, value]) =>
-        [].concat(value).map((value) => [name, value]));
+    lines() {
+      return Array.from(this.#entries.values(), ([name, value]) =>
+        [].concat(value).map((value) => name + ': ' + value + '\r\n').join('')).join('');
     }
   }
 
@@ -202,10 +202,7 @@
       try {
         while (!message) {
           let head;
-          try { head = host('http', 'parseHead', pending, request); }
-          catch (cause) {
-            throw error(cause.message.includes('too large') ? 'HPE_HEADER_OVERFLOW' : 'HPE_INVALID_CONSTANT', cause.message);
-          }
+          head = host('http', 'parseHead', pending, request);
           if (!head) break;
           const [used, version, first, second, rawHeaders] = head;
           consume(used);
@@ -366,7 +363,7 @@
         this._length = +length;
       }
       this._chunked = this._hasBody && transfer !== undefined;
-      this._head = host('http', 'encodeHead', ...start, headers.pairs());
+      this._head = Buffer.from(start + headers.lines() + '\r\n', 'latin1');
       this.headersSent = true;
     }
   }
@@ -395,7 +392,7 @@
     }
     writeContinue(callback) {
       this._sent100 = true;
-      this.socket.write(host('http', 'encodeHead', 'HTTP/1.1', 100, 'Continue', []), callback);
+      this.socket.write('HTTP/1.1 100 Continue\r\n\r\n', callback);
     }
     writeHead(status, message, headers) {
       if (this.headersSent) throw error('ERR_HTTP_HEADERS_SENT', 'Cannot write headers after they are sent');
@@ -433,7 +430,7 @@
           if (dateSecond !== second) { dateSecond = second; dateValue = new Date(now).toUTCString(); }
           headers.set('date', dateValue);
         }
-        start = ['HTTP/' + (this.req.httpVersion ?? '1.1'), status, message];
+        start = 'HTTP/' + (this.req.httpVersion ?? '1.1') + ' ' + status + ' ' + message + '\r\n';
       }
       this._frame(start, this.socket, data, final, callback);
     }
@@ -934,7 +931,7 @@
           headers.set('content-length', this._knownLength);
         }
       }
-      this._storeHead(['HTTP/1.1', method, path]);
+      this._storeHead(method + ' ' + path + ' HTTP/1.1\r\n');
     }
     _send(data, final, callback) {
       this.#connected.then((socket) => {

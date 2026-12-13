@@ -473,6 +473,47 @@ pub(super) enum BodyReader {
     Done,
 }
 
+pub(super) fn trailer_end(data: &[u8]) -> Option<usize> {
+    if data.starts_with(b"\r\n") {
+        Some(2)
+    } else {
+        memchr::memmem::find(data, b"\r\n\r\n").map(|offset| offset + 4)
+    }
+}
+
+fn prepare_chunk_trailers(decoder: &mut RequestDecoder) -> io::Result<bool> {
+    let data = decoder.remaining();
+    if data.first() != Some(&b'0')
+        || !data
+            .iter()
+            .take_while(|b| b.is_ascii_hexdigit())
+            .all(|b| *b == b'0')
+    {
+        return Ok(true);
+    }
+    // Keep the terminal chunk together so the wire-byte limit applies to the
+    // whole trailer section, not to each line the decoder consumes.
+    let limited = &data[..data.len().min(HEAD_LIMIT)];
+    let end = memchr::memmem::find(limited, b"\r\n").and_then(|offset| {
+        let start = offset + 2;
+        trailer_end(&limited[start..]).map(|end| (start, start + end))
+    });
+    let Some((start, end)) = end else {
+        if data.len() >= HEAD_LIMIT {
+            return Err(invalid("Request trailers are too large"));
+        }
+        return Ok(false);
+    };
+    if !data[start..end].is_ascii() {
+        let data = decoder.take_remaining();
+        let trailers: String = data[start..end].iter().copied().map(char::from).collect();
+        decoder.feed(&data[..start]).map_err(decode_error)?;
+        decoder.feed(trailers.as_bytes()).map_err(decode_error)?;
+        decoder.feed(&data[end..]).map_err(decode_error)?;
+    }
+    Ok(true)
+}
+
 impl BodyReader {
     pub(super) fn is_done(&self) -> bool {
         matches!(self, Self::Done)
@@ -494,7 +535,12 @@ impl BodyReader {
                 }
                 return Ok(Some(chunk));
             }
-            match input.decoder.progress().map_err(decode_error)? {
+            let progress = if prepare_chunk_trailers(&mut input.decoder)? {
+                input.decoder.progress().map_err(decode_error)?
+            } else {
+                BodyProgress::NeedData
+            };
+            match progress {
                 BodyProgress::Advanced => {}
                 BodyProgress::Complete { .. } => *self = Self::Done,
                 BodyProgress::NeedData => {
@@ -568,7 +614,11 @@ impl ResponseHeadersMeta {
             _ => {}
         }
         let name = HeaderName::new(name.to_ascii_lowercase()).map_err(io::Error::other)?;
-        let value: String = value.iter().copied().map(char::from).collect();
+        let value = if value.is_ascii() {
+            String::from_utf8(value.to_vec()).map_err(io::Error::other)?
+        } else {
+            value.iter().copied().map(char::from).collect()
+        };
         response.add_header(name, value).map_err(io::Error::other)?;
         Ok(())
     }
@@ -624,33 +674,36 @@ pub(super) fn finish_head(
     let close = close || meta.header_close || (body && length.is_none() && !chunked);
     if !meta.has_date {
         response
-            .add_header("date", response_date())
+            .add_header(HeaderName::from_static(b"date"), response_date())
             .map_err(io::Error::other)?;
     }
     if let Some(length) = length {
         response
-            .add_header("content-length", length.to_string())
+            .add_header(
+                HeaderName::from_static(b"content-length"),
+                length.to_string(),
+            )
             .map_err(io::Error::other)?;
     } else if status == StatusCode::RESET_CONTENT {
         response
-            .add_header("content-length", "0")
+            .add_header(HeaderName::from_static(b"content-length"), "0")
             .map_err(io::Error::other)?;
     } else if chunked {
         response
-            .add_header("transfer-encoding", "chunked")
+            .add_header(HeaderName::from_static(b"transfer-encoding"), "chunked")
             .map_err(io::Error::other)?;
     }
     if close {
         response
-            .add_header("connection", "close")
+            .add_header(HeaderName::from_static(b"connection"), "close")
             .map_err(io::Error::other)?;
     } else if http10 {
         response
-            .add_header("connection", "keep-alive")
+            .add_header(HeaderName::from_static(b"connection"), "keep-alive")
             .map_err(io::Error::other)?;
     }
     response.set_omit_body(true);
-    shiguredo_http11::encode_response_headers_into(&response, output).map_err(io::Error::other)?;
+    *output = response.encode_headers().map_err(io::Error::other)?;
     if !output.is_ascii() {
         *output = std::str::from_utf8(output)
             .map_err(io::Error::other)?
@@ -799,6 +852,42 @@ mod tests {
         assert!(body.is_done());
         let next = input.head(addr).await.unwrap().unwrap();
         assert_eq!(extract_url(&next.metadata), "http://localhost/next");
+    }
+
+    #[test]
+    fn chunk_trailer_limit_counts_all_lines() {
+        let mut decoder = request_decoder();
+        decoder.feed(b"0\r\n").unwrap();
+        let line = format!("X-End: {}\r\n", "a".repeat(super::HEAD_LIMIT / 2));
+        decoder.feed(line.as_bytes()).unwrap();
+        assert!(!super::prepare_chunk_trailers(&mut decoder).unwrap());
+        decoder.feed(line.as_bytes()).unwrap();
+        decoder.feed(b"\r\n").unwrap();
+        assert!(super::prepare_chunk_trailers(&mut decoder).is_err());
+    }
+
+    #[test]
+    fn chunk_trailer_preserves_latin1_without_relaxing_declarations() {
+        for declaration in [&b"Trailer: X-End\r\n"[..], &b""[..]] {
+            let mut decoder = request_decoder();
+            decoder
+                .feed(b"POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n")
+                .unwrap();
+            decoder.feed(declaration).unwrap();
+            decoder.feed(b"\r\n0\r\nX-End: caf\xe9\r\n").unwrap();
+            decoder.decode_headers().unwrap().unwrap();
+            assert!(!super::prepare_chunk_trailers(&mut decoder).unwrap());
+            decoder.feed(b"\r\n").unwrap();
+            assert!(super::prepare_chunk_trailers(&mut decoder).unwrap());
+            if declaration.is_empty() {
+                assert!(decoder.progress().is_err());
+            } else {
+                assert!(matches!(
+                    decoder.progress(),
+                    Ok(shiguredo_http11::BodyProgress::Complete { .. })
+                ));
+            }
+        }
     }
 
     #[test]
