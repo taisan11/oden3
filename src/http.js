@@ -349,7 +349,10 @@
           !head.length && !this._chunked ? data :
           host('http', 'encode', head, data, this._chunked, terminal);
         socket.write(packet, callback);
-      } catch (reason) { callback(reason); }
+      } catch (reason) {
+        this.destroy(reason);
+        callback(reason);
+      }
     }
   }
 

@@ -1484,6 +1484,41 @@ fn http_write_callback_can_reuse_the_buffer() {
 }
 
 #[test]
+fn http_client_closes_short_content_length_and_unblocks_agent() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const agent = new http.Agent({ maxSockets: 1 });
+        let connections = 0;
+        const deadline = setTimeout(() => { throw Error('agent did not dispatch the queued request'); }, 3000);
+        const server = net.createServer((peer) => {
+          if (++connections === 1) peer.resume();
+          else peer.once('data', () => peer.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const url = 'http://127.0.0.1:' + server.address().port;
+          const req = http.request(url, { method: 'POST', agent, headers: { 'Content-Length': 2 } });
+          req.on('error', (err) => {
+            assert.equal(err.code, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH');
+            http.get(url, { agent }, (res) => {
+              res.once('end', () => {
+                assert.equal(connections, 2);
+                clearTimeout(deadline);
+                agent.destroy();
+                server.close();
+              });
+              res.resume();
+            });
+          });
+          req.end('x');
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_streams_chunked_uploads_and_reuses_agent_socket() {
     Fixture::new().check(
         r#"
