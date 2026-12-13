@@ -887,6 +887,81 @@ console.log(server.port);
 }
 
 #[test]
+fn oden_serve_finishes_fixed_length_stream_without_waiting_for_source_close() {
+    use std::io::{Read, Write};
+
+    with_oden_serve_wire(
+        r#"
+let cancelled;
+const cancellation = new Promise((resolve) => { cancelled = resolve; });
+const server = Oden.serve({ port: 0, async fetch(request) {
+  if (new URL(request.url).pathname === '/stream') {
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([111, 107])); },
+      cancel() { cancelled(); },
+    }), { headers: { 'content-length': '2' } });
+  }
+  await cancellation;
+  server.stop();
+  return new Response('last');
+} });
+"#,
+        |client| {
+            client.get_mut().write_all(b"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /final HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+            let mut wire = String::new();
+            client.read_to_string(&mut wire).unwrap();
+            assert!(wire.starts_with("HTTP/1.1 200 "), "{wire:?}");
+            assert!(wire.contains("\r\n\r\nokHTTP/1.1 200 "), "{wire:?}");
+            assert!(wire.ends_with("\r\n\r\nlast"), "{wire:?}");
+        },
+    );
+}
+
+fn with_oden_serve_wire(
+    script: &str,
+    check: impl FnOnce(&mut std::io::BufReader<std::net::TcpStream>),
+) {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpStream,
+        process::Stdio,
+        time::Duration,
+    };
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        &format!(
+            r#"
+{script}
+const watchdog = setTimeout(() => {{ throw new Error('serve timed out'); }}, 5000);
+server.finished.then(() => clearTimeout(watchdog));
+console.log(server.port);
+"#
+        ),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let client = TcpStream::connect(("127.0.0.1", port.trim().parse::<u16>().unwrap())).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    check(&mut BufReader::new(client));
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn oden_serve_aborts_when_client_resets_an_unread_upload() {
     check_oden_serve_truncated_upload(b"Content-Length: 65536", &[b'a'; 16384], true, false);
 }

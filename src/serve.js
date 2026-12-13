@@ -65,7 +65,10 @@
         while (!closed) {
           const { done, value } = await reader.read();
           if (done || closed) break;
-          if (value.byteLength && !await host('serve', 'write', id, value)) break;
+          if (value.byteLength && !await host('serve', 'write', id, value)) {
+            reader.cancel().catch(() => {});
+            break;
+          }
         }
         host('serve', 'write', id, null);
       }

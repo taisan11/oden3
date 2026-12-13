@@ -241,7 +241,10 @@ async fn write_response(
     if let Some(mut chunks) = response.body_mut().chunks.take() {
         writer.write_all(output).await?;
         let mut remaining = framing.length;
-        while let Some(chunk) = chunks.recv().await {
+        while remaining != Some(0) {
+            let Some(chunk) = chunks.recv().await else {
+                break;
+            };
             let chunk = chunk?;
             if chunk.is_empty() {
                 continue;
