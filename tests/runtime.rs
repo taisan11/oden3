@@ -153,6 +153,81 @@ server.on('stream', async (stream, headers) => {
 }
 
 #[test]
+fn http2_compatibility_response_and_upload_lifecycle() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const h2 = require('node:http2');
+const timeout = setTimeout(() => { throw new Error('HTTP/2 compatibility timed out'); }, 5000);
+const body = Buffer.alloc(256 * 1024, 97);
+const server = h2.createServer(async (req, res) => {
+  if (req.url === '/destroy') return res.destroy();
+  if (req.url === '/discard') return res.end('ignored');
+  if (req.url === '/flush') return;
+  if (req.url === '/continue-checked') assert.fail('checkContinue must replace request');
+  await echo(req, res);
+});
+async function echo(req, res) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  res.end(Buffer.concat(chunks));
+}
+server.on('stream', (stream, headers) => {
+  if (headers[':path'] === '/flush') {
+    stream.end(body);
+    stream.close(h2.constants.NGHTTP2_NO_ERROR);
+  }
+});
+async function read(stream) {
+  const chunks = [];
+  for await (const chunk of stream) chunks.push(chunk);
+  return Buffer.concat(chunks);
+}
+
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = h2.connect('http://127.0.0.1:' + server.address().port);
+  async function continueRequest(path) {
+    const req = client.request({ ':path': path, ':method': 'POST', expect: '100-continue' });
+    const response = read(req);
+    await once(req, 'continue');
+    req.end(body);
+    assert.deepStrictEqual(await response, body);
+  }
+  await continueRequest('/continue-default');
+  server.on('checkContinue', (req, res) => {
+    res.writeContinue();
+    return echo(req, res);
+  });
+  await continueRequest('/continue-checked');
+  const skipped = client.request({ ':path': '/discard', ':method': 'POST' });
+  skipped.end(body);
+  assert.equal(String(await read(skipped)), 'ignored');
+  const other = client.request({ ':path': '/echo', ':method': 'POST' });
+  other.end(body);
+  assert.deepStrictEqual(await read(other), body);
+  const destroyed = client.request({ ':path': '/destroy' });
+  let received = false;
+  destroyed.on('response', () => { received = true; });
+  await once(destroyed, 'close');
+  assert.equal(received, false);
+  assert.equal(destroyed.rstCode, h2.constants.NGHTTP2_CANCEL);
+  assert.deepStrictEqual(await read(client.request({ ':path': '/flush' })), body);
+  const close = once(client, 'close');
+  client.close();
+  await close;
+  await new Promise(resolve => server.close(resolve));
+  clearTimeout(timeout);
+  console.log('HTTP/2 compatibility complete');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output).trim(), "HTTP/2 compatibility complete");
+}
+
+#[test]
 fn http2_secure_compatibility_handler_negotiates_alpn() {
     let output = tls_fixture().check(r#"
 const assert = require('node:assert/strict');
