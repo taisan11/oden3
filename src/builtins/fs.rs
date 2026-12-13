@@ -161,31 +161,20 @@ fn positioned<T>(
 }
 
 fn kind(kind: fs::FileType) -> u8 {
-    if kind.is_file() {
-        return 1;
-    }
-    if kind.is_dir() {
-        return 2;
-    }
-    if kind.is_symlink() {
-        return 3;
-    }
     #[cfg(unix)]
-    {
-        if kind.is_block_device() {
-            return 4;
-        }
-        if kind.is_char_device() {
-            return 5;
-        }
-        if kind.is_fifo() {
-            return 6;
-        }
-        if kind.is_socket() {
-            return 7;
-        }
-    }
-    0
+    let special = [
+        kind.is_block_device(),
+        kind.is_char_device(),
+        kind.is_fifo(),
+        kind.is_socket(),
+    ];
+    #[cfg(not(unix))]
+    let special = [false; 4];
+    [kind.is_file(), kind.is_dir(), kind.is_symlink()]
+        .into_iter()
+        .chain(special)
+        .position(|matched| matched)
+        .map_or(0, |index| index as u8 + 1)
 }
 
 fn ms(time: io::Result<SystemTime>) -> f64 {
@@ -254,10 +243,7 @@ fn utimes(path: &Path, atime: f64, mtime: f64) -> io::Result<()> {
     #[cfg(unix)]
     {
         fn timespec(time: SystemTime) -> io::Result<libc::timespec> {
-            let nanos = match time.duration_since(UNIX_EPOCH) {
-                Ok(duration) => duration.as_nanos() as i128,
-                Err(error) => -(error.duration().as_nanos() as i128),
-            };
+            let nanos = ns(Ok(time));
             let seconds = nanos.div_euclid(1_000_000_000);
             Ok(libc::timespec {
                 tv_sec: seconds

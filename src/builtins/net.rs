@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Runtime,
-    host::{byte_array, bytes, coded_error, string},
+    host::{byte_array, bytes, coded_error, set_str, string},
     js_string,
 };
 use std::{
@@ -212,12 +212,8 @@ pub(super) fn address_info<'s>(
     addr: SocketAddr,
 ) -> Option<Local<'s, v8::Object>> {
     let object = v8::Object::new(scope);
-    let key = js_string(scope, "address");
-    let value = js_string(scope, &addr.ip().to_string());
-    object.set(scope, key, value)?;
-    let key = js_string(scope, "family");
-    let value = js_string(scope, family_str(&addr));
-    object.set(scope, key, value)?;
+    set_str(scope, object, "address", &addr.ip().to_string())?;
+    set_str(scope, object, "family", family_str(&addr))?;
     let key = js_string(scope, "port");
     let value = v8::Integer::new_from_unsigned(scope, addr.port().into()).into();
     object.set(scope, key, value)?;

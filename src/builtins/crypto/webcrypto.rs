@@ -163,32 +163,28 @@ fn kw(wrap: bool, key: &[u8], input: &[u8]) -> Option<Vec<u8>> {
     ];
     // SAFETY: The schedule is only read by AWS-LC after successful initialization.
     // Buffers do not overlap and have the lengths required by AES_{un,}wrap_key.
+    let set_key: unsafe extern "C" fn(_, _, _) -> _ = if wrap {
+        lc::AES_set_encrypt_key
+    } else {
+        lc::AES_set_decrypt_key
+    };
+    let apply: unsafe extern "C" fn(_, _, _, _, _) -> _ = if wrap {
+        lc::AES_wrap_key
+    } else {
+        lc::AES_unwrap_key
+    };
     let len = unsafe {
-        let bits = (key.len() * 8) as u32;
         let schedule = schedule.0.as_mut_ptr();
-        if wrap {
-            if lc::AES_set_encrypt_key(key.as_ptr(), bits, schedule) != 0 {
-                return None;
-            }
-            lc::AES_wrap_key(
-                schedule,
-                null(),
-                out.as_mut_ptr(),
-                input.as_ptr(),
-                input.len(),
-            )
-        } else {
-            if lc::AES_set_decrypt_key(key.as_ptr(), bits, schedule) != 0 {
-                return None;
-            }
-            lc::AES_unwrap_key(
-                schedule,
-                null(),
-                out.as_mut_ptr(),
-                input.as_ptr(),
-                input.len(),
-            )
+        if set_key(key.as_ptr(), (key.len() * 8) as u32, schedule) != 0 {
+            return None;
         }
+        apply(
+            schedule,
+            null(),
+            out.as_mut_ptr(),
+            input.as_ptr(),
+            input.len(),
+        )
     };
     (usize::try_from(len).ok()? == out.len()).then_some(out)
 }

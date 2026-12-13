@@ -118,11 +118,8 @@
     const timer = handle instanceof Timeout ? handle :
       typeof handle === 'number' || typeof handle === 'string' ? pending.get(+handle)?.timer : undefined;
     if (!(timer instanceof Timeout)) return;
-    removeTimeout(timer.id);
     timer._onTimeout = null;
-    timer._idleTimeout = -1;
-    timer._destroyed = true;
-    destroyTimer(timer);
+    unenroll(timer);
   }
   function removeImmediate(handle) {
     if (!(handle instanceof Immediate)) return;
@@ -356,8 +353,7 @@
             host('vm', 'destroyContext', ctxId);
           }
         }
-        const ctxId = ensureContext(contextObject);
-        return host('vm', 'runInContext', this._id, ctxId, contextObject, opts.timeout);
+        return this.runInContext(contextObject, opts);
       }
       runInContext(contextifiedObject, options) {
         const ctxId = ensureContext(contextifiedObject);
@@ -394,28 +390,20 @@
       #started = false;
       #queue = [];
       #pending;
-      addListener(name, listener) {
-        super.addListener(name, listener);
+      #listen(name) {
         if (name === 'message' && this.listenerCount(name) === 1) this.start();
         return this;
       }
-      on(name, listener) { return this.addListener(name, listener); }
-      prependListener(name, listener) {
-        super.prependListener(name, listener);
-        if (name === 'message' && this.listenerCount(name) === 1) this.start();
-        return this;
-      }
-      removeListener(name, listener) {
-        super.removeListener(name, listener);
+      #unlisten(name) {
         if (name === 'message' && this.listenerCount(name) === 0) this.#started = false;
         return this;
       }
+      addListener(name, listener) { return super.addListener(name, listener).#listen(name); }
+      on(name, listener) { return this.addListener(name, listener); }
+      prependListener(name, listener) { return super.prependListener(name, listener).#listen(name); }
+      removeListener(name, listener) { return super.removeListener(name, listener).#unlisten(name); }
       off(name, listener) { return this.removeListener(name, listener); }
-      removeAllListeners(...args) {
-        super.removeAllListeners(...args);
-        if ((!args.length || args[0] === 'message') && this.listenerCount('message') === 0) this.#started = false;
-        return this;
-      }
+      removeAllListeners(...args) { return super.removeAllListeners(...args).#unlisten(args.length ? args[0] : 'message'); }
       static pair() {
         const port1 = new MessagePort(), port2 = new MessagePort();
         port1.#peer = port2;

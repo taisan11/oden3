@@ -1,6 +1,6 @@
 use crate::{
     Runtime,
-    host::{byte_array, string},
+    host::{byte_array, set_str, string},
     js_string,
 };
 use std::{
@@ -516,12 +516,7 @@ fn parse_response(
         }
         let rtype = u16::from_be_bytes([packet[next], packet[next + 1]]);
         let _rclass = u16::from_be_bytes([packet[next + 2], packet[next + 3]]);
-        let ttl = u32::from_be_bytes([
-            packet[next + 4],
-            packet[next + 5],
-            packet[next + 6],
-            packet[next + 7],
-        ]);
+        let ttl = be_u32(packet, next + 4);
         let rdlen = u16::from_be_bytes([packet[next + 8], packet[next + 9]]) as usize;
         let rdata_start = next + 10;
         let rdata_end = rdata_start + rdlen;
@@ -594,36 +589,11 @@ fn parse_response(
                     && let Ok((hostmaster, p2)) = read_name(packet, p1)
                     && p2 + 20 <= rdata_end
                 {
-                    let serial = u32::from_be_bytes([
-                        packet[p2],
-                        packet[p2 + 1],
-                        packet[p2 + 2],
-                        packet[p2 + 3],
-                    ]);
-                    let refresh = u32::from_be_bytes([
-                        packet[p2 + 4],
-                        packet[p2 + 5],
-                        packet[p2 + 6],
-                        packet[p2 + 7],
-                    ]);
-                    let retry = u32::from_be_bytes([
-                        packet[p2 + 8],
-                        packet[p2 + 9],
-                        packet[p2 + 10],
-                        packet[p2 + 11],
-                    ]);
-                    let expire = u32::from_be_bytes([
-                        packet[p2 + 12],
-                        packet[p2 + 13],
-                        packet[p2 + 14],
-                        packet[p2 + 15],
-                    ]);
-                    let minttl = u32::from_be_bytes([
-                        packet[p2 + 16],
-                        packet[p2 + 17],
-                        packet[p2 + 18],
-                        packet[p2 + 19],
-                    ]);
+                    let serial = be_u32(packet, p2);
+                    let refresh = be_u32(packet, p2 + 4);
+                    let retry = be_u32(packet, p2 + 8);
+                    let expire = be_u32(packet, p2 + 12);
+                    let minttl = be_u32(packet, p2 + 16);
                     records.push(Record::Soa {
                         nsname,
                         hostmaster,
@@ -794,17 +764,21 @@ async fn do_resolve(
     Err(last_err)
 }
 
+fn be_u32(packet: &[u8], offset: usize) -> u32 {
+    u32::from_be_bytes([
+        packet[offset],
+        packet[offset + 1],
+        packet[offset + 2],
+        packet[offset + 3],
+    ])
+}
+
 fn record_to_v8<'s>(
     scope: &mut PinScope<'s, '_>,
     rec: Record,
     include_type: bool,
     include_ttl: bool,
 ) -> Option<Local<'s, Value>> {
-    let set_str = |scope: &mut PinScope<'s, '_>, obj: Local<'s, v8::Object>, k: &str, v: &str| {
-        let key = js_string(scope, k);
-        let val = js_string(scope, v);
-        obj.set(scope, key, val)
-    };
     let set_num = |scope: &mut PinScope<'s, '_>, obj: Local<'s, v8::Object>, k: &str, v: f64| {
         let key = js_string(scope, k);
         let val = v8::Number::new(scope, v).into();

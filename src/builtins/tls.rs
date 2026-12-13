@@ -1,6 +1,6 @@
 use super::{net::io_error_code, socket::TcpTransport};
 use crate::{
-    host::{byte_array, bytes},
+    host::{byte_array, bytes, set_str},
     js_string,
 };
 use rustls::{
@@ -467,26 +467,14 @@ pub(super) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option
     crate::host::coded_error(scope, &err.to_string(), &[("code", code)])
 }
 
-fn set_string<'s>(
-    scope: &mut PinScope<'s, '_>,
-    object: Local<'s, v8::Object>,
-    key: &str,
-    value: &str,
-) -> Option<()> {
-    let key = js_string(scope, key);
-    let value = js_string(scope, value);
-    object.set(scope, key, value)?;
-    Some(())
-}
-
 impl Peer {
     pub(super) fn to_js<'s>(self, scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
         let object = v8::Object::new(scope);
         if let Some(name) = self.servername {
-            set_string(scope, object, "servername", &name)?;
+            set_str(scope, object, "servername", &name)?;
         }
         if let Some(failure) = self.failure {
-            set_string(scope, object, "authorizationError", failure)?;
+            set_str(scope, object, "authorizationError", failure)?;
         }
         if let Some(protocol) = self.alpn {
             let key = js_string(scope, "alpn");
@@ -504,7 +492,7 @@ impl Peer {
                         .next()
                         .and_then(|cn| cn.as_str().ok())
                     {
-                        set_string(scope, result, "CN", cn)?;
+                        set_str(scope, result, "CN", cn)?;
                     }
                     let key = js_string(scope, key);
                     certificate.set(scope, key, result.into())?;
@@ -513,7 +501,7 @@ impl Peer {
                     .raw_serial_as_string()
                     .replace(':', "")
                     .to_ascii_uppercase();
-                set_string(scope, certificate, "serialNumber", &serial)?;
+                set_str(scope, certificate, "serialNumber", &serial)?;
             }
             let key = js_string(scope, "raw");
             let value = byte_array(scope, raw)?;

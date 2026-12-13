@@ -613,6 +613,18 @@ pub(crate) fn byte_array<'s>(
     Some(v8::Uint8Array::new(scope, buffer, 0, len)?.into())
 }
 
+pub(crate) fn set_str<'s>(
+    scope: &mut PinScope<'s, '_>,
+    object: Local<'s, v8::Object>,
+    key: &str,
+    value: &str,
+) -> Option<()> {
+    let key = js_string(scope, key);
+    let value = js_string(scope, value);
+    object.set(scope, key, value)?;
+    Some(())
+}
+
 pub(crate) fn coded_error<'s>(
     scope: &mut PinScope<'s, '_>,
     message: &str,
@@ -719,7 +731,7 @@ fn network_interfaces<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Valu
                 .cloned()
                 .unwrap_or_else(|| "00:00:00:00:00:00".to_string());
             let entry = v8::Object::new(scope);
-            if family == libc::AF_INET {
+            let (address, netmask, prefix, family, scope_id) = if family == libc::AF_INET {
                 let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
                 let addr = Ipv4Addr::from(u32::from_be(sa.sin_addr.s_addr));
                 let mask = if !ifa.ifa_netmask.is_null() {
@@ -729,27 +741,7 @@ fn network_interfaces<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Valu
                     Ipv4Addr::new(255, 255, 255, 255)
                 };
                 let prefix = u32::from(mask).count_ones();
-                let addr_str = addr.to_string();
-                let mask_str = mask.to_string();
-                let cidr = format!("{addr_str}/{prefix}");
-                let k = js_string(scope, "address");
-                let v = js_string(scope, &addr_str);
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "netmask");
-                let v = js_string(scope, &mask_str);
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "family");
-                let v = js_string(scope, "IPv4");
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "mac");
-                let v = js_string(scope, &mac);
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "internal");
-                let v = v8::Boolean::new(scope, internal).into();
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "cidr");
-                let v = js_string(scope, &cidr);
-                entry.set(scope, k, v)?;
+                (addr.to_string(), mask.to_string(), prefix, "IPv4", None)
             } else {
                 let sa = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in6) };
                 let addr = Ipv6Addr::from(sa.sin6_addr.s6_addr);
@@ -760,31 +752,22 @@ fn network_interfaces<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Valu
                     Ipv6Addr::from(u128::MAX)
                 };
                 let prefix = u128::from(mask).count_ones();
-                let addr_str = addr.to_string();
-                let mask_str = mask.to_string();
-                let cidr = format!("{addr_str}/{prefix}");
-                let k = js_string(scope, "address");
-                let v = js_string(scope, &addr_str);
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "netmask");
-                let v = js_string(scope, &mask_str);
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "family");
-                let v = js_string(scope, "IPv6");
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "mac");
-                let v = js_string(scope, &mac);
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "internal");
-                let v = v8::Boolean::new(scope, internal).into();
-                entry.set(scope, k, v)?;
+                let scope_id = Some(sa.sin6_scope_id);
+                (addr.to_string(), mask.to_string(), prefix, "IPv6", scope_id)
+            };
+            set_str(scope, entry, "address", &address)?;
+            set_str(scope, entry, "netmask", &netmask)?;
+            set_str(scope, entry, "family", family)?;
+            set_str(scope, entry, "mac", &mac)?;
+            let k = js_string(scope, "internal");
+            let v = v8::Boolean::new(scope, internal).into();
+            entry.set(scope, k, v)?;
+            if let Some(scope_id) = scope_id {
                 let k = js_string(scope, "scopeid");
-                let v = v8::Integer::new_from_unsigned(scope, sa.sin6_scope_id).into();
-                entry.set(scope, k, v)?;
-                let k = js_string(scope, "cidr");
-                let v = js_string(scope, &cidr);
+                let v = v8::Integer::new_from_unsigned(scope, scope_id).into();
                 entry.set(scope, k, v)?;
             }
+            set_str(scope, entry, "cidr", &format!("{address}/{prefix}"))?;
             if !groups.contains_key(&name) {
                 order.push(name.clone());
             }
