@@ -1584,6 +1584,37 @@ fn http_streams_chunked_uploads_and_reuses_agent_socket() {
 }
 
 #[test]
+fn http_response_write_callback_precedes_content_length_error() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('response error was not emitted'); }, 3000);
+        const server = http.createServer((req, res) => {
+          res.setHeader('Content-Length', 1);
+          let returned = false;
+          let callbackError;
+          res.once('error', (err) => {
+            assert(returned);
+            assert.equal(err.code, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH');
+            assert.equal(err, callbackError);
+            server.close(() => clearTimeout(deadline));
+          });
+          res.write('too long', (err) => {
+            assert(returned);
+            assert.equal(err.code, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH');
+            callbackError = err;
+          });
+          returned = true;
+        });
+        server.listen(0, '127.0.0.1', () => {
+          http.get('http://127.0.0.1:' + server.address().port).on('error', () => {});
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_preserves_pipelined_bytes_after_chunk_trailers() {
     Fixture::new().check(
         r#"

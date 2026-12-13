@@ -366,8 +366,8 @@
           host('http', 'encode', head, data, this._chunked, terminal);
         socket.write(packet, callback);
       } catch (reason) {
-        this.destroy(reason);
-        callback(reason);
+        try { callback(reason); }
+        finally { this.destroy(reason); }
       }
     }
   }
