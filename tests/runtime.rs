@@ -88,6 +88,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_agent_accepts_positional_connection_options() {
+    check_https_review("positional");
+}
+
+#[test]
 fn https_delivers_synchronous_lookup_errors_and_releases_agent_slot() {
     check_https_review("lookup");
 }

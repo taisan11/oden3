@@ -601,7 +601,16 @@
       super(options, 'https:');
       this.options = { ...options };
     }
-    createConnection(options) { return tls.connect(options); }
+    createConnection(...args) {
+      const [port, host, options] = args;
+      const config = typeof port === 'number'
+        ? {
+          ...(typeof host === 'string' ? options : typeof host === 'object' ? host : undefined),
+          port, ...(typeof host === 'string' ? { host } : undefined),
+        }
+        : port;
+      return tls.connect(config);
+    }
     getName(options = {}) {
       const { ca, crl, servername, rejectUnauthorized, ALPNProtocols } = { ...options, ...this.options };
       const hash = (pem) => pem === undefined ? null :
