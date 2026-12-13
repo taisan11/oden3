@@ -5387,6 +5387,23 @@ fn process_exit_events_and_warnings() {
 }
 
 #[test]
+fn process_env_define_property_requires_value() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const attributes = { configurable: true, enumerable: true, writable: true };
+      process.env.ODEN_TEST_VALUE = 'original';
+      assert.throws(() => Object.defineProperty(process.env, 'ODEN_TEST_VALUE', attributes),
+        { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+      assert.strictEqual(process.env.ODEN_TEST_VALUE, 'original');
+      Object.defineProperty(process.env, 'ODEN_TEST_VALUE', { ...attributes, value: undefined });
+      assert.strictEqual(process.env.ODEN_TEST_VALUE, 'undefined');
+    "#,
+    );
+}
+
+#[test]
 fn process_exit_code_validation_and_before_exit_errors() {
     let f = Fixture::new();
     let output = f.check(

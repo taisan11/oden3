@@ -2110,7 +2110,7 @@
       if ('get' in descriptor || 'set' in descriptor) {
         throw invalidDescriptor('does not accept an accessor(getter/setter) descriptor');
       }
-      if (!descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
+      if (!('value' in descriptor) || !descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
         throw invalidDescriptor('only accepts a configurable, writable, and enumerable data descriptor');
       }
       return setEnvironmentValue(object, key, descriptor.value);
