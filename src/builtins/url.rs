@@ -229,15 +229,16 @@ fn resolve_pattern_pathname(init: &mut urlpattern::UrlPatternInit) {
     *pathname = resolved;
 }
 
-fn use_opaque_pattern_pathname(
-    init: &mut urlpattern::UrlPatternInit,
+fn needs_opaque_pathname(
+    init: &urlpattern::UrlPatternInit,
     options: &UrlPatternOptions,
-) -> Result<(), urlpattern::Error> {
-    let Some(pathname) = &mut init.pathname else {
-        return Ok(());
-    };
-    if !pathname.starts_with('/') {
-        return Ok(());
+) -> Result<bool, urlpattern::Error> {
+    if !init
+        .pathname
+        .as_ref()
+        .is_some_and(|path| path.starts_with('/'))
+    {
+        return Ok(false);
     }
     const SPECIAL_SCHEMES: [&str; 6] = ["ftp", "file", "http", "https", "ws", "wss"];
     let is_special = if let Some(protocol) = &init.protocol {
@@ -258,12 +259,35 @@ fn use_opaque_pattern_pathname(
             .as_ref()
             .is_none_or(|base| SPECIAL_SCHEMES.contains(&base.scheme()))
     };
-    if !is_special {
-        // The crate otherwise uses slash-delimited matching for leading slashes,
-        // even when the protocol cannot match any special scheme.
-        pathname.insert(0, '\\');
+    Ok(!is_special)
+}
+
+fn compile_pattern(
+    mut init: urlpattern::UrlPatternInit,
+    options: UrlPatternOptions,
+) -> Result<quirks::UrlPattern, urlpattern::Error> {
+    resolve_pattern_pathname(&mut init);
+    if !needs_opaque_pathname(&init, &options)? {
+        return quirks::parse_pattern::<PatternRegexp>(init, options);
     }
-    Ok(())
+
+    let pathname = init.pathname.replace("/".into()).unwrap();
+    let mut compiled = quirks::parse_pattern::<PatternRegexp>(init, options.clone())?;
+    // A leading slash selects the crate's slash-delimited mode. A fixed prefix
+    // forces opaque mode and keeps the opaque canonicalizer from escaping the slash.
+    let mut opaque = quirks::parse_pattern::<PatternRegexp>(
+        urlpattern::UrlPatternInit {
+            protocol: Some("dummy".into()),
+            pathname: Some(format!("-{pathname}")),
+            ..Default::default()
+        },
+        options,
+    )?;
+    opaque.pathname.pattern_string.remove(0);
+    opaque.pathname.regexp_string.remove(1);
+    compiled.pathname = opaque.pathname;
+    compiled.has_regexp_groups |= opaque.has_regexp_groups;
+    Ok(compiled)
 }
 
 fn pattern<'s>(
@@ -292,11 +316,7 @@ fn pattern<'s>(
             regex_syntax: RegexSyntax::EcmaScript,
             ignore_case: args.get(4).is_true(),
         };
-        let compiled = init.and_then(|mut init| {
-            resolve_pattern_pathname(&mut init);
-            use_opaque_pattern_pathname(&mut init, &options)?;
-            quirks::parse_pattern::<PatternRegexp>(init, options)
-        });
+        let compiled = init.and_then(|init| compile_pattern(init, options));
         let Ok(compiled) = compiled else {
             return Some(v8::null(scope).into());
         };
