@@ -3566,6 +3566,13 @@ fn wintertc_url_interfaces() {
       assert.strictEqual(pattern.test('https://example.org/docs/abc'), false);
       const custom = new URLPattern({ protocol: 'custom', pathname: '/:id' });
       assert.deepStrictEqual(custom.exec('custom:/a/b').pathname.groups, { id: 'a/b' });
+      const customRegexp = new URLPattern({ protocol: 'custom', pathname: '/:id(.+?)' });
+      assert.strictEqual(customRegexp.pathname, '/:id(.+?)');
+      assert.strictEqual(customRegexp.hasRegExpGroups, true);
+      assert.deepStrictEqual(customRegexp.exec('custom:/a/b').pathname.groups, { id: 'a/b' });
+      const customWildcard = new URLPattern({ protocol: 'custom', pathname: '/:id([^]+?)' });
+      assert.strictEqual(customWildcard.pathname, '/:id');
+      assert.strictEqual(customWildcard.hasRegExpGroups, false);
       assert.strictEqual(new URLPattern({ protocol: '(custom|https)', pathname: '/:id' })
         .test('custom:/a/b'), false);
       for (const relative of [

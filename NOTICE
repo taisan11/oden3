@@ -49,3 +49,10 @@ CommonJS export lexer
 oden3 bundles the JavaScript lexer from cjs-module-lexer 2.2.0
 (https://github.com/nodejs/cjs-module-lexer, MIT license) via npm build
 dependencies.
+
+URLPattern
+==========
+
+src/vendor/urlpattern contains rust-urlpattern 0.6.0
+(https://github.com/denoland/rust-urlpattern), with the spec's ECMAScript
+segment wildcard restored. Its MIT license is in that directory.
