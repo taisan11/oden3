@@ -451,7 +451,7 @@
           for (let i = 0; i < pairs.length; i++) {
             if (pairs[i][0] === 'content-type') { hasType = true; break; }
           }
-          if (!hasType) pairs.push(['content-type', type]);
+          if (!hasType) pairs.push(['content-type', typeof body === 'string' ? type : headerValue(type)]);
         }
       } else {
         attach(this, null);
