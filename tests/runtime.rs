@@ -527,6 +527,163 @@ setTimeout(async () => {
 }
 
 #[test]
+fn web_message_ports_share_node_channels_and_transfer_queued_messages() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const workerThreads = require('node:worker_threads');
+assert.strictEqual(MessageChannel, workerThreads.MessageChannel);
+assert.strictEqual(MessagePort, workerThreads.MessagePort);
+assert.throws(() => new MessagePort(), TypeError);
+assert.throws(() => new MessageEvent(), TypeError);
+const watchdog = setTimeout(() => { throw new Error('message was not delivered'); }, 2000);
+
+(async () => {
+  const outer = new MessageChannel();
+  const inner = new MessageChannel();
+  assert.ok(outer.port1 instanceof EventTarget);
+  const initPorts = [inner.port1];
+  const custom = new MessageEvent('test', {
+    data: 42, origin: 'https://example.com', lastEventId: 'id', source: inner.port1, ports: initPorts,
+  });
+  initPorts.length = 0;
+  assert.ok(custom instanceof Event);
+  assert.deepEqual([custom.type, custom.data, custom.origin, custom.lastEventId, custom.source, custom.isTrusted],
+    ['test', 42, 'https://example.com', 'id', inner.port1, false]);
+  assert.deepEqual(custom.ports, [inner.port1]);
+  assert.ok(Object.isFrozen(custom.ports));
+  const defaultEvent = new MessageEvent('message');
+  assert.deepEqual([defaultEvent.data, defaultEvent.origin, defaultEvent.lastEventId, defaultEvent.source, defaultEvent.ports],
+    [null, '', '', null, []]);
+  assert.throws(() => new MessageEvent('test', { ports: [{}] }), TypeError);
+
+  assert.throws(() => outer.port1.postMessage({}, [outer.port1]), { name: 'DataCloneError' });
+  inner.port2.postMessage('queued before transfer');
+  const buffer = new Uint8Array([42]).buffer;
+  let delivered = false;
+  const message = new Promise(resolve => outer.port2.addEventListener('message', event => {
+    delivered = true;
+    resolve(event);
+  }, { once: true }));
+  outer.port1.postMessage({ port: inner.port1, again: inner.port1, buffer }, {
+    transfer: [inner.port1, buffer],
+  });
+  assert.equal(buffer.byteLength, 0);
+  assert.throws(() => structuredClone(inner.port1, { transfer: [inner.port1] }), { name: 'DataCloneError' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(delivered, false);
+  outer.port2.start();
+  const event = await message;
+  assert.ok(event instanceof MessageEvent);
+  assert.strictEqual(event.target, outer.port2);
+  assert.equal(event.isTrusted, true);
+  assert.equal(event.origin, '');
+  assert.deepEqual(new Uint8Array(event.data.buffer), Uint8Array.of(42));
+  const [moved] = event.ports;
+  assert.ok(moved instanceof MessagePort);
+  assert.notStrictEqual(moved, inner.port1);
+  assert.strictEqual(moved, event.data.port);
+  assert.strictEqual(moved, event.data.again);
+  const queued = await new Promise(resolve => { moved.onmessage = resolve; });
+  assert.equal(queued.data, 'queued before transfer');
+  const nodeMessage = once(inner.port2, 'message');
+  moved.postMessage('node listener', []);
+  assert.deepEqual(await nodeMessage, ['node listener']);
+
+  const extra = new MessageChannel();
+  const undefinedMessage = new Promise(resolve => { outer.port2.onmessage = resolve; });
+  outer.port1.postMessage(undefined, [extra.port1]);
+  const received = await undefinedMessage;
+  assert.strictEqual(received.data, undefined);
+  assert.equal(received.ports.length, 1);
+  assert.ok(Object.isFrozen(received.ports));
+  const viaExtraPort = once(extra.port2, 'message');
+  received.ports[0].postMessage('port not listed in data');
+  assert.deepEqual(await viaExtraPort, ['port not listed in data']);
+
+  const closed = once(outer.port2, 'close');
+  outer.port1.close();
+  await closed;
+  outer.port2.close();
+  moved.close();
+  inner.port2.close();
+  received.ports[0].close();
+  extra.port2.close();
+  clearTimeout(watchdog);
+  console.log('messages and transferred ports delivered');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output), "messages and transferred ports delivered\n");
+}
+
+#[test]
+fn structured_clone_preserves_web_objects_and_transfer_failures() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+(async () => {
+  const blob = new Blob(['hello'], { type: 'TEXT/PLAIN' });
+  const file = new File([blob], 'hello.txt', { type: blob.type, lastModified: 1234 });
+  const failure = new DOMException('not found', 'NotFoundError');
+  const quota = new QuotaExceededError('too much', { quota: 42, requested: 50 });
+  const date = new Date(1234);
+  const err = new TypeError('invalid', { cause: failure });
+  const shared = new SharedArrayBuffer(2);
+  const input = { values: new Map([[blob, file], [failure, new Set([blob, file, quota])]]),
+    blob, file, failure, quota, date, pattern: /a+/gi, err, shared, view: new Uint8Array(shared) };
+  input.self = input;
+  file.extra = 'not part of a File';
+  const copy = structuredClone(input);
+  assert.strictEqual(copy.self, copy);
+  assert.notStrictEqual(copy.blob, blob);
+  assert.ok(copy.blob instanceof Blob);
+  assert.ok(copy.file instanceof File);
+  assert.ok(copy.failure instanceof DOMException);
+  assert.ok(copy.quota instanceof QuotaExceededError);
+  assert.strictEqual(copy.values.get(copy.blob), copy.file);
+  assert.deepEqual([...copy.values.get(copy.failure)], [copy.blob, copy.file, copy.quota]);
+  assert.equal(await copy.blob.text(), 'hello');
+  assert.equal(await copy.file.text(), 'hello');
+  assert.deepEqual([copy.file.name, copy.file.type, copy.file.lastModified, copy.file.extra],
+    ['hello.txt', 'text/plain', 1234, undefined]);
+  assert.deepEqual([copy.failure.name, copy.failure.message, copy.failure.code], ['NotFoundError', 'not found', 8]);
+  assert.deepEqual([copy.quota.message, copy.quota.quota, copy.quota.requested], ['too much', 42, 50]);
+  assert.deepEqual(copy.date, date);
+  assert.deepEqual(copy.pattern, input.pattern);
+  assert.ok(copy.err instanceof TypeError);
+  assert.strictEqual(copy.err.cause, copy.failure);
+  assert.notStrictEqual(copy.shared, shared);
+  assert.strictEqual(copy.view.buffer, copy.shared);
+  copy.view[1] = 42;
+  assert.equal(input.view[1], 42);
+
+  const { port1, port2 } = new MessageChannel();
+  const buffer = new ArrayBuffer(2);
+  assert.throws(() => structuredClone(), TypeError);
+  assert.throws(() => structuredClone(port1), { name: 'DataCloneError' });
+  assert.throws(() => structuredClone({}, { transfer: [port1, port1] }), { name: 'DataCloneError' });
+  assert.throws(() => structuredClone({}, { transfer: [buffer, blob] }), { name: 'DataCloneError' });
+  assert.throws(() => structuredClone({ port1, fn() {} }, { transfer: [port1, buffer] }), { name: 'DataCloneError' });
+  assert.equal(buffer.byteLength, 2);
+  const moved = structuredClone(port1, { transfer: [port1] });
+  assert.ok(moved instanceof MessagePort);
+  const watchdog = setTimeout(() => { throw new Error('cloned port did not work'); }, 2000);
+  const reply = new Promise(resolve => { moved.onmessage = resolve; });
+  port2.postMessage(42);
+  assert.equal((await reply).data, 42);
+  moved.close();
+  port2.close();
+  clearTimeout(watchdog);
+  console.log('Web objects cloned and transfers validated');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output), "Web objects cloned and transfers validated\n");
+}
+
+#[test]
 fn watch_file_reports_current_and_previous_stats() {
     let fixture = Fixture::new();
     fixture.check(
