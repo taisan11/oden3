@@ -1035,14 +1035,6 @@
       this._ready = Promise.resolve(id);
     }
 
-    async *[Symbol.asyncIterator]() {
-      try {
-        yield* this.iterator({ destroyOnReturn: false });
-      } finally {
-        if (!this.readableEnded) this.destroy();
-      }
-    }
-
     _read() {
       this._wanted = true;
       this._pump();
@@ -1384,6 +1376,7 @@
       this.trailers = Object.create(null);
       this.rawTrailers = [];
       this.complete = false;
+      this.on('error', () => {});
       stream.on('readable', () => this._pull());
       stream.on('end', () => { this.complete = true; this.push(null); });
       stream.on('trailers', (trailers, _, raw) => { this.trailers = trailers; this.rawTrailers = raw; });
@@ -1391,7 +1384,7 @@
         if (this.complete || this.aborted) return;
         this.aborted = true;
         this.emit('aborted');
-        this.destroy();
+        this.destroy(error('ERR_STREAM_PREMATURE_CLOSE', 'Premature close'));
       };
       stream.on('aborted', abort);
       stream.on('close', abort);

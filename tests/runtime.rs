@@ -252,7 +252,8 @@ let started, finished;
 const reading = new Promise(resolve => { started = resolve; });
 const handled = new Promise(resolve => { finished = resolve; });
 const server = h2.createServer(async (req) => {
-  const closed = once(req, 'close');
+  const closed = new Promise(resolve => req.once('close', resolve));
+  const failed = once(req, 'error');
   let aborted = 0;
   req.on('aborted', () => { aborted++; });
   try {
@@ -262,6 +263,7 @@ const server = h2.createServer(async (req) => {
     assert.equal(err.code, 'ERR_STREAM_PREMATURE_CLOSE');
   }
   await closed;
+  assert.equal((await failed)[0].code, 'ERR_STREAM_PREMATURE_CLOSE');
   assert.equal(aborted, 1);
   assert.equal(req.complete, false);
   finished();
