@@ -25,27 +25,34 @@ node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	behavior-mism
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
-node	node/parallel/test-module-children.js	missing-fixture	exit status: 1
-node	node/parallel/test-module-circular-dependency-warning.js	behavior-mismatch	called 0 times; expected 3
+node	node/parallel/test-module-children.js	deprecated-builtin	Cannot find module 'sys'
 node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-loading-deprecated.js	missing-fixture	Error: Cannot find module '../fixtures/packages/missing-main'
-node	node/parallel/test-module-loading-error.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/module-loading-error.node' from
-node	node/parallel/test-module-loading-globalpaths.js	upstream-harness	Error: Cannot find module '../common/shared-lib-util' from
-node	node/parallel/test-module-main-extension-lookup.js	missing-fixture	oden3: No such file or directory
-node	node/parallel/test-module-main-fail.js	missing-fixture	oden3: No such file or directory
-node	node/parallel/test-module-main-preserve-symlinks-fail.js	behavior-mismatch	AssertionError: null == true
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
 node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	AssertionError: <ref *1> {
 node	node/parallel/test-module-parent-setter-deprecation.js	behavior-mismatch	called 0 times; expected 1
-node	node/parallel/test-module-prototype-mutation.js	missing-fixture	/node/fixtures/es-module-specifiers/node_modules/no-main-field' from
 node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
-node	node/parallel/test-module-run-main-monkey-patch.js	behavior-mismatch	AssertionError: 1 strictEqual 0
 node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
 node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
-node	node/parallel/test-module-symlinked-peer-modules.js	behavior-mismatch	Error: Cannot find module 'moduleB' from
 node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
+<<<<<<< HEAD
 node	node/parallel/test-module-wrap.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-module-wrapper.js	missing-fixture	oden3: No such file or directory
+||||||| parent of 58d74782 (Improve Node CommonJS module compatibility)
+node	node/parallel/test-module-wrap.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-module-wrapper.js	missing-fixture	oden3: No such file or directory
+node	node/parallel/test-os-checked-function.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-os-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError: 1 strictEqual 0
+node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
+node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
+=======
+node	node/parallel/test-os-checked-function.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-os-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
+node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError: 1 strictEqual 0
+node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
+node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
+>>>>>>> 58d74782 (Improve Node CommonJS module compatibility)
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
@@ -64,22 +71,27 @@ node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot f
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
-node	node/parallel/test-require-cache.js	missing-fixture	Error: Cannot find module '../fixtures/semicolon' from
-node	node/parallel/test-require-delete-array-iterator.js	upstream-harness	Cannot import module '../fixtures/es-modules/test-esm-ok.mjs'
-node	node/parallel/test-require-exceptions.js	missing-fixture	AssertionError: Error: Cannot find module
-node	node/parallel/test-require-extension-over-directory.js	behavior-mismatch	AssertionError: test-require-extension-over-directory failed to import fixture requirements
-node	node/parallel/test-require-extensions-main.js	missing-fixture	exit status: 1
-node	node/parallel/test-require-extensions-same-filename-as-dir-trailing-slash.js	missing-fixture	exit status: 1
-node	node/parallel/test-require-extensions-same-filename-as-dir.js	missing-fixture	exit status: 1
-node	node/parallel/test-require-invalid-main-no-exports.js	missing-fixture	oden3: No such file or directory
-node	node/parallel/test-require-json.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
+<<<<<<< HEAD
 node	node/parallel/test-require-mjs.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/es-modules/test-esm-ok.mjs' from
 node	node/parallel/test-require-node-prefix.js	behavior-mismatch	AssertionError: {
 node	node/parallel/test-require-resolve-invalid-paths.js	missing-fixture	AssertionError: Error: Cannot find module '.' from
 node	node/parallel/test-require-resolve-opts-paths-relative.js	behavior-mismatch	Error: Cannot find module '.' from
 node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
 node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
+||||||| parent of 58d74782 (Improve Node CommonJS module compatibility)
+node	node/parallel/test-require-mjs.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/es-modules/test-esm-ok.mjs' from
+node	node/parallel/test-require-node-prefix.js	behavior-mismatch	AssertionError: {
+node	node/parallel/test-require-resolve-invalid-paths.js	missing-fixture	AssertionError: Error: Cannot find module '.' from
+node	node/parallel/test-require-resolve-opts-paths-relative.js	behavior-mismatch	Error: Cannot find module '.' from
+node	node/parallel/test-require-resolve.js	missing-fixture	exit status: 1
+node	node/parallel/test-require-symlink.js	upstream-harness	TypeError: common.canCreateSymLink is not a function
+node	node/parallel/test-timers-active.js	behavior-mismatch	AssertionError: undefined == true
+node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+=======
+node	node/parallel/test-timers-active.js	behavior-mismatch	AssertionError: undefined == true
+node	node/parallel/test-timers-immediate-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
+>>>>>>> 58d74782 (Improve Node CommonJS module compatibility)
 node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	AssertionError: 0 strictEqual 1
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
 node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	AssertionError: undefined strictEqual

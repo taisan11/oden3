@@ -91,10 +91,18 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             opts.exec_argv.push(text.into_owned());
         } else if matches!(
             text.as_ref(),
-            "--use-env-proxy" | "--no-use-env-proxy" | "--pending-deprecation"
+            "--use-env-proxy" | "--no-use-env-proxy" | "--pending-deprecation" | "--preserve-symlinks"
         ) || text.starts_with("--title=")
             || text.starts_with("--redirect-warnings=")
         {
+            opts.exec_argv.push(text.into_owned());
+        } else if text == "-r" || text == "--require" {
+            let Some(module) = args.next() else {
+                return Err(format!("{text} requires an argument"));
+            };
+            opts.exec_argv.push(text.into_owned());
+            opts.exec_argv.push(module.to_string_lossy().into_owned());
+        } else if text.starts_with("--require=") {
             opts.exec_argv.push(text.into_owned());
         } else if matches!(text.as_ref(), "--title" | "--redirect-warnings") {
             let Some(value) = args
@@ -351,7 +359,14 @@ fn main() -> ExitCode {
         let script = if script.to_str().is_some_and(is_test_cli) {
             script.into()
         } else {
-            match std::path::absolute(script).and_then(|path| canonical_path(&path)) {
+            let looks_like_flag = script.to_str().is_some_and(|script| script.starts_with('-'));
+            match std::path::absolute(script).and_then(|path| {
+                if looks_like_flag {
+                    canonical_path(&path)
+                } else {
+                    Ok(path)
+                }
+            }) {
                 Ok(script) => script,
                 Err(error) => {
                     eprintln!("oden3: {error}");
@@ -428,6 +443,9 @@ fn run(
     let http = run_script(scope, runtime_js!("http.js"), "oden3:http")?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let addon_loader = v8::Function::new(scope, builtins::napi::open_addon)?;
+    let has_preloads = exec_args
+        .iter()
+        .any(|arg| arg == "-r" || arg == "--require" || arg.starts_with("--require="));
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
     let exec_args: Vec<_> = exec_args.iter().map(|arg| js_string(scope, arg)).collect();
@@ -463,6 +481,10 @@ fn run(
         let preload = js_string(scope, &preload.to_string_lossy());
         step.call(scope, nil, &[operation, preload])?;
     }
+    if has_preloads {
+        let operation = js_string(scope, "requirePreloads");
+        step.call(scope, nil, &[operation])?;
+    }
     let entry_promise = if let Some(code) = eval_code {
         let operation = js_string(scope, "eval");
         let code = js_string(scope, code);
@@ -473,6 +495,18 @@ fn run(
     } else if scope.get_slot::<Runtime>()?.is_main_thread && is_test_cli(entry) {
         let op = js_string(scope, "testCLI");
         Some(Local::<v8::Promise>::try_from(step.call(scope, nil, &[op])?).ok()?)
+    } else if scope.get_slot::<Runtime>()?.is_main_thread {
+        let op = js_string(scope, "resolveEntry");
+        let entry = step.call(scope, nil, &[op])?.to_rust_string_lossy(scope);
+        if esm::is_module(scope, &entry)? {
+            Some(esm::run_entry(scope, &entry)?)
+        } else {
+            let op = js_string(scope, "entry");
+            if let Some(status) = run_commonjs_entry(scope, step, nil, &[op]) {
+                return status;
+            }
+            None
+        }
     } else if esm::is_module(scope, entry)? {
         Some(esm::run_entry(scope, entry)?)
     } else {

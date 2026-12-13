@@ -70,7 +70,7 @@
 
   function flushDestroy() {
     const batch = destroyed.splice(0);
-    for (const record of batch) emit('destroy', record);
+    for (let i = 0; i < batch.length; i++) emit('destroy', batch[i]);
     return !!batch.length;
   }
 

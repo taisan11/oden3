@@ -1432,7 +1432,8 @@
         throw Object.assign(new Error('Unhandled error. (' + description + ')'),
           { code: 'ERR_UNHANDLED_ERROR', context });
       }
-      for (const fn of listeners) {
+      for (let i = 0; i < listeners.length; i++) {
+        const fn = listeners[i];
         const result = Reflect.apply(fn, this, args);
         if (result != null && this[captureRejections]) captureListenerRejection(this, result, name, args);
       }
