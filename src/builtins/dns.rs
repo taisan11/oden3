@@ -64,21 +64,12 @@ impl DnsError {
 }
 
 enum Record {
-    A {
-        address: String,
-        ttl: u32,
-    },
-    Aaaa {
-        address: String,
-        ttl: u32,
-    },
+    A { address: String, ttl: u32 },
+    Aaaa { address: String, ttl: u32 },
     Cname(String),
     Ns(String),
     Ptr(String),
-    Mx {
-        exchange: String,
-        priority: u16,
-    },
+    Mx { exchange: String, priority: u16 },
     Txt(Vec<String>),
     Soa {
         nsname: String,
@@ -485,66 +476,22 @@ fn parse_response(
     hostname: &str,
 ) -> Result<Vec<Record>, DnsError> {
     if packet.len() < 12 {
-        return Err(DnsError::new(
-            "EBADRESP",
-            syscall,
-            Some(hostname.to_string()),
-        ));
+        return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
     }
     let id = u16::from_be_bytes([packet[0], packet[1]]);
     if id != expected_id {
-        return Err(DnsError::new(
-            "EBADRESP",
-            syscall,
-            Some(hostname.to_string()),
-        ));
+        return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
     }
     let flags = u16::from_be_bytes([packet[2], packet[3]]);
     let rcode = flags & 0x000F;
     match rcode {
         0 => {}
-        1 => {
-            return Err(DnsError::new(
-                "EFORMERR",
-                syscall,
-                Some(hostname.to_string()),
-            ));
-        }
-        2 => {
-            return Err(DnsError::new(
-                "ESERVFAIL",
-                syscall,
-                Some(hostname.to_string()),
-            ));
-        }
-        3 => {
-            return Err(DnsError::new(
-                "ENOTFOUND",
-                syscall,
-                Some(hostname.to_string()),
-            ));
-        }
-        4 => {
-            return Err(DnsError::new(
-                "ENOTIMP",
-                syscall,
-                Some(hostname.to_string()),
-            ));
-        }
-        5 => {
-            return Err(DnsError::new(
-                "EREFUSED",
-                syscall,
-                Some(hostname.to_string()),
-            ));
-        }
-        _ => {
-            return Err(DnsError::new(
-                "EBADRESP",
-                syscall,
-                Some(hostname.to_string()),
-            ));
-        }
+        1 => return Err(DnsError::new("EFORMERR", syscall, Some(hostname.to_string()))),
+        2 => return Err(DnsError::new("ESERVFAIL", syscall, Some(hostname.to_string()))),
+        3 => return Err(DnsError::new("ENOTFOUND", syscall, Some(hostname.to_string()))),
+        4 => return Err(DnsError::new("ENOTIMP", syscall, Some(hostname.to_string()))),
+        5 => return Err(DnsError::new("EREFUSED", syscall, Some(hostname.to_string()))),
+        _ => return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string()))),
     }
 
     let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
@@ -555,11 +502,7 @@ fn parse_response(
         let (_, next) = read_name(packet, offset)
             .map_err(|_| DnsError::new("EBADRESP", syscall, Some(hostname.to_string())))?;
         if next + 4 > packet.len() {
-            return Err(DnsError::new(
-                "EBADRESP",
-                syscall,
-                Some(hostname.to_string()),
-            ));
+            return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
         }
         offset = next + 4;
     }
@@ -569,11 +512,7 @@ fn parse_response(
         let (_, next) = read_name(packet, offset)
             .map_err(|_| DnsError::new("EBADRESP", syscall, Some(hostname.to_string())))?;
         if next + 10 > packet.len() {
-            return Err(DnsError::new(
-                "EBADRESP",
-                syscall,
-                Some(hostname.to_string()),
-            ));
+            return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
         }
         let rtype = u16::from_be_bytes([packet[next], packet[next + 1]]);
         let _rclass = u16::from_be_bytes([packet[next + 2], packet[next + 3]]);
@@ -587,11 +526,7 @@ fn parse_response(
         let rdata_start = next + 10;
         let rdata_end = rdata_start + rdlen;
         if rdata_end > packet.len() {
-            return Err(DnsError::new(
-                "EBADRESP",
-                syscall,
-                Some(hostname.to_string()),
-            ));
+            return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
         }
         offset = rdata_end;
 
@@ -702,7 +637,8 @@ fn parse_response(
             }
             33 if rdlen >= 6 => {
                 let priority = u16::from_be_bytes([packet[rdata_start], packet[rdata_start + 1]]);
-                let weight = u16::from_be_bytes([packet[rdata_start + 2], packet[rdata_start + 3]]);
+                let weight =
+                    u16::from_be_bytes([packet[rdata_start + 2], packet[rdata_start + 3]]);
                 let port = u16::from_be_bytes([packet[rdata_start + 4], packet[rdata_start + 5]]);
                 if let Ok((name, _)) = read_name(packet, rdata_start + 6) {
                     records.push(Record::Srv {
@@ -745,8 +681,7 @@ fn parse_response(
                 let tag_len = packet[rdata_start + 1] as usize;
                 let tag_end = rdata_start + 2 + tag_len;
                 if tag_end <= rdata_end {
-                    let tag =
-                        String::from_utf8_lossy(&packet[rdata_start + 2..tag_end]).into_owned();
+                    let tag = String::from_utf8_lossy(&packet[rdata_start + 2..tag_end]).into_owned();
                     let value = String::from_utf8_lossy(&packet[tag_end..rdata_end]).into_owned();
                     records.push(Record::Caa {
                         critical,
@@ -760,11 +695,7 @@ fn parse_response(
     }
 
     if records.is_empty() {
-        return Err(DnsError::new(
-            "ENODATA",
-            syscall,
-            Some(hostname.to_string()),
-        ));
+        return Err(DnsError::new("ENODATA", syscall, Some(hostname.to_string())));
     }
     Ok(records)
 }
@@ -1054,8 +985,7 @@ pub fn dispatch<'s>(
         "constants" => {
             let obj = v8::Object::new(scope);
             #[cfg(unix)]
-            let (addrconfig, v4mapped, all) =
-                (libc::AI_ADDRCONFIG, libc::AI_V4MAPPED, libc::AI_ALL);
+            let (addrconfig, v4mapped, all) = (libc::AI_ADDRCONFIG, libc::AI_V4MAPPED, libc::AI_ALL);
             #[cfg(not(unix))]
             let (addrconfig, v4mapped, all) = (0, 0, 0);
             for (name, val) in [
@@ -1087,10 +1017,8 @@ pub fn dispatch<'s>(
                 global,
                 async move {
                     let _permit = sem.acquire_owned().await;
-                    match tokio::task::spawn_blocking(move || {
-                        do_lookup(hostname, family, hints, order)
-                    })
-                    .await
+                    match tokio::task::spawn_blocking(move || do_lookup(hostname, family, hints, order))
+                        .await
                     {
                         Ok(res) => res,
                         Err(_) => Err(DnsError::new("EAI_FAIL", "getaddrinfo", None)),
@@ -1127,8 +1055,7 @@ pub fn dispatch<'s>(
                 global,
                 async move {
                     let _permit = sem.acquire_owned().await;
-                    match tokio::task::spawn_blocking(move || do_lookup_service(address, port))
-                        .await
+                    match tokio::task::spawn_blocking(move || do_lookup_service(address, port)).await
                     {
                         Ok(res) => res,
                         Err(_) => Err(DnsError::new("EAI_FAIL", "getnameinfo", None)),
