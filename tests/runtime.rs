@@ -8244,6 +8244,9 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.match(inspect(custom, { customInspect: false }), /Function/);
         assert.strictEqual(inspect({ [inspect.custom]: () => ({ shown: true }) }), '{ shown: true }');
         assert.strictEqual(inspect({ [inspect.custom]: () => undefined }), 'undefined');
+        assert.strictEqual(inspect(new Proxy({ x: 5 }, {
+          get() { throw Error('unexpected property read'); },
+        })), '{ x: 5 }');
         bytes[inspect.custom] = () => 'custom buffer';
         assert.strictEqual(inspect(bytes), 'custom buffer');
         assert.strictEqual(bytes.inspect(), '<Buffer 00 01 ff>');

@@ -138,7 +138,7 @@ impl<'s> Inspector<'s> {
                     .collect(),
             );
         }
-        if item.is_object() && self.active.len() < 512 && self.remaining != 0 {
+        if item.is_object() && !item.is_proxy() && self.active.len() < 512 && self.remaining != 0 {
             let op = v8::Integer::new(scope, 2).into();
             let depth = v8::Number::new(scope, self.depth - level as f64).into();
             let custom = call(scope, self.adapt, &[op, item, depth])?;
