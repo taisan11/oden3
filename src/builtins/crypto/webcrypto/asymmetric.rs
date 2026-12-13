@@ -126,6 +126,7 @@ impl Key {
     fn ec_pkcs8(&self) -> Option<Vec<u8>> {
         let mut pkcs8 = MaybeUninit::uninit();
         let mut algorithm = MaybeUninit::uninit();
+        let mut algorithm_oid = MaybeUninit::uninit();
         let mut private_key = MaybeUninit::uninit();
         // SAFETY: The parsed EC key owns the borrowed group. Each child
         // builder is initialized by CBB_add_asn1 before being used.
@@ -136,14 +137,16 @@ impl Key {
             }
             let pkcs8 = pkcs8.as_mut_ptr();
             let algorithm = algorithm.as_mut_ptr();
+            let algorithm_oid = algorithm_oid.as_mut_ptr();
             let private_key = private_key.as_mut_ptr();
             let oid = c"1.2.840.10045.2.1";
             i32::from(
                 lc::CBB_add_asn1(out, pkcs8, lc::CBS_ASN1_SEQUENCE as u32) == 1
                     && lc::CBB_add_asn1_uint64(pkcs8, 0) == 1
                     && lc::CBB_add_asn1(pkcs8, algorithm, lc::CBS_ASN1_SEQUENCE as u32) == 1
+                    && lc::CBB_add_asn1(algorithm, algorithm_oid, lc::CBS_ASN1_OBJECT as u32) == 1
                     && lc::CBB_add_asn1_oid_from_text(
-                        algorithm,
+                        algorithm_oid,
                         oid.as_ptr(),
                         oid.to_bytes().len(),
                     ) == 1
@@ -201,7 +204,7 @@ pub(super) fn generate(name: &str, parameter: &str, bits: u32, exponent: &[u8]) 
             return None;
         }
         if kind == lc::EVP_PKEY_RSA {
-            if bits % 128 != 0
+            if !bits.is_multiple_of(128)
                 || exponent.last()? & 1 == 0
                 || exponent
                     .iter()
