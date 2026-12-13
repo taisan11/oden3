@@ -1728,6 +1728,35 @@ fn http_server_closes_after_final_response_with_half_open_client() {
 }
 
 #[test]
+fn http_server_upgrade_data_listener_receives_later_data() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('upgraded socket did not receive data'); }, 3000);
+        const server = http.createServer();
+        server.on('upgrade', (req, socket, head) => {
+          assert.equal(req.url, '/upgrade');
+          assert.equal(head.toString(), 'initial');
+          socket.once('data', (data) => {
+            assert.equal(data.toString(), 'later');
+            socket.end();
+          });
+          socket.write('ready');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: example\r\n\r\ninitial',
+          ));
+          client.once('data', () => client.write('later'));
+          client.once('end', () => server.close(() => clearTimeout(deadline)));
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_drains_upload_after_early_final_response() {
     Fixture::new().check(
         r#"

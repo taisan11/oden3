@@ -454,7 +454,7 @@
             leaveIdle();
             const req = Object.assign(new IncomingMessage(socket, headers, rawHeaders), { method, url, httpVersion: version });
             if (method === 'CONNECT' || (headers.upgrade && this.listenerCount('upgrade'))) {
-              socket.pause();
+              socket.readableFlowing = null;
               if (!this.emit(method === 'CONNECT' ? 'connect' : 'upgrade', req, socket, head)) socket.destroy();
               return;
             }
