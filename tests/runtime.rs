@@ -6192,6 +6192,49 @@ fn package_script_receives_signals_at_the_runner_pid() {
 }
 
 #[test]
+fn abort_signal_timeout_ignores_weak_listeners_when_tracking_refs() {
+    let f = Fixture::new();
+    f.write(
+        "main.cjs",
+        r#"
+        const { kWeakHandler } = require('internal/event_target');
+        const [kind, mode] = process.argv.slice(2);
+        const source = AbortSignal.timeout(mode === 'strong' ? 10 : 1000);
+        const signal = kind === 'dependent' ? AbortSignal.any([source]) : source;
+        const owner = {};
+        if (mode !== 'empty') {
+          signal.addEventListener('abort', () => {}, { [kWeakHandler]: owner });
+        }
+        const strong = () => console.log('strong listener fired');
+        if (mode === 'strong' || mode === 'removed') {
+          signal.addEventListener('abort', strong);
+        }
+        if (mode === 'removed') signal.removeEventListener('abort', strong);
+        process.on('exit', () => {
+          console.log(signal.aborted);
+          void owner;
+        });
+        "#,
+    );
+    for kind in ["direct", "dependent"] {
+        for (mode, expected) in [
+            ("empty", "false\n"),
+            ("weak", "false\n"),
+            ("strong", "strong listener fired\ntrue\n"),
+            ("removed", "false\n"),
+        ] {
+            let output = f.run(&["--expose-internals", "main.cjs", kind, mode]);
+            assert!(
+                output.status.success(),
+                "{kind}/{mode}: {}",
+                stderr(&output)
+            );
+            assert_eq!(stdout(&output), expected, "{kind}/{mode}");
+        }
+    }
+}
+
+#[test]
 fn node_event_target_emits_custom_events_for_web_listeners() {
     let f = Fixture::new();
     let output = f.run(&[

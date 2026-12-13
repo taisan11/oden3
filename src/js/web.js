@@ -753,15 +753,17 @@
           dispatchTrustedEvent(affected, new Event('abort'));
         }
       };
+      const hasAbortConsumers = (signal) =>
+        signal.#steps.size > 0 || signal[kEvents].get('abort')?.some((record) => !record.owner);
       syncAbortTimerRef = (signal) => {
         const targets = signal.#sources ?? [signal];
         for (const source of targets) {
           if (!source.#timer) continue;
-          let active = eventListeners(source, 'abort').length > 0 || source.#steps.size > 0;
+          let active = hasAbortConsumers(source);
           if (!active) {
             for (const weak of source.#dependents) {
               const dep = weak.deref();
-              if (dep && (eventListeners(dep, 'abort').length > 0 || dep.#steps.size > 0)) {
+              if (dep && hasAbortConsumers(dep)) {
                 active = true;
                 break;
               }
