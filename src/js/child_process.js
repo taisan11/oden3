@@ -15,6 +15,9 @@
     const modes = options.stdio ?? 'pipe';
     const stdio = Array.from({ length: 3 }, (_, i) => {
       const mode = (Array.isArray(modes) ? modes[i] : modes) ?? 'pipe';
+      if (typeof mode === 'number' && Number.isInteger(mode) && mode >= 0) {
+        return mode;
+      }
       if (mode !== 'pipe' && mode !== 'inherit' && mode !== 'ignore') {
         throw new TypeError('Only pipe, inherit and ignore stdio are supported');
       }

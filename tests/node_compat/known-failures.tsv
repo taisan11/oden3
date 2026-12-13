@@ -33,17 +33,11 @@ node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	behavi
 node	node/parallel/test-events-customevent.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-fs-append-file-sync.js	missing-fixture	TypeError: The "data" argument must be of type string or an instance of Buffer, TypedArray, or DataView. Received undefined
 node	node/parallel/test-fs-existssync-memleak-longpath.js	missing-fixture	Error: Cannot find module '../common/gc' from
-node	node/parallel/test-fs-read-file-sync.js	behavior-mismatch	Error: ENOENT: No such file or directory (os error 2),
 node	node/parallel/test-fs-readfilesync-enoent.js	platform-or-upstream-skip	Error: Upstream skipped: Windows specific test.
-node	node/parallel/test-fs-readfilesync-pipe-large.js	upstream-harness	TypeError: common.escapePOSIXShell is not a function or its return value is not iterable
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-fs-syncwritestream.js	missing-api	TypeError: Only pipe, inherit and ignore stdio are supported
-node	node/parallel/test-fs-watch-recursive-sync-write.js	upstream-harness	TypeError: common.platformTimeout is not a function
-node	node/parallel/test-fs-write-sync-optional-params.js	upstream-harness	TypeError: common.mustNotMutateObjectDeep is not a function
 node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-children.js	missing-fixture	exit status: 1
 node	node/parallel/test-module-circular-dependency-warning.js	upstream-harness	TypeError: common.expectWarning is not a function
@@ -72,9 +66,6 @@ node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError
 node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
 node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
-node	node/parallel/test-path-join.js	behavior-mismatch	AssertionError:
-node	node/parallel/test-path-normalize.js	behavior-mismatch	AssertionError: '??\\D:\\Test' strictEqual '.\\??\\D:\\Test
-node	node/parallel/test-path-resolve.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-process-beforeexit-throw-exit.js	behavior-mismatch	exit status: 1:
@@ -157,10 +148,8 @@ node	node/parallel/test-timers-ordering.js	missing-builtin-or-dependency	Error: 
 node	node/parallel/test-timers-process-tampering.js	upstream-harness	TypeError: common.allowGlobals is not a function
 node	node/parallel/test-timers-refresh.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/timers' from
 node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	AssertionError: undefined strictEqual
-node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js	missing-builtin-or-dependency	Error: Cannot find module '../common/countdown' from
 node	node/parallel/test-timers-timeout-promisified.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
-node	node/parallel/test-timers-unrefd-interval-still-fires.js	upstream-harness	TypeError: common.platformTimeout is not a function
 node	node/parallel/test-url-format.js	behavior-mismatch	AssertionError: wonky format
 node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/url' from
 node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function
@@ -197,12 +186,11 @@ direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use 
 bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/os/os.test.js	upstream-harness	Error: freemem: expect(...).toBeGreaterThan is not a function
 bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
-bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tests: dirname: path.win32.dirname: '\\\\unc\\share\\' strictEqual '\\\\unc\\share
+bun-esm	bun/path/browserify.test.js	upstream-harness	Error: browserify path tests: path.parse().name: Expected a string
 bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
 bun-esm	bun/path/extname.test.js	module-interop	Error: path.extname: general: __filename is not defined
 direct	bun/path/matches-glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/path/parse-format.test.js	behavior-mismatch	Error: path.parse: general: TypeError: The "pathObject" argument must be of type object
-bun-esm	bun/path/posix-relative-on-windows.test.js	upstream-harness	Error: path.posix.relative: test.skipIf is not a function
 bun-esm	bun/path/to-namespaced-path.test.js	module-interop	SyntaxError: The requested module './common/fixtures.js' does not provide an export named 'default
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/process/process-nexttick.test.js	upstream-harness	Async tests are not supported by this shim
@@ -220,12 +208,11 @@ bun-esm	bun/url/url-fileurltopath.test.js	upstream-harness	Error: url.fileURLToP
 bun-esm	bun/url/url-format-invalid-input.test.js	upstream-harness	Error: url.format: test.todo is not a function
 bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
 bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
-bun-esm	bun/url/url-null-char.test.js	upstream-harness	Error: URL: test.skip is not a function
 bun-esm	bun/url/url-parse-format.test.js	missing-api	Error: url.parse then url.format: url.parse: url.parse is not a function
 bun-esm	bun/url/url-parse-invalid-input.test.js	upstream-harness	Error: url.parse: test.todo is not a function
 direct	bun/url/url-parse-ipv6.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/url/url-parse-query.test.js	upstream-harness	Error: url.parse: test.todo is not a function
-bun-esm	bun/url/url-pathtofileurl.test.js	upstream-harness	Error: url.pathToFileURL: test.skipIf is not a function
+bun-esm	bun/url/url-pathtofileurl.test.js	upstream-harness	Error: url.pathToFileURL: test.todo is not a function
 bun-esm	bun/url/url-relative.test.js	missing-api	Error: url.resolveObject: source is false: url.resolveObject is not a function
 bun-esm	bun/url/url-revokeobjecturl.test.js	upstream-harness	TypeError: describe.todo is not a function
 direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
@@ -242,5 +229,5 @@ bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toS
 direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/test-util-types.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
-bun-esm	bun/util/util-promisify.test.js	upstream-harness	it.skip is not a function
+bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	Error: util.promisify: promisify.custom: double promisify:
 bun-esm	bun/util/util.test.js	missing-api	Error: util: inherits: util.inherits is not a function

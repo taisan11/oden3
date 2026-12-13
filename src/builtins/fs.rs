@@ -65,6 +65,15 @@ impl Files {
         }
     }
 
+    pub(crate) fn try_clone(&self, fd: u32) -> io::Result<File> {
+        self.handles
+            .get(&fd)
+            .ok_or_else(|| io::Error::from_raw_os_error(9))?
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .try_clone()
+    }
+
     fn insert(&mut self, file: File) -> u32 {
         let fd = self.next;
         self.next += 1;
@@ -654,7 +663,14 @@ pub fn dispatch<'s>(
     };
     let mode = if matches!(
         op.as_str(),
-        "open" | "writeFile" | "appendFile" | "mkdir" | "access" | "chmod" | "copyfile"
+        "open"
+            | "readFile"
+            | "writeFile"
+            | "appendFile"
+            | "mkdir"
+            | "access"
+            | "chmod"
+            | "copyfile"
     ) {
         args.get(5).uint32_value(scope)?
     } else {

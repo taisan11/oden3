@@ -20,12 +20,19 @@ pub struct Update {
     pub done: bool,
 }
 
+pub enum StdioConfig {
+    Pipe,
+    Inherit,
+    Ignore,
+    File(std::fs::File),
+}
+
 pub struct Options {
     pub file: String,
     pub args: Vec<String>,
     pub cwd: Option<String>,
     pub env: Vec<(String, String)>,
-    pub stdio: [String; 3],
+    pub stdio: [StdioConfig; 3],
     pub argv0: Option<String>,
 }
 
@@ -67,7 +74,7 @@ fn drain(pipe: &mut Option<Receiver<Vec<u8>>>) -> Vec<u8> {
 }
 
 impl Process {
-    pub fn start(options: &Options) -> io::Result<Self> {
+    pub fn start(options: Options) -> io::Result<Self> {
         let mut command = Command::new(&options.file);
         command
             .args(&options.args)
@@ -82,10 +89,11 @@ impl Process {
             #[cfg(not(unix))]
             let _ = argv0;
         }
-        let [stdin, stdout, stderr] = options.stdio.each_ref().map(|mode| match mode.as_str() {
-            "pipe" => Stdio::piped(),
-            "inherit" => Stdio::inherit(),
-            _ => Stdio::null(),
+        let [stdin, stdout, stderr] = options.stdio.map(|mode| match mode {
+            StdioConfig::Pipe => Stdio::piped(),
+            StdioConfig::Inherit => Stdio::inherit(),
+            StdioConfig::Ignore => Stdio::null(),
+            StdioConfig::File(file) => Stdio::from(file),
         });
         let mut child = command.stdin(stdin).stdout(stdout).stderr(stderr).spawn()?;
         let stdout = child.stdout.take().map(reader);
