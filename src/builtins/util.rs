@@ -83,6 +83,7 @@ struct Inspector<'s> {
     limit: Local<'s, Value>,
     width: f64,
     colors: bool,
+    show_proxy: bool,
     remaining: usize,
     active: Vec<Local<'s, Value>>,
     refs: Vec<Local<'s, Value>>,
@@ -110,8 +111,17 @@ impl<'s> Inspector<'s> {
         op: i32,
         item: Local<'s, Value>,
     ) -> Option<Local<'s, Value>> {
+        let native_name = if (op == 1 || op == 3)
+            && let Ok(object) = Local::<v8::Object>::try_from(item)
+            && object.get_prototype(scope)?.is_null()
+        {
+            let name = object.get_constructor_name().to_rust_string_lossy(scope);
+            js_string(scope, &name).into()
+        } else {
+            v8::undefined(scope).into()
+        };
         let op = v8::Integer::new(scope, op).into();
-        call(scope, self.adapt, &[op, item, self.limit])
+        call(scope, self.adapt, &[op, item, self.limit, native_name])
     }
 
     fn repr(
@@ -120,7 +130,29 @@ impl<'s> Inspector<'s> {
         item: Local<'s, Value>,
         level: usize,
     ) -> Option<Text> {
+        let receiver = item;
+        let mut item = item;
         self.remaining = self.remaining.saturating_sub(1);
+        while let Ok(proxy) = Local::<v8::Proxy>::try_from(item) {
+            if proxy.is_revoked() {
+                return Some("<Revoked Proxy>".encode_utf16().collect());
+            }
+            if self.show_proxy {
+                if level >= 512 || self.remaining == 0 || level as f64 > self.depth {
+                    return Some("Proxy [Array]".encode_utf16().collect());
+                }
+                let target = self.repr(scope, proxy.get_target(scope), level + 1)?;
+                let handler = self.repr(scope, proxy.get_handler(scope), level + 1)?;
+                return Some(collection(
+                    "Proxy [".encode_utf16().collect(),
+                    93,
+                    vec![target, handler],
+                    level,
+                    self.width,
+                ));
+            }
+            item = proxy.get_target(scope);
+        }
         if let Ok(string) = Local::<v8::String>::try_from(item) {
             let text = quoted(&code_units(scope, string));
             return self.style(scope, item, text);
@@ -141,11 +173,18 @@ impl<'s> Inspector<'s> {
         if item.is_object() && !item.is_proxy() && self.active.len() < 512 && self.remaining != 0 {
             let op = v8::Integer::new(scope, 2).into();
             let depth = v8::Number::new(scope, self.depth - level as f64).into();
-            let custom = call(scope, self.adapt, &[op, item, depth])?;
+            let custom = call(scope, self.adapt, &[op, item, depth, receiver])?;
             if let Ok(result) = Local::<v8::Array>::try_from(custom) {
                 let value = result.get_index(scope, 0)?;
                 if let Ok(string) = Local::<v8::String>::try_from(value) {
-                    return Some(code_units(scope, string));
+                    let mut text = Vec::new();
+                    for unit in code_units(scope, string) {
+                        text.push(unit);
+                        if unit == 10 {
+                            text.extend(std::iter::repeat_n(32, level * 2));
+                        }
+                    }
+                    return Some(text);
                 }
                 self.active.push(item);
                 let output = self.repr(scope, value, level);
@@ -157,6 +196,10 @@ impl<'s> Inspector<'s> {
         if !scalar.is_undefined() {
             let text = units(scope, scalar)?;
             return self.style(scope, item, text);
+        }
+        let scalar = self.info(scope, 5, item)?;
+        if !scalar.is_undefined() {
+            return units(scope, scalar);
         }
         if level >= 512 || self.remaining == 0 || level as f64 > self.depth {
             let placeholder = self.info(scope, 1, item)?;
@@ -183,6 +226,31 @@ impl<'s> Inspector<'s> {
                     append(&mut output, " => ");
                     let value = entry.get_index(scope, 2)?;
                     output.extend(self.repr(scope, value, level + 1)?);
+                    output
+                }
+                5 | 6 => {
+                    let mut output = if value.is_undefined() {
+                        Vec::new()
+                    } else {
+                        let label = units(scope, value)?;
+                        let mut label = if tag == 6 { quoted(&label) } else { label };
+                        append(&mut label, ": ");
+                        label
+                    };
+                    let value = entry.get_index(scope, 2)?;
+                    let label = entry.get_index(scope, 3)?;
+                    let mut label = units(scope, label)?;
+                    if value.is_object() {
+                        label.push(32);
+                        output.extend(label);
+                        output.extend(self.repr(scope, value, level + 1)?);
+                    } else {
+                        label.pop();
+                        output.extend(label);
+                        append(&mut output, ": ");
+                        output.extend(self.repr(scope, value, level + 1)?);
+                        output.push(93);
+                    }
                     output
                 }
                 _ => {
@@ -244,6 +312,7 @@ pub fn dispatch<'s>(
             limit: args.get(5),
             width: args.get(6).number_value(scope)?,
             colors: args.get(7).boolean_value(scope),
+            show_proxy: args.get(8).boolean_value(scope),
             remaining: 16_384,
             active: Vec::new(),
             refs: Vec::new(),

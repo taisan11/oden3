@@ -91,7 +91,10 @@ node	node/parallel/test-assert-calltracker-calls.js
 node	node/parallel/test-assert-calltracker-getCalls.js
 node	node/parallel/test-assert-calltracker-report.js
 node	node/parallel/test-assert-calltracker-verify.js
+node	node/parallel/test-assert-deep-with-error.js
+node	node/parallel/test-assert-fail.js
 node	node/parallel/test-assert-if-error.js
+node	node/parallel/test-assert-typedarray-deepequal.js
 node	node/parallel/test-buffer-ascii.js
 node	node/parallel/test-buffer-badhex.js
 node	node/parallel/test-buffer-bigint64.js
@@ -276,6 +279,8 @@ node	node/parallel/test-timers-user-call.js
 node	node/parallel/test-timers-zero-timeout.js
 node	node/parallel/test-timers.js
 node	node/parallel/test-url-fileurltopath.js
+node	node/parallel/test-util-format.js
+node	node/parallel/test-util-inspect-getters-accessing-this.js
 node	node/parallel/test-util-inspect-long-running.js
 bun	bun/assert/assert-doesNotMatch.test.cjs
 bun	bun/assert/assert-match.test.cjs
@@ -300,7 +305,10 @@ bun-esm	bun/path/win32-exists.test.js
 bun-esm	bun/path/zero-length-strings.test.js
 bun-esm	bun/process/call-constructor.test.js
 bun-esm	bun/util/node-inspect-tests/import.test.mjs
+bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-getters-accessing-this.test.js
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-long-running.test.mjs
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-proxy.test.js
 direct	bun/process-nexttick.mjs
 node	node/parallel/test-fs-write-file-sync.js
 node	node/parallel/test-process-abort.js
