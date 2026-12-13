@@ -386,6 +386,9 @@
     if (format === 'raw' && !includes(rsa, name) && type === 'public') {
       return call(typedBuffer, transform(record, 'export-raw', record.bytes, 'OperationError'));
     }
+    if (format === 'pkcs8' && type === 'private' && includes(ec, name)) {
+      return call(typedBuffer, transform(record, 'export-pkcs8', record.bytes, 'OperationError'));
+    }
     if ((format === 'spki' && type === 'public') || (format === 'pkcs8' && type === 'private')) {
       return call(typedBuffer, host('crypto', 'subtleCopy', record.bytes));
     }

@@ -3928,6 +3928,29 @@ fn web_crypto_rsa_does_not_round_modulus_length() {
 }
 
 #[test]
+fn web_crypto_ec_pkcs8_exports_inner_curve_parameters() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        for (const [name, usage] of [['ECDSA', 'sign'], ['ECDH', 'deriveBits']]) {
+          const algorithm = { name, namedCurve: 'P-256' };
+          const { privateKey } = await crypto.subtle.generateKey(algorithm, true, [usage]);
+          const pkcs8 = await crypto.subtle.exportKey('pkcs8', privateKey);
+          // The inner ECPrivateKey follows the PKCS#8 algorithm identifier and
+          // the 32-byte private scalar. Its first optional field is tagged [0].
+          assert.strictEqual(Buffer.from(pkcs8).subarray(68, 80).toString('hex'), 'a00a06082a8648ce3d030107');
+          const imported = await crypto.subtle.importKey('pkcs8', pkcs8, algorithm, true, [usage]);
+          assert.deepStrictEqual(await crypto.subtle.exportKey('pkcs8', imported), pkcs8);
+        }
+        console.log('EC PKCS8 inner curve parameters present');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "EC PKCS8 inner curve parameters present\n");
+}
+
+#[test]
 fn web_crypto_asymmetric_formats_signatures_and_agreement() {
     let output = Fixture::new().check(
         r#"

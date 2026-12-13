@@ -123,6 +123,38 @@ impl Key {
         })
     }
 
+    fn ec_pkcs8(&self) -> Option<Vec<u8>> {
+        let mut pkcs8 = MaybeUninit::uninit();
+        let mut algorithm = MaybeUninit::uninit();
+        let mut private_key = MaybeUninit::uninit();
+        // SAFETY: The parsed EC key owns the borrowed group. Each child
+        // builder is initialized by CBB_add_asn1 before being used.
+        Builder::encode(|out| unsafe {
+            let ec = lc::EVP_PKEY_get0_EC_KEY(self.ptr());
+            if ec.is_null() {
+                return 0;
+            }
+            let pkcs8 = pkcs8.as_mut_ptr();
+            let algorithm = algorithm.as_mut_ptr();
+            let private_key = private_key.as_mut_ptr();
+            let oid = c"1.2.840.10045.2.1";
+            i32::from(
+                lc::CBB_add_asn1(out, pkcs8, lc::CBS_ASN1_SEQUENCE as u32) == 1
+                    && lc::CBB_add_asn1_uint64(pkcs8, 0) == 1
+                    && lc::CBB_add_asn1(pkcs8, algorithm, lc::CBS_ASN1_SEQUENCE as u32) == 1
+                    && lc::CBB_add_asn1_oid_from_text(
+                        algorithm,
+                        oid.as_ptr(),
+                        oid.to_bytes().len(),
+                    ) == 1
+                    && lc::EC_KEY_marshal_curve_name(algorithm, lc::EC_KEY_get0_group(ec)) == 1
+                    && lc::CBB_add_asn1(pkcs8, private_key, lc::CBS_ASN1_OCTETSTRING as u32) == 1
+                    && lc::EC_KEY_marshal_private_key(private_key, ec, 0) == 1
+                    && lc::CBB_flush(out) == 1,
+            )
+        })
+    }
+
     fn matches(&self, kind: i32, named_curve: &str) -> Option<()> {
         // SAFETY: The EC getters are only used on an EC key. All borrowed
         // pointers are kept within the lifetime of self.
@@ -276,13 +308,14 @@ pub(super) fn transform(
     let key = match format {
         "import-raw" => raw_key(kind, named_curve, data, false)?,
         "import-spki" | "export-raw" => Key::parse(data, false)?,
-        "import-pkcs8" | "public-spki" => Key::parse(data, true)?,
+        "import-pkcs8" | "export-pkcs8" | "public-spki" => Key::parse(data, true)?,
         _ => return None,
     };
     key.matches(kind, named_curve)?;
     match format {
         "export-raw" => raw_public(&key, kind, named_curve),
         "import-pkcs8" => key.der(true),
+        "export-pkcs8" => key.ec_pkcs8(),
         _ => key.der(false),
     }
 }
