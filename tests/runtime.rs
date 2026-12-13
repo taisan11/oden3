@@ -8220,6 +8220,29 @@ fn wintertc_global_scope_reports_errors_and_rejections() {
 }
 
 #[test]
+fn package_self_resolution_precedes_explicit_require_paths() {
+    let f = Fixture::new();
+    f.write(
+        "package.json",
+        r#"{"name":"self-pkg","exports":"./entry.cjs"}"#,
+    );
+    f.write("entry.cjs", "");
+    f.write("other/node_modules/self-pkg/index.js", "");
+    f.write("other/node_modules/dependency/index.js", "");
+    f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const path = require('node:path');
+        const explicit = { paths: ['./other'] };
+        assert.strictEqual(require.resolve('self-pkg', explicit), path.join(__dirname, 'entry.cjs'));
+        assert.strictEqual(require.resolve('self-pkg', { paths: [] }), path.join(__dirname, 'entry.cjs'));
+        assert.strictEqual(require.resolve('dependency', explicit),
+                           path.join(__dirname, 'other/node_modules/dependency/index.js'));
+        "#,
+    );
+}
+
+#[test]
 fn package_exports_and_scoped_module_types() {
     let f = Fixture::new();
     f.write("node_modules/pkg/package.json", r#"{

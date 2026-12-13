@@ -430,7 +430,7 @@ fn package(
         return Some(Ok(None));
     }
     let subpath_key = subpath.map_or_else(|| ".".into(), |subpath| format!("./{subpath}"));
-    if !explicit_paths && let Some((dir, pkg)) = package_scope(scope, dir)? {
+    if let Some((dir, pkg)) = package_scope(scope, dir)? {
         let pkg_name = property(scope, pkg, "name")?;
         let value = property(scope, pkg, "exports")?;
         if !value.is_null_or_undefined() && string(scope, pkg_name).as_deref() == Some(&name) {

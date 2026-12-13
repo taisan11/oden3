@@ -810,7 +810,7 @@
         try { return resolveFile('require', request, path.resolve(directory), [], undefined, conditions); }
         catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
       }
-    } else if (paths.length) {
+    } else {
       const roots = [...new Set(paths.flatMap(directory => [...nodeModulePaths(directory), ...globalPaths]))];
       return resolveFile('require', request, dir, roots, undefined, conditions, true);
     }
