@@ -491,7 +491,7 @@
   }
   async function wasmResponseBytes(source, TypeErrorCtor) {
     const response = await source;
-    const state = response != null && typeof response === 'object' ? response[kResponse] : undefined;
+    const state = response instanceof Response && Object.hasOwn(response, kResponse) ? response[kResponse] : undefined;
     if (!state) throw new TypeErrorCtor('Expected a Response');
     const type = headerGet.call(state.headers, 'content-type');
     if (type?.replace(/^[\t ]+|[\t ]+$/g, '').toLowerCase() !== 'application/wasm') {
