@@ -714,19 +714,13 @@ fn invoke<'s>(
         }
         "networkInterfaces" => network_interfaces(scope)?,
         "env" => {
-            let worker = scope.get_slot::<Runtime>()?.worker_control.clone();
-            let mut pair = |key: &str, value: &str| {
-                let key = js_string(scope, key);
-                let value = js_string(scope, value);
-                v8::Array::new_with_elements(scope, &[key, value]).into()
-            };
-            let entries: Vec<_> = if let Some(worker) = worker {
-                worker.env.iter().map(|(key, value)| pair(key, value)).collect()
-            } else {
-                std::env::vars_os()
-                    .map(|(key, value)| pair(&key.to_string_lossy(), &value.to_string_lossy()))
-                    .collect()
-            };
+            let entries: Vec<_> = std::env::vars_os()
+                .map(|(key, value)| {
+                    let key = js_string(scope, &key.to_string_lossy());
+                    let value = js_string(scope, &value.to_string_lossy());
+                    v8::Array::new_with_elements(scope, &[key, value]).into()
+                })
+                .collect();
             v8::Array::new_with_elements(scope, &entries).into()
         }
         "stdout" | "stderr" => {
