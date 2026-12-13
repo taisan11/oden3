@@ -5453,6 +5453,24 @@ fn process_execve_replaces_current_process_without_exit_events() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn process_linux_signal_aliases_and_constants() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { signals } = require('node:os').constants;
+      assert.strictEqual(signals.SIGIOT, signals.SIGABRT);
+      assert.strictEqual(signals.SIGPOLL, signals.SIGIO);
+      for (const signal of ['SIGIOT', 'SIGPOLL', 'SIGPWR', ...('SIGSTKFLT' in signals ? ['SIGSTKFLT'] : [])]) {
+        assert.ok(Number.isInteger(signals[signal]));
+        assert.throws(() => process.kill(2147483647, signal), { code: 'ESRCH' });
+      }
+    "#,
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn node_main_preload_bootstraps_common_without_mocking_test_imports() {
     let f = Fixture::new();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");

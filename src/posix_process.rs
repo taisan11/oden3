@@ -10,6 +10,7 @@ pub const SIGNALS: &[(&str, i32)] = &[
     ("SIGILL", libc::SIGILL),
     ("SIGTRAP", libc::SIGTRAP),
     ("SIGABRT", libc::SIGABRT),
+    ("SIGIOT", libc::SIGIOT),
     ("SIGBUS", libc::SIGBUS),
     ("SIGFPE", libc::SIGFPE),
     ("SIGKILL", libc::SIGKILL),
@@ -32,6 +33,20 @@ pub const SIGNALS: &[(&str, i32)] = &[
     ("SIGPROF", libc::SIGPROF),
     ("SIGWINCH", libc::SIGWINCH),
     ("SIGIO", libc::SIGIO),
+    #[cfg(target_os = "linux")]
+    ("SIGPOLL", libc::SIGPOLL),
+    #[cfg(target_os = "linux")]
+    ("SIGPWR", libc::SIGPWR),
+    #[cfg(all(
+        target_os = "linux",
+        not(any(
+            target_arch = "mips",
+            target_arch = "mips64",
+            target_arch = "sparc",
+            target_arch = "sparc64"
+        ))
+    ))]
+    ("SIGSTKFLT", libc::SIGSTKFLT),
     ("SIGSYS", libc::SIGSYS),
 ];
 
