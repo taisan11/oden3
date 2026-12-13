@@ -58,7 +58,7 @@ add_completion_callback((tests, harness) => {
 });
 """
     if path.name.startswith("idlharness"):
-        setup += "globalThis.DedicatedWorkerGlobalScope = { [Symbol.hasInstance]: value => value === self };\n"
+        setup += "globalThis.Window = Object.getPrototypeOf(globalThis).constructor;\n"
     try:
         script.write_text(setup + "\n;\n" + source(path), encoding="utf-8")
         command = [str(binary), str(script)]

@@ -227,9 +227,30 @@
     process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   const web = makeWeb(host, timers, Buffer, reportException, builtins.events);
   Object.assign(globalThis, web.globals);
+  Object.defineProperty(globalThis, 'crypto', Object.getOwnPropertyDescriptor({
+    get crypto() {
+      if (this != null && this !== globalThis) throw new TypeError('Illegal invocation');
+      return web.globals.crypto;
+    },
+  }, 'crypto'));
+  Object.defineProperty(globalThis, 'performance', Object.getOwnPropertyDescriptor({
+    get performance() {
+      if (this != null && this !== globalThis) throw new TypeError('Illegal invocation');
+      return web.globals.performance;
+    },
+    set performance(value) {
+      if (this != null && this !== globalThis) throw new TypeError('Illegal invocation');
+      Object.defineProperty(this, 'performance', { value, writable: true, enumerable: true, configurable: true });
+    },
+  }, 'performance'));
   builtins.perf_hooks.performance = web.globals.performance;
   for (const [name, value] of Object.entries({
     URL: builtins.url.URL, URLSearchParams: web.globals.URLSearchParams, URLPattern: web.globals.URLPattern,
+    TextEncoder: web.globals.TextEncoder, TextDecoder: web.globals.TextDecoder,
+    TextEncoderStream: web.globals.TextEncoderStream, TextDecoderStream: web.globals.TextDecoderStream,
+    CompressionStream: web.globals.CompressionStream, DecompressionStream: web.globals.DecompressionStream,
+    Performance: web.globals.Performance, Blob: web.globals.Blob, File: web.globals.File,
+    FormData: web.globals.FormData, DOMException: web.globals.DOMException,
   })) {
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: false });
   }
