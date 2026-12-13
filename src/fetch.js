@@ -105,7 +105,8 @@
     const object = new Headers();
     headerState(object).guard = guard;
     if (hasSlot(init, kHeaders)) {
-      for (const [name, value] of headerState(init).pairs) mutateHeader(object, name, value, false);
+      const pairs = guard === 'request-no-cors' ? iterateHeaders(init, 'entries') : headerState(init).pairs;
+      for (const [name, value] of pairs) mutateHeader(object, name, value, false);
     } else {
       fillHeaders(object, init);
     }
