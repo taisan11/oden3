@@ -2804,7 +2804,7 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
 }
 
 #[test]
-fn wintertc_fetch_waits_for_upload_after_early_response_headers() {
+fn wintertc_fetch_keeps_uploading_after_early_response_headers() {
     let output = Fixture::new().check(
         r#"
 const assert = require('node:assert/strict');
@@ -2827,6 +2827,10 @@ const server = createServer(socket => {
       replied = true;
       if (request.startsWith('POST /reject ')) {
         socket.end('HTTP/1.1 413 Content Too Large\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntoo big');
+      } else if (request.startsWith('POST /overload ')) {
+        socket.pause();
+        socket.write('HTTP/1.1 413 Content Too Large\r\nContent-Length: 8388608\r\nConnection: close\r\n\r\n');
+        socket.end(Buffer.alloc(8388608, 0x61));
       } else if (request.startsWith('POST /validate ')) {
         socket.write('HTTP/1.1 422 Unprocessable Content\r\nContent-Length: 3\r\n\r\nbad');
       } else socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
@@ -2834,7 +2838,8 @@ const server = createServer(socket => {
     if (request.endsWith('0\r\n\r\n')) {
       if (request.startsWith('POST /validate ')) finishValidation(request);
       else finishUpload(request);
-      socket.end();
+      request = '';
+      replied = false;
     }
   });
 });
@@ -2843,10 +2848,12 @@ const server = createServer(socket => {
   await once(server, 'listening');
   let finished = false;
   let cancelled = false;
+  let finishProducing;
+  const canFinish = new Promise(resolve => { finishProducing = resolve; });
   const body = new ReadableStream({
     async start(controller) {
       controller.enqueue(encoder.encode('first'));
-      await new Promise(resolve => setTimeout(resolve, 100));
+      await canFinish;
       if (cancelled) return;
       controller.enqueue(encoder.encode('last'));
       finished = true;
@@ -2854,31 +2861,35 @@ const server = createServer(socket => {
     },
     cancel() { cancelled = true; },
   });
-  const watchdog = setTimeout(() => { throw new Error('Upload did not finish'); }, 3000);
+  const watchdog = setTimeout(() => { throw new Error('Upload did not finish'); }, 5000);
   try {
     const response = await fetch('http://127.0.0.1:' + server.address().port, {
       method: 'POST', duplex: 'half', body, signal: AbortSignal.timeout(2500),
     });
-    assert.equal(finished, true);
+    assert.equal(finished, false);
     assert.equal(cancelled, false);
     assert.equal(await response.text(), 'ok');
+    finishProducing();
     assert.match(await received, /4\r\nlast\r\n0\r\n\r\n$/);
-    let rejectedUploadCancelled = false;
+    let cancelRejectedUpload;
+    const rejectedUploadCancelled = new Promise(resolve => { cancelRejectedUpload = resolve; });
     const rejectedUpload = new ReadableStream({
       start(controller) { controller.enqueue(encoder.encode('first')); },
-      cancel() { rejectedUploadCancelled = true; },
+      cancel() { cancelRejectedUpload(); },
     });
     const rejected = await fetch('http://127.0.0.1:' + server.address().port + '/reject', {
       method: 'POST', duplex: 'half', body: rejectedUpload, signal: AbortSignal.timeout(2500),
     });
     assert.equal(rejected.status, 413);
     assert.equal(await rejected.text(), 'too big');
-    assert.equal(rejectedUploadCancelled, true);
+    await rejectedUploadCancelled;
     let validationCancelled = false;
+    let finishProducingValidation;
+    const canFinishValidation = new Promise(resolve => { finishProducingValidation = resolve; });
     const validationUpload = new ReadableStream({
       async start(controller) {
         controller.enqueue(encoder.encode('first'));
-        await new Promise(resolve => setTimeout(resolve, 100));
+        await canFinishValidation;
         if (validationCancelled) return;
         controller.enqueue(encoder.encode('last'));
         controller.close();
@@ -2891,8 +2902,27 @@ const server = createServer(socket => {
     assert.equal(result.status, 422);
     assert.equal(await result.text(), 'bad');
     assert.equal(validationCancelled, false);
+    finishProducingValidation();
     assert.match(await validated, /4\r\nlast\r\n0\r\n\r\n$/);
-    console.log('fetch waited for upload');
+
+    let chunks = 0;
+    let cancelLargeUpload;
+    const largeUploadCancelled = new Promise(resolve => { cancelLargeUpload = resolve; });
+    const largeUpload = new ReadableStream({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        if (++chunks === 32) controller.close();
+      },
+      cancel() { cancelLargeUpload(); },
+    });
+    const overloaded = await fetch('http://127.0.0.1:' + server.address().port + '/overload', {
+      method: 'POST', duplex: 'half', body: largeUpload, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(overloaded.status, 413);
+    assert.equal((await overloaded.bytes()).byteLength, 8388608);
+    await largeUploadCancelled;
+    assert(chunks < 32);
+    console.log('fetch handled early responses');
   } finally {
     clearTimeout(watchdog);
     for (const socket of sockets) socket.destroy();
@@ -2901,7 +2931,7 @@ const server = createServer(socket => {
 })().catch(error => { console.error(error); process.exitCode = 1; });
 "#,
     );
-    assert_eq!(stdout(&output), "fetch waited for upload\n");
+    assert_eq!(stdout(&output), "fetch handled early responses\n");
 }
 
 #[test]

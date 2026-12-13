@@ -23,7 +23,7 @@ use std::{
     sync::Arc,
     task::{Context, Poll},
 };
-use tokio::sync::{Mutex, OnceCell, mpsc, oneshot};
+use tokio::sync::{Mutex, OnceCell, mpsc};
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
@@ -31,13 +31,18 @@ use v8::{Global, Local, PinScope, Value};
 pub struct Fetch {
     client: Arc<OnceCell<Client>>,
     transfers: HashMap<u32, Transfer>,
+    uploads: HashMap<u32, UploadTransfer>,
     next: u32,
 }
 
 struct Transfer {
     cancel: CancellationToken,
     body: Option<Arc<Mutex<Response>>>,
-    upload: Option<mpsc::Sender<Bytes>>,
+}
+
+struct UploadTransfer {
+    sender: mpsc::Sender<Bytes>,
+    closed: CancellationToken,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -51,7 +56,7 @@ struct Request {
     method: String,
     headers: Vec<(String, Vec<u8>)>,
     body: Option<Vec<u8>>,
-    upload: Option<(Upload, oneshot::Receiver<()>)>,
+    upload: Option<Upload>,
     redirect: String,
     proxies: Option<(String, String, String)>,
     referrer: String,
@@ -60,7 +65,13 @@ struct Request {
 
 struct Upload {
     chunks: mpsc::Receiver<Bytes>,
-    complete: Option<oneshot::Sender<()>>,
+    closed: CancellationToken,
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
 }
 
 impl Body for Upload {
@@ -71,15 +82,9 @@ impl Body for Upload {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<std::result::Result<Frame<Bytes>, Infallible>>> {
-        match std::task::ready!(self.chunks.poll_recv(cx)) {
-            Some(bytes) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
-            None => {
-                if let Some(complete) = self.complete.take() {
-                    let _ = complete.send(());
-                }
-                Poll::Ready(None)
-            }
-        }
+        self.chunks
+            .poll_recv(cx)
+            .map(|chunk| chunk.map(|bytes| Ok(Frame::data(bytes))))
     }
 }
 
@@ -317,17 +322,14 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         if let Some(referrer) = &referrer {
             request = request.header(header::REFERER, referrer.as_str());
         }
-        let mut upload_complete = None;
         if let Some(body) = &body {
             request = request.body(body.clone());
-        } else if let Some((upload, complete)) = upload.take() {
+        } else if let Some(upload) = upload.take() {
             request = request.body(reqwest::Body::wrap(upload));
-            upload_complete = Some(complete);
         }
         let response = request.send().await.map_err(failed)?;
         let status = response.status().as_u16();
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-            wait_for_upload(upload_complete, status).await?;
             return Ok(Head::Response(response, redirects != 0));
         }
         match input.redirect.as_str() {
@@ -336,7 +338,6 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
             _ => {}
         }
         let Some(location) = response.headers().get(header::LOCATION) else {
-            wait_for_upload(upload_complete, status).await?;
             return Ok(Head::Response(response, redirects != 0));
         };
         if let Some(policy) = redirect_referrer_policy(response.headers()) {
@@ -378,15 +379,6 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
     unreachable!()
 }
 
-async fn wait_for_upload(complete: Option<oneshot::Receiver<()>>, status: u16) -> Result<()> {
-    if let Some(complete) = complete {
-        if complete.await.is_err() && status < 400 {
-            return Err("Connection closed before the request body was sent".into());
-        }
-    }
-    Ok(())
-}
-
 type Settled<'s> = Option<std::result::Result<Local<'s, Value>, Local<'s, Value>>>;
 
 fn error<'s>(scope: &mut PinScope<'s, '_>, message: &str) -> Local<'s, Value> {
@@ -399,7 +391,6 @@ fn finish_head<'s>(scope: &mut PinScope<'s, '_>, (id, head): (u32, Result<Head>)
     let Some(transfer) = fetch.transfers.get_mut(&id) else {
         return Some(Err(error(scope, "Fetch aborted")));
     };
-    transfer.upload.take();
     let response = match head {
         Ok(Head::Response(response, redirected)) => (response, redirected),
         Ok(Head::OpaqueRedirect) => {
@@ -489,14 +480,14 @@ pub fn dispatch<'s>(
             let value = pair.get_index(scope, 1)?;
             headers.push((string(scope, name)?, bytes(scope, value)?));
         }
-        let (sender, upload) = if args.get(5).is_true() {
+        let (upload_transfer, upload) = if args.get(5).is_true() {
             let (sender, chunks) = mpsc::channel(1);
-            let (complete, completed) = oneshot::channel();
+            let closed = CancellationToken::new();
             let upload = Upload {
                 chunks,
-                complete: Some(complete),
+                closed: closed.clone(),
             };
-            (Some(sender), Some((upload, completed)))
+            (Some(UploadTransfer { sender, closed }), Some(upload))
         } else {
             (None, None)
         };
@@ -538,9 +529,11 @@ pub fn dispatch<'s>(
             Transfer {
                 cancel: cancel.clone(),
                 body: None,
-                upload: sender,
             },
         );
+        if let Some(upload) = upload_transfer {
+            runtime.fetch.uploads.insert(id, upload);
+        }
         let client = runtime.fetch.client.clone();
         runtime.io.submit(
             resolver,
@@ -557,19 +550,43 @@ pub fn dispatch<'s>(
         return Some(v8::Array::new_with_elements(scope, &[id, promise]).into());
     }
     let id = args.get(2).uint32_value(scope)?;
-    if op == "cancel" {
+    if op == "cancel" || op == "releaseResponse" {
         let runtime = scope.get_slot_mut::<Runtime>()?;
         if let Some(transfer) = runtime.fetch.transfers.remove(&id) {
             transfer.cancel.cancel();
+        }
+        if op == "cancel"
+            && let Some(upload) = runtime.fetch.uploads.remove(&id)
+        {
+            upload.closed.cancel();
         }
         return Some(v8::undefined(scope).into());
     }
     if op == "closeUpload" {
         let runtime = scope.get_slot_mut::<Runtime>()?;
-        if let Some(transfer) = runtime.fetch.transfers.get_mut(&id) {
-            transfer.upload.take();
-        }
+        runtime.fetch.uploads.remove(&id);
         return Some(v8::undefined(scope).into());
+    }
+    if op == "uploadClosed" {
+        let resolver = v8::PromiseResolver::new(scope)?;
+        let promise = resolver.get_promise(scope).into();
+        let resolver = Global::new(scope, resolver);
+        let runtime = scope.get_slot_mut::<Runtime>()?;
+        let closed = runtime
+            .fetch
+            .uploads
+            .get(&id)
+            .map(|upload| upload.closed.clone());
+        runtime.io.submit(
+            resolver,
+            async move {
+                if let Some(closed) = closed {
+                    closed.cancelled().await;
+                }
+            },
+            |scope, ()| Some(Ok(v8::undefined(scope).into())),
+        );
+        return Some(promise);
     }
     if op == "write" {
         let chunk = Bytes::from(bytes(scope, args.get(3))?);
@@ -579,9 +596,9 @@ pub fn dispatch<'s>(
         let runtime = scope.get_slot_mut::<Runtime>()?;
         let upload = runtime
             .fetch
-            .transfers
+            .uploads
             .get(&id)
-            .and_then(|transfer| Some((transfer.upload.clone()?, transfer.cancel.clone())));
+            .map(|upload| (upload.sender.clone(), upload.closed.clone()));
         runtime.io.submit(
             resolver,
             async move {

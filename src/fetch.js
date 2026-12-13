@@ -712,12 +712,11 @@
       request.method === 'HEAD' ? null : byteStream(bytes));
   }
   const transfers = new FinalizationRegistry((cleanup) => cleanup());
-  function receive(id, signal, removeAbort) {
+  function receive(id, signal, releaseResponse) {
     const key = {};
     function cleanup() {
       transfers.unregister(key);
-      removeAbort();
-      host('fetch', 'cancel', id);
+      releaseResponse();
     }
     const stream = new ReadableStream({
       type: 'bytes',
@@ -746,34 +745,31 @@
   function uploadBody(id, body) {
     const reader = body.getReader();
     let stopped = false;
+    function stop(reason) {
+      if (stopped) return;
+      stopped = true;
+      void reader.cancel(reason).catch(() => {});
+      reader.releaseLock();
+    }
     const done = (async () => {
       try {
         while (!stopped) {
           const { value, done } = await reader.read();
           if (stopped) break;
-          if (done) {
-            host('fetch', 'closeUpload', id);
-            return;
-          }
+          if (done) return;
           if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
-          if (value.byteLength && !await host('fetch', 'write', id, value)) break;
+          if (value.byteLength && !await host('fetch', 'write', id, value)) stop();
         }
       } finally {
+        host('fetch', 'closeUpload', id);
         if (!stopped) {
           stopped = true;
           reader.releaseLock();
         }
       }
     })();
-    return {
-      done,
-      stop(reason) {
-        if (stopped) return;
-        stopped = true;
-        void reader.cancel(reason).catch(() => {});
-        reader.releaseLock();
-      },
-    };
+    void host('fetch', 'uploadClosed', id).then(() => stop());
+    return { done, stop };
   }
   async function verifyIntegrity(response, { integrity, signal }) {
     if (!integrity) return response;
@@ -819,22 +815,32 @@
       upload?.stop(signal.reason);
       host('fetch', 'cancel', id);
     });
+    let responseDone = false;
+    let uploadDone = !upload;
+    function releaseResponse() {
+      responseDone = true;
+      host('fetch', 'releaseResponse', id);
+      if (uploadDone) removeAbort();
+    }
+    function finishUpload() {
+      uploadDone = true;
+      if (responseDone) removeAbort();
+    }
+    void upload?.done.then(finishUpload, finishUpload);
     try {
       const info = await (upload ? Promise.race([head, upload.done.then(() => head)]) : head);
-      upload?.stop();
       signal.throwIfAborted();
       if (!info) {
-        removeAbort();
+        releaseResponse();
         return await verifyIntegrity(networkResponse(0, '', [], '', false, null, 'opaqueredirect'), request);
       }
       const [status, statusText, receivedHeaders, url, redirected] = info;
       if (request.method === 'HEAD' || nullStatus(status)) {
-        removeAbort();
-        host('fetch', 'cancel', id);
+        releaseResponse();
         return await verifyIntegrity(networkResponse(status, statusText, receivedHeaders, url, redirected, null), request);
       }
       return await verifyIntegrity(
-        networkResponse(status, statusText, receivedHeaders, url, redirected, receive(id, signal, removeAbort), 'basic', signal), request);
+        networkResponse(status, statusText, receivedHeaders, url, redirected, receive(id, signal, releaseResponse), 'basic', signal), request);
     } catch (error) {
       upload?.stop(error);
       removeAbort();
