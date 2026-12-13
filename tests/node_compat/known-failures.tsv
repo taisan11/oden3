@@ -57,7 +57,7 @@ node	node/parallel/test-module-main-preserve-symlinks-fail.js	behavior-mismatch	
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
 node	node/parallel/test-module-parent-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-module-parent-setter-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-module-prototype-mutation.js	missing-builtin-or-dependency	Error: Cannot find module 'diagnostics_channel' from
+node	node/parallel/test-module-prototype-mutation.js	missing-fixture	/node/fixtures/es-module-specifiers/node_modules/no-main-field' from
 node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
 node	node/parallel/test-module-run-main-monkey-patch.js	behavior-mismatch	AssertionError: 1 strictEqual 0
 node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
@@ -69,7 +69,6 @@ node	node/parallel/test-module-wrapper.js	missing-fixture	oden3: No such file or
 node	node/parallel/test-os-checked-function.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-os-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-os-homedir-no-envvar.js	behavior-mismatch	AssertionError: 1 strictEqual 0
-node	node/parallel/test-os-process-priority.js	missing-api	TypeError: Cannot read properties of undefined (reading 'priority')
 node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	AssertionError: userInfo crashes
 node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
@@ -78,18 +77,15 @@ node	node/parallel/test-path-normalize.js	behavior-mismatch	AssertionError: '??\
 node	node/parallel/test-path-resolve.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-process-available-memory.js	missing-api	TypeError: process.availableMemory is not a function
 node	node/parallel/test-process-beforeexit-throw-exit.js	behavior-mismatch	exit status: 1:
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding-util.js	missing-api	TypeError: process.binding is not a function
 node	node/parallel/test-process-binding.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-process-chdir-errormessage.js	behavior-mismatch	AssertionError: Error: ENOENT:
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
-node	node/parallel/test-process-constrained-memory.js	missing-api	TypeError: process.constrainedMemory is not a function
-node	node/parallel/test-process-cpuUsage.js	missing-api	TypeError: process.cpuUsage is not a function
 node	node/parallel/test-process-dlopen-error-message-crash.js	missing-fixture	access 'test/addons/not-a-binding'
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
-node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'inspector')
+node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'has')
 node	node/parallel/test-process-env-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
 node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
@@ -106,10 +102,9 @@ node	node/parallel/test-process-execve-permission-granted.js	missing-api	TypeErr
 node	node/parallel/test-process-execve-socket.js	behavior-mismatch	Error: listen EADDRINUSE
 node	node/parallel/test-process-execve-validation.js	missing-api	TypeError: process.execve is not a function
 node	node/parallel/test-process-execve.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-exit-code-validation.js	missing-api	TypeError: debuglog is not a function
-node	node/parallel/test-process-exit-code.js	missing-api	TypeError: require(...).debuglog is not a function
+node	node/parallel/test-process-exit-code-validation.js	behavior-mismatch	AssertionError: Missing expected exception.
+node	node/parallel/test-process-exit-code.js	missing-fixture	Error: Cannot find module '../common/process-exit-code-cases' from
 node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
-node	node/parallel/test-process-features.js	behavior-mismatch	TypeError: Cannot convert undefined or null to object
 node	node/parallel/test-process-getactivehandles.js	missing-api	TypeError: process._getActiveHandles is not a function
 node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: process._getActiveRequests is not a function
 node	node/parallel/test-process-getactiveresources-track-active-handles.js	behavior-mismatch	AssertionError: 0 strictEqual 16
@@ -122,7 +117,6 @@ node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find 
 node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
 node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
 node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
-node	node/parallel/test-process-release.js	missing-api	TypeError: Cannot read properties of undefined (reading 'name')
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
 node	node/parallel/test-process-setgroups.js	missing-api	TypeError: process.setgroups is not a function
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
@@ -174,7 +168,6 @@ node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionEr
 node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-pathtofileurl.js	behavior-mismatch	AssertionError: 'file://
 node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
-node	node/parallel/test-url-revokeobjecturl.js	behavior-mismatch	AssertionError: TypeError: URL.revokeObjectURL is not a function
 node	node/parallel/test-util-format.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
 node	node/parallel/test-util-inspect-getters-accessing-this.js	behavior-mismatch	AssertionError: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
 node	node/parallel/test-util-inspect-namespace.js	missing-api	TypeError: SourceTextModule is not a constructor
@@ -202,7 +195,7 @@ bun-esm	bun/module/module-sourcemap.test.js	module-interop	ReferenceError: requi
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'bunEnv
 direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
-bun-esm	bun/os/os.test.js	missing-api	Error: freemem: os.freemem is not a function
+bun-esm	bun/os/os.test.js	upstream-harness	Error: freemem: expect(...).toBeGreaterThan is not a function
 bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
 bun-esm	bun/path/browserify.test.js	behavior-mismatch	Error: browserify path tests: dirname: path.win32.dirname: '\\\\unc\\share\\' strictEqual '\\\\unc\\share
 bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
@@ -245,9 +238,9 @@ bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-getters-accessing-this
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-proxy.test.js	behavior-mismatch	Error: no assertion failures: getPrototypeOf
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	'[Function]' strictEqual '[Function (anonymous)]'
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/util/parse_args/parse-args.test.mjs	module-interop	SyntaxError: The requested module 'node:util' does not provide an export named 'parseArgs
+bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toStrictEqual is not a function
 direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/test-util-types.test.js	missing-builtin-or-dependency	Error: Cannot import module 'util/types' from
+bun-esm	bun/util/test-util-types.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
 bun-esm	bun/util/util-promisify.test.js	upstream-harness	it.skip is not a function
-bun-esm	bun/util/util.test.js	missing-api	Error: util: toUSVString: util.toUSVString is not a function
+bun-esm	bun/util/util.test.js	missing-api	Error: util: inherits: util.inherits is not a function

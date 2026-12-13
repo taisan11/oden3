@@ -2,7 +2,13 @@ use std::{env, process::Command};
 
 fn main() {
     let _ = std::mem::size_of::<deno_core::RuntimeOptions>();
-    deno_napi::print_linker_flags("oden3");
+    match env::var("CARGO_CFG_TARGET_OS").as_deref() {
+        Ok("linux" | "freebsd") => {
+            println!("cargo:rustc-link-arg-bin=oden3=-Wl,--export-dynamic")
+        }
+        Ok("macos") => println!("cargo:rustc-link-arg-bin=oden3=-Wl,-export_dynamic"),
+        _ => {}
+    }
 
     for path in [
         "build.rs",
