@@ -12,11 +12,13 @@ use tokio::net::TcpStream;
 
 const HEAD_LIMIT: usize = 64 * 1024;
 const READ_SIZE: usize = 8192;
+const CACHED_HEAD_LIMIT: usize = 1024;
 
 pub(super) struct ReadBuffer {
     stream: Arc<TcpStream>,
     decoder: RequestDecoder,
     head_bytes: usize,
+    cached_head: Option<(Vec<u8>, RequestHead)>,
 }
 
 impl ReadBuffer {
@@ -25,7 +27,40 @@ impl ReadBuffer {
             stream,
             decoder: request_decoder(),
             head_bytes: 0,
+            cached_head: None,
         }
+    }
+
+    fn decode_head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
+        let wire = self.decoder.remaining();
+        if self.head_bytes == 0 {
+            if let Some((previous, head)) = &self.cached_head
+                && wire == previous
+            {
+                // A whole, identical bodyless request needs no new parsing.
+                self.decoder.reset();
+                return Ok(Some(head.clone()));
+            }
+            if wire.len() <= CACHED_HEAD_LIMIT && wire.ends_with(b"\r\n\r\n") {
+                let mut candidate = self
+                    .cached_head
+                    .take()
+                    .map_or_else(Vec::new, |(wire, _)| wire);
+                candidate.clear();
+                candidate.extend_from_slice(wire);
+                let head = decode_head(&mut self.decoder, &mut self.head_bytes, address)?;
+                if let Some(head) = &head
+                    && head.keep_alive
+                    && !head.has_body
+                    && !head.is_connect
+                    && self.decoder.remaining().is_empty()
+                {
+                    self.cached_head = Some((candidate, head.clone()));
+                }
+                return Ok(head);
+            }
+        }
+        decode_head(&mut self.decoder, &mut self.head_bytes, address)
     }
 
     fn try_fill(&mut self) -> io::Result<usize> {
@@ -60,7 +95,7 @@ impl ReadBuffer {
         address: SocketAddr,
     ) -> io::Result<Option<Option<RequestHead>>> {
         loop {
-            if let Some(head) = decode_head(&mut self.decoder, &mut self.head_bytes, address)? {
+            if let Some(head) = self.decode_head(address)? {
                 return Ok(Some(Some(head)));
             }
             match self.try_fill() {
@@ -77,7 +112,7 @@ impl ReadBuffer {
 
     pub(super) async fn head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
         loop {
-            if let Some(head) = decode_head(&mut self.decoder, &mut self.head_bytes, address)? {
+            if let Some(head) = self.decode_head(address)? {
                 return Ok(Some(head));
             }
             if !self.fill().await? {
@@ -154,8 +189,9 @@ fn decode_head(
     }
 }
 
+#[derive(Clone)]
 pub(super) struct RequestHead {
-    pub(super) metadata: Box<[u8]>,
+    pub(super) metadata: Arc<Vec<u8>>,
     pub(super) is_connect: bool,
     pub(super) is_head: bool,
     pub(super) allows_body: bool,
@@ -411,7 +447,7 @@ impl RequestHead {
         let raw_path = request.uri();
 
         let metadata = if is_connect {
-            Box::default()
+            Arc::default()
         } else {
             let fast_auth = host.filter(|h| is_simple_authority(h));
             if let Some(auth) = fast_auth
@@ -434,7 +470,7 @@ impl RequestHead {
                     append_header_value(&mut metadata, value);
                     metadata.push(0);
                 }
-                metadata.into_boxed_slice()
+                Arc::new(metadata)
             } else {
                 let url = parse_url_slow(raw_path, host, address)?;
                 let mut metadata =
@@ -451,7 +487,7 @@ impl RequestHead {
                     append_header_value(&mut metadata, value);
                     metadata.push(0);
                 }
-                metadata.into_boxed_slice()
+                Arc::new(metadata)
             }
         };
 
@@ -580,6 +616,12 @@ pub(super) struct ResponseHeadersMeta {
     pub(super) has_date: bool,
 }
 
+const DATE: HeaderName = HeaderName::from_static(b"date");
+const CONTENT_LENGTH: HeaderName = HeaderName::from_static(b"content-length");
+const TRANSFER_ENCODING: HeaderName = HeaderName::from_static(b"transfer-encoding");
+const CONNECTION: HeaderName = HeaderName::from_static(b"connection");
+const CONTENT_TYPE: HeaderName = HeaderName::from_static(b"content-type");
+
 impl ResponseHeadersMeta {
     pub(super) fn record_header(
         &mut self,
@@ -613,7 +655,14 @@ impl ResponseHeadersMeta {
             }
             _ => {}
         }
-        let name = HeaderName::new(name.to_ascii_lowercase()).map_err(io::Error::other)?;
+        let name = match name {
+            b"content-type" => CONTENT_TYPE,
+            b"date" => DATE,
+            _ if name.iter().any(u8::is_ascii_uppercase) => {
+                HeaderName::new(name.to_ascii_lowercase()).map_err(io::Error::other)?
+            }
+            _ => HeaderName::new(name).map_err(io::Error::other)?,
+        };
         let value = if value.is_ascii() {
             String::from_utf8(value.to_vec()).map_err(io::Error::other)?
         } else {
@@ -674,32 +723,29 @@ pub(super) fn finish_head(
     let close = close || meta.header_close || (body && length.is_none() && !chunked);
     if !meta.has_date {
         response
-            .add_header(HeaderName::from_static(b"date"), response_date())
+            .add_header(DATE, response_date())
             .map_err(io::Error::other)?;
     }
     if let Some(length) = length {
         response
-            .add_header(
-                HeaderName::from_static(b"content-length"),
-                length.to_string(),
-            )
+            .add_header(CONTENT_LENGTH, length.to_string())
             .map_err(io::Error::other)?;
     } else if status == StatusCode::RESET_CONTENT {
         response
-            .add_header(HeaderName::from_static(b"content-length"), "0")
+            .add_header(CONTENT_LENGTH, "0")
             .map_err(io::Error::other)?;
     } else if chunked {
         response
-            .add_header(HeaderName::from_static(b"transfer-encoding"), "chunked")
+            .add_header(TRANSFER_ENCODING, "chunked")
             .map_err(io::Error::other)?;
     }
     if close {
         response
-            .add_header(HeaderName::from_static(b"connection"), "close")
+            .add_header(CONNECTION, "close")
             .map_err(io::Error::other)?;
     } else if http10 {
         response
-            .add_header(HeaderName::from_static(b"connection"), "keep-alive")
+            .add_header(CONNECTION, "keep-alive")
             .map_err(io::Error::other)?;
     }
     response.set_omit_body(true);
@@ -831,6 +877,31 @@ mod tests {
                 .ends_with(b"x-data\0caf\xe9 #2 caf\xc3\xa9\0content-length\x001\0")
         );
         assert_eq!(decoder.peek_body().unwrap(), b"\xff");
+    }
+
+    #[tokio::test]
+    async fn caches_exact_bodyless_heads_without_consuming_pipelined_bytes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut input = ReadBuffer::new(Arc::new(stream));
+        let get = b"GET /repeat HTTP/1.1\r\nHost: localhost\r\n\r\n";
+        input.decoder.feed(get).unwrap();
+        let first = input.decode_head(addr).unwrap().unwrap();
+        input.decoder.feed(get).unwrap();
+        let repeated = input.decode_head(addr).unwrap().unwrap();
+        assert!(Arc::ptr_eq(&first.metadata, &repeated.metadata));
+        input.decoder.feed(get).unwrap();
+        input
+            .decoder
+            .feed(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 1\r\n\r\nx")
+            .unwrap();
+        let pipelined = input.decode_head(addr).unwrap().unwrap();
+        assert_eq!(pipelined.metadata, first.metadata);
+        let upload = input.decode_head(addr).unwrap().unwrap();
+        assert!(upload.has_body);
+        assert_eq!(input.decoder.peek_body(), Some(&b"x"[..]));
     }
 
     #[tokio::test]

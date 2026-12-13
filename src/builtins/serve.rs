@@ -143,7 +143,7 @@ enum ResponseAction {
 }
 
 struct Exchange {
-    metadata: Option<Box<[u8]>>,
+    metadata: Option<Arc<Vec<u8>>>,
     is_head: bool,
     http10: bool,
     keep_alive: bool,
