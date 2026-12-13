@@ -1611,6 +1611,84 @@ fn net_server_closes_after_unread_socket_reaches_eof() {
 }
 
 #[test]
+fn net_batches_corked_writes_and_retains_read_buffers_across_half_close() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('TCP transfer did not finish'); }, 5000);
+        const first = Buffer.alloc(70000, 0x61);
+        const second = Buffer.alloc(70000, 0x62);
+        const callbacks = [];
+        const server = net.createServer({ allowHalfOpen: true, pauseOnConnect: true, noDelay: true }, (socket) => {
+          assert.equal(socket.remoteFamily, 'IPv4');
+          assert.equal(socket.address().port, server.address().port);
+          assert.equal(socket.setKeepAlive(true, 1000).setNoDelay(), socket);
+          const received = [];
+          socket.on('data', (chunk) => received.push(chunk));
+          socket.on('end', () => {
+            assert(Buffer.concat(received).equals(Buffer.concat([first, second])));
+            assert.equal(socket.writableEnded, false);
+            setImmediate(() => socket.end('ack'));
+          });
+          socket.setTimeout(25, () => {
+            assert(socket.isPaused());
+            assert.equal(received.length, 0);
+            socket.setTimeout(0);
+            socket.resume();
+          });
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect({ port: server.address().port, host: '127.0.0.1', highWaterMark: 1024 });
+          client.setNoDelay().setKeepAlive(true);
+          const reply = [];
+          client.on('data', (chunk) => reply.push(chunk));
+          client.on('end', () => {
+            assert.equal(Buffer.concat(reply).toString(), 'ack');
+            assert.deepEqual(callbacks, [1, 2]);
+          });
+          client.on('close', () => server.close(() => clearTimeout(deadline)));
+          client.on('connect', () => {
+            client.cork();
+            assert.equal(client.write(first, (err) => { assert.ifError(err); callbacks.push(1); }), false);
+            assert.equal(client.write(second, (err) => { assert.ifError(err); callbacks.push(2); }), false);
+            client.once('drain', () => client.end());
+            client.uncork();
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn net_reports_ipv6_addresses_on_connected_and_accepted_sockets() {
+    if std::net::TcpListener::bind(("::1", 0)).is_err() {
+        return;
+    }
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('IPv6 connection did not finish'); }, 3000);
+        const server = net.createServer((socket) => {
+          assert.equal(socket.localFamily, 'IPv6');
+          assert.equal(socket.remoteAddress, '::1');
+          socket.end();
+        });
+        server.listen(0, '::1', () => {
+          const client = net.connect(server.address().port, '::1', () => {
+            assert.equal(client.localAddress, '::1');
+            assert.equal(client.remoteFamily, 'IPv6');
+            assert.equal(client.remotePort, server.address().port);
+          });
+          client.resume();
+          client.on('close', () => server.close(() => clearTimeout(deadline)));
+        });
+        "#,
+    );
+}
+
+#[test]
 fn destroying_http_server_response_closes_the_connection() {
     Fixture::new().check(
         r#"
