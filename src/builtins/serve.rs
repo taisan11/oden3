@@ -7,7 +7,7 @@ use http_body_util::BodyExt;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
-    header::{HOST, HeaderName, HeaderValue},
+    header::{CONTENT_LENGTH, HOST, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
 };
@@ -141,6 +141,8 @@ impl Upload {
 }
 
 struct Download {
+    buffered: Option<Bytes>,
+    exact: bool,
     chunks: Option<mpsc::Receiver<Chunk>>,
     _closed: Option<DropGuard>,
 }
@@ -150,6 +152,9 @@ impl Body for Download {
     type Error = io::Error;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Chunk>> {
+        if let Some(data) = self.buffered.take() {
+            return Poll::Ready((!data.is_empty()).then(|| Ok(Frame::data(data))));
+        }
         match &mut self.chunks {
             Some(chunks) => chunks.poll_recv(cx),
             None => Poll::Ready(None),
@@ -157,11 +162,15 @@ impl Body for Download {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.chunks.is_none()
+        self.buffered.is_none() && self.chunks.is_none()
     }
 
     fn size_hint(&self) -> SizeHint {
-        if self.is_end_stream() {
+        if let Some(data) = &self.buffered
+            && self.exact
+        {
+            SizeHint::with_exact(data.len() as u64)
+        } else if self.is_end_stream() {
             SizeHint::with_exact(0)
         } else {
             SizeHint::default()
@@ -171,6 +180,8 @@ impl Body for Download {
 
 fn empty(status: StatusCode) -> Response<Download> {
     let mut response = Response::new(Download {
+        buffered: None,
+        exact: false,
         chunks: None,
         _closed: None,
     });
@@ -528,12 +539,19 @@ fn respond<'s>(
         };
         response.headers_mut().append(name, value);
     }
+    let body = args.get(5);
+    if body.is_uint8_array() {
+        let exact = !response.headers().contains_key(CONTENT_LENGTH);
+        let download = response.body_mut();
+        download.buffered = Some(bytes(scope, body)?.into());
+        download.exact = exact;
+    }
     let runtime = scope.get_slot_mut::<Runtime>()?;
     let mut sent = false;
     if let Some(exchange) = runtime.servers.exchanges.get_mut(&id)
         && let Some(head) = exchange.head.take()
     {
-        if args.get(5).is_true() {
+        if body.is_true() {
             let (send, recv) = mpsc::channel(1);
             exchange.download = Some(send);
             response.body_mut().chunks = Some(recv);

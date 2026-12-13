@@ -630,6 +630,56 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
 }
 
 #[test]
+fn oden_serve_sends_unread_buffered_responses_with_content_length() {
+    let output = Fixture::new().check(r#"
+const assert = require('node:assert/strict');
+
+(async () => {
+  const text = new Response('日本語');
+  const bytes = new Uint8Array([0, 255, 128]);
+  const binary = new Response(bytes);
+  bytes.fill(1);
+  const buffered = new Response('cloned');
+  const copy = buffered.clone();
+  const custom = new Response('unused');
+  Object.defineProperty(custom, 'body', { value: new Response('override').body });
+  const routes = { '/text': text, '/binary': binary, '/cloned': buffered,
+    '/custom': custom, '/empty': new Response(''),
+    '/explicit': new Response('ok', { headers: { 'content-length': '2' } }) };
+  const server = Oden.serve({ port: 0, fetch(request) { return routes[new URL(request.url).pathname]; } });
+  try {
+    const reply = await fetch(new URL('/text', server.url));
+    assert.equal(reply.headers.get('content-length'), '9');
+    assert.equal(reply.headers.get('transfer-encoding'), null);
+    assert.equal(await reply.text(), '日本語');
+    assert.equal(text.bodyUsed, true);
+    assert.throws(() => text.clone(), TypeError);
+    await assert.rejects(text.text(), TypeError);
+    assert.throws(() => new Response(text.body), TypeError);
+    const reader = text.body.getReader();
+    assert.equal((await reader.read()).done, true);
+    reader.releaseLock();
+
+    const bytesReply = await fetch(new URL('/binary', server.url));
+    assert.equal(bytesReply.headers.get('content-length'), '3');
+    assert.deepEqual([...await bytesReply.bytes()], [0, 255, 128]);
+    const empty = await fetch(new URL('/empty', server.url));
+    assert.equal(empty.headers.get('content-length'), '0');
+    assert.equal(await empty.text(), '');
+    assert.equal(await (await fetch(new URL('/cloned', server.url))).text(), 'cloned');
+    assert.equal(await copy.text(), 'cloned');
+    assert.equal(await (await fetch(new URL('/custom', server.url))).text(), 'override');
+    assert.equal(await (await fetch(new URL('/explicit', server.url))).text(), 'ok');
+  } finally {
+    await server.stop();
+  }
+  console.log('buffered responses ok');
+})();
+"#);
+    assert_eq!(stdout(&output), "buffered responses ok\n");
+}
+
+#[test]
 fn oden_serve_streams_chunked_uploads() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -686,7 +736,9 @@ server.finished.then(() => clearTimeout(watchdog));
     let mut response = String::new();
     client.read_to_string(&mut response).unwrap();
     assert!(response.starts_with("HTTP/1.1 200 "), "{response}");
-    assert!(response.ends_with("4\r\ndone\r\n0\r\n\r\n"), "{response}");
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.lines().any(|line| line == "content-length: 4"));
+    assert_eq!(body, "done");
     assert!(child.wait().unwrap().success());
 }
 

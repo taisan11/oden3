@@ -130,9 +130,17 @@
     return onAbort(signal, () => weak.deref()?.error(signal.reason));
   }
   function attach(object, input, isStream = false, signal = null) {
-    const state = { source: input === null ? null : isStream ? input : byteStream(input), stream: null, transferred: false, signal };
+    const state = { source: null, stream: null, transferred: false, signal, bytes: undefined };
     bodies.set(object, state);
     if (input === null) return;
+    wrapStream(state, isStream ? input : byteStream(input));
+  }
+  function attachBuffered(object, bytes) {
+    bodies.set(object, { source: null, stream: null, transferred: false, signal: null, bytes });
+  }
+  function wrapStream(state, source) {
+    const { signal } = state;
+    state.source = source;
     let reader;
     let removeAbort;
     state.stream = new ReadableStream({
@@ -170,11 +178,28 @@
       },
     });
   }
+  const emptyBytes = new Uint8Array();
+  function bodyStream(state) {
+    if (state.bytes !== undefined) {
+      const bytes = state.bytes;
+      state.bytes = undefined;
+      if (state.transferred) {
+        state.stream = byteStream(bytes);
+        const reader = state.stream.getReader();
+        void reader.read();
+        reader.releaseLock();
+      } else {
+        wrapStream(state, byteStream(bytes));
+      }
+    }
+    return state.stream;
+  }
   const bodyUsed = (state) => state.transferred || isDisturbed(state.stream);
   const bodyUnusable = (state) => state.stream?.locked || bodyUsed(state);
   function cloneBody(from, to) {
     const state = bodies.get(from);
     if (bodyUnusable(state)) throw new TypeError('Body is unusable');
+    bodyStream(state);
     if (!state.source) return attach(to, null);
     const [left, right] = state.source.tee();
     state.source = left;
@@ -182,10 +207,11 @@
   }
   async function consume(object) {
     const state = bodies.get(object);
-    if (!state.stream) return new Uint8Array();
     if (bodyUnusable(state)) throw new TypeError('Body is unusable');
+    const stream = bodyStream(state);
+    if (!stream) return new Uint8Array();
     const parts = [];
-    for await (const part of state.stream) parts.push(part);
+    for await (const part of stream) parts.push(part);
     return join(parts);
   }
   const decode = (bytes) => new TextDecoder().decode(bytes);
@@ -233,7 +259,7 @@
     }
   }
   class Body {
-    get body() { return bodies.get(this).stream; }
+    get body() { return bodyStream(bodies.get(this)); }
     get bodyUsed() { return bodyUsed(bodies.get(this)); }
     async arrayBuffer() { return (await consume(this)).buffer; }
     async bytes() { return consume(this); }
@@ -242,6 +268,7 @@
     async blob() { return new Blob([await consume(this)], { type: this.headers.get('content-type') ?? '' }); }
     async formData() { return formDataFrom(await consume(this), this.headers.get('content-type') ?? ''); }
   }
+  const getBody = Object.getOwnPropertyDescriptor(Body.prototype, 'body').get;
   const nullStatus = (status) => status === 204 || status === 205 || status === 304;
   const redirectStatuses = [301, 302, 303, 307, 308];
   function parseURL(value) {
@@ -343,7 +370,8 @@
       if (body !== null) {
         if (nullStatus(status)) throw new TypeError('This response status cannot have a body');
         const [value, type] = bodyInit(body);
-        attach(this, value, value instanceof ReadableStream);
+        if (value instanceof ReadableStream) attach(this, value, true);
+        else attachBuffered(this, value);
         if (type && !responseHeaders.has('content-type')) responseHeaders.set('content-type', type);
       } else {
         attach(this, null);
@@ -380,6 +408,17 @@
       if (!responseHeaders.has('content-type')) responseHeaders.set('content-type', 'application/json');
       return new Response(json, { status: init?.status, statusText: init?.statusText, headers: responseHeaders });
     }
+  }
+  function takeServerBody(response) {
+    const state = bodies.get(response);
+    if (state?.bytes === undefined || state.transferred || Object.getPrototypeOf(response) !== Response.prototype
+        || Object.hasOwn(response, 'body') || Object.hasOwn(Response.prototype, 'body')
+        || Object.getPrototypeOf(Response.prototype) !== Body.prototype
+        || Object.getOwnPropertyDescriptor(Body.prototype, 'body')?.get !== getBody) return;
+    const bytes = state.bytes;
+    state.bytes = emptyBytes;
+    state.transferred = true;
+    return bytes;
   }
   function networkResponse(status, statusText, pairs, url, redirected, stream, type = 'basic', signal = null) {
     const result = Object.create(Response.prototype);
@@ -472,5 +511,5 @@
       throw signal.aborted ? signal.reason : error;
     }
   }
-  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest };
+  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody };
 })
