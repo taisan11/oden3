@@ -365,7 +365,7 @@ async fn serve_http1(
             is_connect,
             is_head,
             allows_body,
-            framing,
+            has_body,
             expect_continue,
             keep_alive,
             http10,
@@ -404,7 +404,7 @@ async fn serve_http1(
             .await?;
             return Ok(());
         }
-        let upload = (allows_body && !framing.is_empty()).then(|| {
+        let upload = (allows_body && has_body).then(|| {
             let shared = match std::mem::replace(
                 &mut input,
                 ConnectionInput::Direct(ReadBuffer::new(stream.clone())),
@@ -415,7 +415,7 @@ async fn serve_http1(
             input = ConnectionInput::Shared(shared.clone());
             Arc::new(Upload {
                 body: Mutex::new(UploadBody {
-                    decoder: BodyReader::new(framing),
+                    decoder: BodyReader::Active,
                     buffered: VecDeque::new(),
                     error: None,
                 }),
@@ -436,7 +436,7 @@ async fn serve_http1(
             is_head,
             http10,
             keep_alive,
-            unconsumed: !framing.is_empty() && upload.is_none(),
+            unconsumed: has_body && upload.is_none(),
             stream: stream.clone(),
             stop: stop.clone(),
             upload: upload.clone(),
@@ -455,8 +455,8 @@ async fn serve_http1(
                     if let Some(upload) = &upload {
                         upload.expect.lock().await.take();
                     }
-                    let unconsumed = !framing.is_empty()
-                        && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+                    let unconsumed =
+                        has_body && !upload.as_ref().is_some_and(|upload| upload.is_complete());
                     return write_empty(
                         &stream,
                         &mut output,
@@ -495,8 +495,7 @@ async fn serve_http1(
         } else {
             serve.await
         };
-        let unconsumed =
-            !framing.is_empty() && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+        let unconsumed = has_body && !upload.as_ref().is_some_and(|upload| upload.is_complete());
         if result.is_err() {
             disconnected.cancel();
         }

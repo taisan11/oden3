@@ -1,4 +1,5 @@
-use http::{Method, StatusCode, Uri, uri::Authority};
+use http::{StatusCode, Uri, uri::Authority};
+use shiguredo_http11::{BodyKind, BodyProgress, DecoderLimits, RequestDecoder};
 use std::{
     io::{self, Write},
     net::SocketAddr,
@@ -12,40 +13,36 @@ const READ_SIZE: usize = 8192;
 
 pub(super) struct ReadBuffer {
     stream: Arc<TcpStream>,
-    bytes: Vec<u8>,
-    start: usize,
+    decoder: RequestDecoder,
+    head_bytes: usize,
 }
 
 impl ReadBuffer {
     pub(super) fn new(stream: Arc<TcpStream>) -> Self {
         Self {
             stream,
-            bytes: Vec::with_capacity(READ_SIZE),
-            start: 0,
+            decoder: request_decoder(),
+            head_bytes: 0,
         }
     }
 
-    fn available(&self) -> &[u8] {
-        &self.bytes[self.start..]
-    }
-
-    fn compact(&mut self) {
-        if self.start != 0 {
-            if self.start == self.bytes.len() {
-                self.bytes.clear();
-            } else {
-                self.bytes.copy_within(self.start.., 0);
-                self.bytes.truncate(self.bytes.len() - self.start);
-            }
-            self.start = 0;
+    fn try_fill(&mut self) -> io::Result<usize> {
+        let size = HEAD_LIMIT
+            .saturating_sub(self.decoder.remaining().len())
+            .min(READ_SIZE);
+        if size == 0 {
+            return Err(invalid("HTTP decoder buffer is full"));
         }
+        let buffer = self.decoder.mut_buf(size).map_err(decode_error)?;
+        let result = self.stream.try_read(buffer);
+        self.decoder
+            .advance_buf(result.as_ref().copied().unwrap_or(0));
+        result
     }
 
     async fn fill(&mut self) -> io::Result<bool> {
-        self.compact();
-        self.bytes.reserve(READ_SIZE);
         loop {
-            match self.stream.try_read_buf(&mut self.bytes) {
+            match self.try_fill() {
                 Ok(0) => return Ok(false),
                 Ok(_) => return Ok(true),
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
@@ -61,24 +58,13 @@ impl ReadBuffer {
         address: SocketAddr,
     ) -> io::Result<Option<Option<RequestHead>>> {
         loop {
-            if !self.available().is_empty()
-                && let Some((used, head)) = RequestHead::parse(self.available(), address)?
-            {
-                self.start += used;
+            if let Some(head) = decode_head(&mut self.decoder, &mut self.head_bytes, address)? {
                 return Ok(Some(Some(head)));
             }
-            if self.available().len() >= HEAD_LIMIT {
-                return Err(invalid("Request headers are too large"));
-            }
-            self.compact();
-            self.bytes.reserve(READ_SIZE);
-            match self.stream.try_read_buf(&mut self.bytes) {
+            match self.try_fill() {
                 Ok(0) => {
-                    return if self.available().is_empty() {
-                        Ok(Some(None))
-                    } else {
-                        Err(eof())
-                    };
+                    self.end_of_heads()?;
+                    return Ok(Some(None));
                 }
                 Ok(_) => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => return Ok(None),
@@ -89,58 +75,80 @@ impl ReadBuffer {
 
     pub(super) async fn head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
         loop {
-            if !self.available().is_empty()
-                && let Some((used, head)) = RequestHead::parse(self.available(), address)?
-            {
-                self.start += used;
+            if let Some(head) = decode_head(&mut self.decoder, &mut self.head_bytes, address)? {
                 return Ok(Some(head));
             }
-            if self.available().len() >= HEAD_LIMIT {
-                return Err(invalid("Request headers are too large"));
-            }
             if !self.fill().await? {
-                return if self.available().is_empty() {
-                    Ok(None)
-                } else {
-                    Err(eof())
-                };
+                self.end_of_heads()?;
+                return Ok(None);
             }
         }
     }
 
-    async fn require(&mut self) -> io::Result<()> {
-        if self.fill().await? {
+    fn end_of_heads(&self) -> io::Result<()> {
+        if self.head_bytes == 0 && self.decoder.remaining().is_empty() {
             Ok(())
         } else {
             Err(eof())
         }
     }
+}
 
-    async fn data(&mut self, remaining: &mut u64) -> io::Result<Vec<u8>> {
-        if self.available().is_empty() {
-            self.require().await?;
+fn request_decoder() -> RequestDecoder {
+    RequestDecoder::with_limits(DecoderLimits {
+        max_buffer_size: 2 * HEAD_LIMIT,
+        max_header_line_size: 2 * HEAD_LIMIT,
+        max_start_line_size: HEAD_LIMIT,
+        max_body_size: u64::MAX,
+        max_chunk_line_size: HEAD_LIMIT,
+        ..DecoderLimits::default()
+    })
+}
+
+fn decode_head(
+    decoder: &mut RequestDecoder,
+    head_bytes: &mut usize,
+    address: SocketAddr,
+) -> io::Result<Option<RequestHead>> {
+    let data = decoder.remaining();
+    let available = data.len();
+    let transcode = if data.is_ascii() {
+        None
+    } else {
+        let end = if *head_bytes != 0 && data.starts_with(b"\r\n") {
+            Some(2)
+        } else {
+            memchr::memmem::find(data, b"\r\n\r\n").map(|start| start + 4)
+        };
+        match end {
+            Some(end) if *head_bytes + end <= HEAD_LIMIT => {
+                (!data[..end].is_ascii()).then_some(end)
+            }
+            None if *head_bytes + available < HEAD_LIMIT => return Ok(None),
+            _ => return Err(invalid("Request headers are too large")),
         }
-        let len = self
-            .available()
-            .len()
-            .min(READ_SIZE)
-            .min(usize::try_from(*remaining).unwrap_or(usize::MAX));
-        let data = self.available()[..len].to_vec();
-        self.start += len;
-        *remaining -= len as u64;
-        Ok(data)
+    };
+    if let Some(end) = transcode {
+        // Keep wire header bytes reversible across the decoder's UTF-8 API, without touching the body.
+        let data = decoder.take_remaining();
+        let mut head = String::with_capacity(end);
+        head.extend(data[..end].iter().copied().map(char::from));
+        decoder.feed(head.as_bytes()).map_err(decode_error)?;
+        decoder.feed(&data[end..]).map_err(decode_error)?;
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum Framing {
-    Length(u64),
-    Chunked,
-}
-
-impl Framing {
-    pub(super) fn is_empty(self) -> bool {
-        matches!(self, Self::Length(0))
+    let head = decoder.decode_headers().map_err(decode_error)?;
+    if transcode.is_some() && head.is_none() {
+        return Err(invalid("Incomplete request headers"));
+    }
+    let remaining = decoder.remaining().len();
+    *head_bytes += available - remaining;
+    match head {
+        Some((head, body)) if *head_bytes <= HEAD_LIMIT => {
+            *head_bytes = 0;
+            RequestHead::from_decoded(head, body, address).map(Some)
+        }
+        None if *head_bytes + remaining < HEAD_LIMIT => Ok(None),
+        _ => Err(invalid("Request headers are too large")),
     }
 }
 
@@ -149,7 +157,7 @@ pub(super) struct RequestHead {
     pub(super) is_connect: bool,
     pub(super) is_head: bool,
     pub(super) allows_body: bool,
-    pub(super) framing: Framing,
+    pub(super) has_body: bool,
     pub(super) expect_continue: bool,
     pub(super) keep_alive: bool,
     pub(super) http10: bool,
@@ -189,6 +197,14 @@ fn parse_content_length_value(raw: &[u8], length: &mut Option<u64>) -> io::Resul
 fn has_token_bytes(raw: &[u8], token: &[u8]) -> bool {
     raw.split(|&b| b == b',')
         .any(|part| part.trim_ascii().eq_ignore_ascii_case(token))
+}
+
+fn append_header_value(metadata: &mut Vec<u8>, value: &str) {
+    if value.is_ascii() {
+        metadata.extend_from_slice(value.as_bytes());
+    } else {
+        metadata.extend(value.chars().map(|ch| ch as u8));
+    }
 }
 
 fn is_canonical_ipv4(host: &[u8]) -> bool {
@@ -323,47 +339,38 @@ fn parse_url_slow(raw_path: &str, host: Option<&[u8]>, address: SocketAddr) -> i
 }
 
 impl RequestHead {
-    fn parse(data: &[u8], address: SocketAddr) -> io::Result<Option<(usize, Self)>> {
-        let mut raw = [httparse::EMPTY_HEADER; 100];
-        let mut request = httparse::Request::new(&mut raw);
-        let Some(used) = parse_head(data, HEAD_LIMIT, |data| request.parse(data))? else {
-            return Ok(None);
-        };
-        let method_str = request.method.unwrap();
+    fn from_decoded(
+        request: shiguredo_http11::RequestHead,
+        body: BodyKind,
+        address: SocketAddr,
+    ) -> io::Result<Self> {
+        let method_str = request.method();
         let (is_connect, is_head, allows_body) = match method_str {
             "GET" => (false, false, false),
-            "POST" | "PUT" | "DELETE" | "PATCH" | "OPTIONS" => (false, false, true),
             "HEAD" => (false, true, false),
             "CONNECT" => (true, false, true),
-            other => {
-                Method::from_bytes(other.as_bytes())
-                    .map_err(|_| invalid("Invalid request method"))?;
-                (false, false, true)
-            }
+            _ => (false, false, true),
         };
-        let http10 = request.version == Some(0);
+        let http10 = match request.version() {
+            "HTTP/1.0" => true,
+            "HTTP/1.1" => false,
+            _ => return Err(invalid("Unsupported HTTP version")),
+        };
+        let has_body = matches!(body, BodyKind::ContentLength(1..) | BodyKind::Chunked);
 
-        let mut length: Option<u64> = None;
-        let mut te_count: u8 = 0;
-        let mut te_chunked = false;
+        let mut has_transfer_encoding = false;
         let mut has_expect_continue = false;
         let mut has_conn_close = false;
         let mut has_conn_keep_alive = false;
         let mut host: Option<&[u8]> = None;
         let mut header_bytes = 0usize;
 
-        for header in request.headers.iter() {
-            let name = header.name.as_bytes();
-            if name.is_empty()
-                || name.len() > 32768
-                || !name.iter().all(|&b| is_header_name_byte(b))
-            {
+        for (name, value) in request.headers() {
+            let name = name.as_bytes();
+            if name.len() > 32768 {
                 return Err(invalid("Invalid request header name"));
             }
-            let value = header.value;
-            if !value.iter().all(|&b| is_header_value_byte(b)) {
-                return Err(invalid("Invalid request header value"));
-            }
+            let value = value.as_bytes();
             header_bytes += name.len() + value.len() + 2;
             match name.len() {
                 4 if name.eq_ignore_ascii_case(b"host") => {
@@ -384,34 +391,22 @@ impl RequestHead {
                         has_conn_keep_alive = true;
                     }
                 }
-                14 if name.eq_ignore_ascii_case(b"content-length") => {
-                    parse_content_length_value(value, &mut length)?;
-                }
                 17 if name.eq_ignore_ascii_case(b"transfer-encoding") => {
-                    for token in value.split(|&b| b == b',').map(|t| t.trim_ascii()) {
-                        te_count = te_count.saturating_add(1);
-                        if te_count == 1 && token.eq_ignore_ascii_case(b"chunked") {
-                            te_chunked = true;
-                        } else {
-                            te_chunked = false;
-                        }
+                    if has_transfer_encoding
+                        || !matches!(body, BodyKind::Chunked)
+                        || !value.eq_ignore_ascii_case(b"chunked")
+                    {
+                        return Err(invalid("Invalid request transfer encoding"));
                     }
+                    has_transfer_encoding = true;
                 }
                 _ => {}
             }
         }
 
-        let framing = if te_count > 0 {
-            if http10 || length.is_some() || !te_chunked {
-                return Err(invalid("Invalid request transfer encoding"));
-            }
-            Framing::Chunked
-        } else {
-            Framing::Length(length.unwrap_or(0))
-        };
-        let expect_continue = !http10 && !framing.is_empty() && has_expect_continue;
+        let expect_continue = !http10 && has_body && has_expect_continue;
         let keep_alive = !has_conn_close && (!http10 || has_conn_keep_alive);
-        let raw_path = request.path.unwrap();
+        let raw_path = request.uri();
 
         let metadata = if is_connect {
             Box::default()
@@ -429,12 +424,12 @@ impl RequestHead {
                 metadata.extend_from_slice(auth);
                 metadata.extend_from_slice(raw_path.as_bytes());
                 metadata.push(0);
-                for header in request.headers.iter() {
-                    for &b in header.name.as_bytes() {
+                for (name, value) in request.headers() {
+                    for &b in name.as_bytes() {
                         metadata.push(b.to_ascii_lowercase());
                     }
                     metadata.push(0);
-                    metadata.extend_from_slice(header.value);
+                    append_header_value(&mut metadata, value);
                     metadata.push(0);
                 }
                 metadata.into_boxed_slice()
@@ -446,80 +441,65 @@ impl RequestHead {
                 metadata.push(0);
                 metadata.extend_from_slice(url.as_bytes());
                 metadata.push(0);
-                for header in request.headers.iter() {
-                    for &b in header.name.as_bytes() {
+                for (name, value) in request.headers() {
+                    for &b in name.as_bytes() {
                         metadata.push(b.to_ascii_lowercase());
                     }
                     metadata.push(0);
-                    metadata.extend_from_slice(header.value);
+                    append_header_value(&mut metadata, value);
                     metadata.push(0);
                 }
                 metadata.into_boxed_slice()
             }
         };
 
-        Ok(Some((
-            used,
-            Self {
-                metadata,
-                is_connect,
-                is_head,
-                allows_body,
-                framing,
-                expect_continue,
-                keep_alive,
-                http10,
-            },
-        )))
+        Ok(Self {
+            metadata,
+            is_connect,
+            is_head,
+            allows_body,
+            has_body,
+            expect_continue,
+            keep_alive,
+            http10,
+        })
     }
 }
 
 pub(super) enum BodyReader {
-    Length(u64),
-    Chunked { remaining: u64, crlf: bool },
+    Active,
     Done,
 }
 
 impl BodyReader {
-    pub(super) fn new(framing: Framing) -> Self {
-        match framing {
-            Framing::Length(length) => Self::Length(length),
-            Framing::Chunked => Self::Chunked {
-                remaining: 0,
-                crlf: false,
-            },
-        }
-    }
-
     pub(super) fn is_done(&self) -> bool {
-        matches!(self, Self::Length(0) | Self::Done)
+        matches!(self, Self::Done)
     }
 
     pub(super) async fn read(&mut self, input: &mut ReadBuffer) -> io::Result<Option<Vec<u8>>> {
-        match self {
-            Self::Length(0) | Self::Done => Ok(None),
-            Self::Length(remaining) => input.data(remaining).await.map(Some),
-            Self::Chunked { remaining, crlf } => {
-                if *remaining == 0 {
-                    loop {
-                        let mut trailers = [httparse::EMPTY_HEADER; 100];
-                        match parse_chunk(input.available(), *crlf, HEAD_LIMIT, &mut trailers)? {
-                            Some((used, 0, _)) => {
-                                input.start += used;
-                                *self = Self::Done;
-                                return Ok(None);
-                            }
-                            Some((used, size, _)) => {
-                                *remaining = size;
-                                *crlf = true;
-                                input.start += used;
-                                break;
-                            }
-                            None => input.require().await?,
-                        }
+        loop {
+            if self.is_done() {
+                return Ok(None);
+            }
+            if let Some(data) = input.decoder.peek_body().filter(|data| !data.is_empty()) {
+                let chunk = data[..data.len().min(READ_SIZE)].to_vec();
+                let progress = input
+                    .decoder
+                    .consume_body(chunk.len())
+                    .map_err(decode_error)?;
+                if matches!(progress, BodyProgress::Complete { .. }) {
+                    *self = Self::Done;
+                }
+                return Ok(Some(chunk));
+            }
+            match input.decoder.progress().map_err(decode_error)? {
+                BodyProgress::Advanced => {}
+                BodyProgress::Complete { .. } => *self = Self::Done,
+                BodyProgress::NeedData => {
+                    if !input.fill().await? {
+                        return Err(eof());
                     }
                 }
-                input.data(remaining).await.map(Some)
             }
         }
     }
@@ -576,6 +556,10 @@ pub(super) fn parse_chunk<'data, 'headers>(
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+fn decode_error(error: shiguredo_http11::Error) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
 fn eof() -> io::Error {
@@ -745,7 +729,12 @@ pub(super) fn encode_chunk(output: &mut Vec<u8>, chunked: bool, data: &[u8]) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{RequestHead, is_simple_authority, is_simple_path_and_query, parse_url_slow};
+    use super::{
+        BodyReader, ReadBuffer, decode_head, is_simple_authority, is_simple_path_and_query,
+        parse_url_slow, request_decoder,
+    };
+    use std::sync::Arc;
+    use tokio::net::{TcpListener, TcpStream};
 
     fn extract_url(metadata: &[u8]) -> &str {
         let mut parts = metadata.split(|&b| b == 0);
@@ -758,13 +747,100 @@ mod tests {
         let addr = "127.0.0.1:80".parse().unwrap();
         let first = b"GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n";
         let second = b"GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n";
-        for end in 0..first.len() {
-            assert!(RequestHead::parse(&first[..end], addr).unwrap().is_none());
+        let mut decoder = request_decoder();
+        let mut head_bytes = 0;
+        for byte in &first[..first.len() - 1] {
+            decoder.feed(std::slice::from_ref(byte)).unwrap();
+            assert!(
+                decode_head(&mut decoder, &mut head_bytes, addr)
+                    .unwrap()
+                    .is_none()
+            );
         }
-        let input = [first.as_slice(), second.as_slice()].concat();
-        let (used, request) = RequestHead::parse(&input, addr).unwrap().unwrap();
+        decoder.feed(&first[first.len() - 1..]).unwrap();
+        decoder.feed(second).unwrap();
+        let request = decode_head(&mut decoder, &mut head_bytes, addr)
+            .unwrap()
+            .unwrap();
         assert_eq!(extract_url(&request.metadata), "http://localhost/first");
-        assert_eq!(&input[used..], second);
+        assert_eq!(decoder.remaining(), second);
+        let request = decode_head(&mut decoder, &mut head_bytes, addr)
+            .unwrap()
+            .unwrap();
+        assert_eq!(extract_url(&request.metadata), "http://localhost/second");
+    }
+
+    #[test]
+    fn enforces_total_head_limit_across_fragmented_lines() {
+        let addr = "127.0.0.1:80".parse().unwrap();
+        let mut decoder = request_decoder();
+        let mut head_bytes = 0;
+        decoder
+            .feed(b"GET / HTTP/1.1\r\nHost: localhost\r\n")
+            .unwrap();
+        let header = format!("X-Data: {}\r\n", "a".repeat(super::HEAD_LIMIT / 2));
+        decoder.feed(header.as_bytes()).unwrap();
+        assert!(
+            decode_head(&mut decoder, &mut head_bytes, addr)
+                .unwrap()
+                .is_none()
+        );
+        decoder.feed(header.as_bytes()).unwrap();
+        decoder.feed(b"\r\n").unwrap();
+        assert!(decode_head(&mut decoder, &mut head_bytes, addr).is_err());
+    }
+
+    #[test]
+    fn preserves_latin1_header_bytes_without_transcoding_the_upload() {
+        let addr = "127.0.0.1:80".parse().unwrap();
+        let mut decoder = request_decoder();
+        let mut head_bytes = 0;
+        decoder
+            .feed(b"POST / HTTP/1.1\r\nHost: localhost\r\n")
+            .unwrap();
+        assert!(
+            decode_head(&mut decoder, &mut head_bytes, addr)
+                .unwrap()
+                .is_none()
+        );
+        decoder.feed(b"X-Data: caf\xe9 #2 caf\xc3\xa9\r\n").unwrap();
+        assert!(
+            decode_head(&mut decoder, &mut head_bytes, addr)
+                .unwrap()
+                .is_none()
+        );
+        decoder.feed(b"Content-Length: 1\r\n\r\n\xff").unwrap();
+        let request = decode_head(&mut decoder, &mut head_bytes, addr)
+            .unwrap()
+            .unwrap();
+        assert!(request.has_body);
+        assert!(
+            request
+                .metadata
+                .ends_with(b"x-data\0caf\xe9 #2 caf\xc3\xa9\0content-length\x001\0")
+        );
+        assert_eq!(decoder.peek_body().unwrap(), b"\xff");
+    }
+
+    #[tokio::test]
+    async fn chunked_body_preserves_next_request_after_trailers() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).await.unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut input = ReadBuffer::new(Arc::new(stream));
+        input.decoder.feed(
+            b"POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\nTrailer: X-End\r\n\r\n\
+              3;example=yes\r\nabc\r\n0\r\nX-End: done\r\n\r\n\
+              GET /next HTTP/1.1\r\nHost: localhost\r\n\r\n",
+        ).unwrap();
+        assert!(input.head(addr).await.unwrap().unwrap().has_body);
+        let mut body = BodyReader::Active;
+        assert_eq!(body.read(&mut input).await.unwrap().unwrap(), b"abc");
+        assert!(body.read(&mut input).await.unwrap().is_none());
+        assert!(body.is_done());
+        let next = input.head(addr).await.unwrap().unwrap();
+        assert_eq!(extract_url(&next.metadata), "http://localhost/next");
     }
 
     #[test]
@@ -775,9 +851,13 @@ mod tests {
             "Content-Length: 2\r\nTransfer-Encoding: chunked",
             "Transfer-Encoding: chunked, chunked",
             "Content-Length: +2",
+            "Transfer-Encoding: ,chunked",
+            "Transfer-Encoding: ,",
         ] {
             let head = format!("POST / HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n\r\n");
-            assert!(RequestHead::parse(head.as_bytes(), addr).is_err());
+            let mut decoder = request_decoder();
+            decoder.feed(head.as_bytes()).unwrap();
+            assert!(decode_head(&mut decoder, &mut 0, addr).is_err());
         }
     }
 
@@ -805,7 +885,14 @@ mod tests {
                 is_simple_authority(host.as_bytes()) && is_simple_path_and_query(path.as_bytes());
             assert_eq!(is_fast, expect_fast, "host={host} path={path}");
             let raw = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n");
-            let (_, parsed) = RequestHead::parse(raw.as_bytes(), addr).unwrap().unwrap();
+            let mut decoder = request_decoder();
+            decoder.feed(raw.as_bytes()).unwrap();
+            let parsed = decode_head(&mut decoder, &mut 0, addr);
+            if path.contains('#') {
+                assert!(parsed.is_err());
+                continue;
+            }
+            let parsed = parsed.unwrap().unwrap();
             let slow = parse_url_slow(path, Some(host.as_bytes()), addr).unwrap();
             assert_eq!(extract_url(&parsed.metadata), slow);
         }

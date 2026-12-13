@@ -3826,6 +3826,7 @@ dependencies = [
  "scrypt",
  "sha1",
  "sha2",
+ "shiguredo_http11",
  "simdutf8",
  "socket2 0.6.7",
  "subtle",
@@ -5088,6 +5089,12 @@ dependencies = [
  "keccak 0.2.3",
  "sponge-cursor",
 ]
+
+[[package]]
+name = "shiguredo_http11"
+version = "2026.7.0-canary.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61a61239e1c29b3f52a2ed9268010f9fa51a13b3314155a3b8d13b46d06c683b"
 
 [[package]]
 name = "shlex"
