@@ -132,6 +132,12 @@ fn tls_wrapped_socket_verifies_the_original_hostname() {
     check_tls_socket_wrap("hostname");
 }
 
+#[test]
+fn tls_wraps_a_connected_socket_and_consumes_buffered_input() {
+    check_tls_socket_wrap("connected");
+    check_tls_socket_wrap("buffered");
+}
+
 fn check_tls_socket_wrap(mode: &str) {
     let fixture = tls_fixture();
     let output = fixture.check(&include_str!("fixtures/tls/wrap.cjs").replace("WRAP_MODE", mode));

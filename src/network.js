@@ -764,7 +764,7 @@
     }
 
     _startReading() {
-      if (this._reading || this.destroyed || this._id === null) return;
+      if (this._reading || this.destroyed || this._id === null || this._tlsDetach) return;
       this._reading = true;
       const id = this._id;
       const pump = () => {
@@ -772,9 +772,11 @@
           this._reading = false;
           return;
         }
-        host('net', 'read', id).then(
+        const read = this._readJob = host('net', 'read', id);
+        read.then(
           (chunk) => {
-            if (this.destroyed || this._id !== id) {
+            this._readJob = undefined;
+            if (this.destroyed || this._id !== id || this._tlsDetach) {
               this._reading = false;
               return;
             }
@@ -795,14 +797,41 @@
             }
           },
           (err) => {
+            this._readJob = undefined;
             this._reading = false;
-            if (!this.destroyed && this._id === id) {
+            if (!this.destroyed && this._id === id && !this._tlsDetach) {
               this.destroy(err);
             }
           },
         );
       };
       pump();
+    }
+
+    async _detachForTls() {
+      const id = this._id;
+      const state = this._readableState;
+      if (id === null || this._tlsDetach || this.destroyed || this.writableEnded ||
+          this.writableLength || state.decoder) {
+        throw new Error('TLS requires a TCP socket without pending writes or text decoding');
+      }
+      this._tlsDetach = true;
+      this.pause();
+      let pending;
+      if (this._readJob) {
+        host('net', 'stopRead', id);
+        pending = await this._readJob;
+      }
+      if (this.destroyed || this._id !== id) throw new Error('TCP socket closed before the TLS handshake');
+      let prefix;
+      if (state.length) {
+        prefix = state.buffer.concat(state.length);
+        state.buffer.clear();
+        state.length = 0;
+      }
+      if (pending?.length) prefix = prefix ? Buffer.concat([prefix, pending]) : pending;
+      this._id = null;
+      return [id, prefix];
     }
 
     _read() {
@@ -823,7 +852,7 @@
     }
 
     _writeData(data, callback) {
-      if (this.destroyed) {
+      if (this.destroyed || this._tlsDetach) {
         callback(new Error('Socket is closed'));
         return;
       }
@@ -842,7 +871,7 @@
     }
 
     _final(callback) {
-      if (this._id !== null) {
+      if (this._id !== null && !this._tlsDetach) {
         host('net', 'shutdown', this._id).then(() => callback(), () => callback());
       } else if (this.connecting && !this.destroyed) {
         this._pendingFinal = callback;
@@ -1639,21 +1668,21 @@
         };
         const adopt = () => {
           if (this.destroyed) return;
-          if (socket._id === null || socket._reading || socket.readableLength || socket.writableLength) {
-            this.destroy(new Error('TLS requires a TCP socket without pending I/O'));
-            return;
-          }
-          const id = socket._id;
-          socket._id = null;
-          this._attachConnection({
-            id,
-            localAddress: socket.localAddress,
-            localPort: socket.localPort,
-            localFamily: socket.localFamily,
-            remoteAddress: socket.remoteAddress,
-            remotePort: socket.remotePort,
-            remoteFamily: socket.remoteFamily,
-          }, socket._connectHost);
+          socket._detachForTls().then(([id, prefix]) => {
+            if (this.destroyed) {
+              host('net', 'destroy', id);
+              return;
+            }
+            this._attachConnection({
+              id,
+              localAddress: socket.localAddress,
+              localPort: socket.localPort,
+              localFamily: socket.localFamily,
+              remoteAddress: socket.remoteAddress,
+              remotePort: socket.remotePort,
+              remoteFamily: socket.remoteFamily,
+            }, socket._connectHost, prefix);
+          }, failed);
         };
         this.connecting = socket.connecting;
         socket.once('error', failed);
@@ -1669,7 +1698,7 @@
       }
     }
 
-    _attachConnection(info, wrappedHost) {
+    _attachConnection(info, wrappedHost, prefix) {
       this._initConnection(info);
       const options = this._tlsOptions;
       this.servername = options.servername || null;
@@ -1687,7 +1716,7 @@
         this.destroy(error);
         return;
       }
-      this._startTls(config);
+      this._startTls(config, undefined, prefix);
       if (!this.destroyed) this.emit('connect');
     }
 
@@ -1699,7 +1728,7 @@
       return super.connect(this._tlsOptions);
     }
 
-    _startTls(config, server) {
+    _startTls(config, server, prefix) {
       const failed = (error) => {
         if (this.destroyed) return;
         if (server) {
@@ -1708,7 +1737,7 @@
         } else this.destroy(error);
       };
       try {
-        host('net', 'startTls', this._id, config, server?._handshakeTimeout ?? 120000).then(
+        host('net', 'startTls', this._id, config, server?._handshakeTimeout ?? 120000, prefix).then(
           (peer) => {
             if (!peer || this.destroyed) return;
             this.alpnProtocol = peer.alpn ?? false;

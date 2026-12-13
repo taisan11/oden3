@@ -21,10 +21,15 @@ use rustls::{
 };
 use std::{
     io,
+    pin::Pin,
     sync::{Arc, OnceLock},
+    task::{Context, Poll},
 };
 use tokio::{
-    io::{self as aio, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
+    io::{
+        self as aio, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf,
+        WriteHalf,
+    },
     net::TcpStream,
     sync::Mutex,
 };
@@ -32,8 +37,45 @@ use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use v8::{Local, PinScope, Value};
 use x509_parser::prelude::{FromDer, X509Certificate};
 
-type Stream = TlsStream<TcpStream>;
+type Stream = TlsStream<PrefixedStream>;
 const TLS_READ_SIZE: usize = 16 * 1024;
+
+struct PrefixedStream {
+    tcp: TcpStream,
+    prefix: io::Cursor<Vec<u8>>,
+}
+
+impl AsyncRead for PrefixedStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        if self.prefix.position() < self.prefix.get_ref().len() as u64 {
+            Pin::new(&mut self.prefix).poll_read(cx, buf)
+        } else {
+            Pin::new(&mut self.tcp).poll_read(cx, buf)
+        }
+    }
+}
+
+impl AsyncWrite for PrefixedStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bytes: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.tcp).poll_write(cx, bytes)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.tcp).poll_shutdown(cx)
+    }
+}
 
 pub(super) struct TlsIo {
     pub(super) socket: socket2::Socket,
@@ -307,8 +349,15 @@ impl Handshake {
         Ok(Self::Client(Arc::new(config), name, verifier))
     }
 
-    pub(super) async fn run(self, transport: TcpTransport) -> io::Result<(TlsIo, Peer)> {
-        let stream = transport.into_stream();
+    pub(super) async fn run(
+        self,
+        transport: TcpTransport,
+        prefix: Vec<u8>,
+    ) -> io::Result<(TlsIo, Peer)> {
+        let stream = PrefixedStream {
+            tcp: transport.into_stream(),
+            prefix: io::Cursor::new(prefix),
+        };
         let (stream, servername, failure) = match self {
             Self::Client(config, name, verifier) => {
                 let stream = TlsConnector::from(config).connect(name, stream).await?;
@@ -322,7 +371,7 @@ impl Handshake {
             }
         };
         let (socket, session) = stream.get_ref();
-        let socket = socket2::SockRef::from(socket).try_clone()?;
+        let socket = socket2::SockRef::from(&socket.tcp).try_clone()?;
         let peer = Peer {
             certificate: session
                 .peer_certificates()

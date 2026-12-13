@@ -38,6 +38,7 @@ struct TcpHandle {
 struct Connection {
     transport: Transport,
     cancel: CancellationToken,
+    stop_read: CancellationToken,
 }
 
 enum Transport {
@@ -104,6 +105,7 @@ impl Net {
                 connection: Arc::new(Connection {
                     transport: Transport::Tcp(transport, Mutex::default(), Mutex::default()),
                     cancel: CancellationToken::new(),
+                    stop_read: CancellationToken::new(),
                 }),
                 refed: true,
                 active_read_job: None,
@@ -362,6 +364,11 @@ pub fn dispatch<'s>(
             };
             let timeout =
                 Duration::from_millis(args.get(4).uint32_value(scope).unwrap_or(120_000).into());
+            let prefix = if args.get(5).is_undefined() {
+                Vec::new()
+            } else {
+                bytes(scope, args.get(5))?
+            };
             let resolver = v8::PromiseResolver::new(scope)?;
             let global = Global::new(scope, resolver);
             let runtime = scope.get_slot_mut::<Runtime>()?;
@@ -380,6 +387,7 @@ pub fn dispatch<'s>(
             let Connection {
                 transport: Transport::Tcp(tcp, ..),
                 cancel,
+                ..
             } = Arc::into_inner(handle.connection)?
             else {
                 return None;
@@ -390,10 +398,11 @@ pub fn dispatch<'s>(
                     biased;
                     _ = cancel_job.cancelled() => Ok(None),
                     result = async {
+                        let handshake = handshake.run(tcp, prefix);
                         if timeout.is_zero() {
-                            handshake.run(tcp).await
+                            handshake.await
                         } else {
-                            tokio::time::timeout(timeout, handshake.run(tcp)).await
+                            tokio::time::timeout(timeout, handshake).await
                                 .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out")))
                         }
                     } => result.map(Some),
@@ -410,6 +419,7 @@ pub fn dispatch<'s>(
                             connection: Arc::new(Connection {
                                 transport: Transport::Tls(Box::new(io)),
                                 cancel: pending.cancel,
+                                stop_read: CancellationToken::new(),
                             }),
                             refed: pending.refed,
                             active_read_job: None,
@@ -449,6 +459,7 @@ pub fn dispatch<'s>(
                     tokio::select! {
                         biased;
                         _ = connection.cancel.cancelled() => Ok(None),
+                        _ = connection.stop_read.cancelled() => Ok(None),
                         res = connection.transport.read() => res,
                     }
                 },
@@ -462,6 +473,13 @@ pub fn dispatch<'s>(
                 handle.active_read_job = Some(job_id);
             }
             Some(resolver.get_promise(scope).into())
+        }
+        "stopRead" => {
+            let id = args.get(2).uint32_value(scope)?;
+            if let Some(handle) = scope.get_slot::<Runtime>()?.net.sockets.get(&id) {
+                handle.connection.stop_read.cancel();
+            }
+            Some(v8::undefined(scope).into())
         }
         "write" | "writev" => {
             let id = args.get(2).uint32_value(scope)?;
