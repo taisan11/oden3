@@ -497,6 +497,23 @@ fn encode_file_url_path(units: &[u16], windows: bool) -> String {
     encoded
 }
 
+fn unc_to_file_url(rest: &[u16], trailing: bool) -> Result<String, i32> {
+    const BS: u16 = b'\\' as u16;
+    const SL: u16 = b'/' as u16;
+    let Some(sep) = rest.iter().position(|&u| u == BS || u == SL) else {
+        return Err(2);
+    };
+    if sep == 0 {
+        return Err(1);
+    }
+    let host = String::from_utf16_lossy(&rest[..sep]);
+    let mut path = encode_file_url_path(&rest[sep..], true);
+    if trailing && !path.ends_with('/') {
+        path.push('/');
+    }
+    Ok(format!("file://{host}{path}"))
+}
+
 fn path_to_file_url(
     resolved: &[u16],
     raw: &[u16],
@@ -504,7 +521,6 @@ fn path_to_file_url(
     windows: bool,
 ) -> Result<String, i32> {
     const BS: u16 = b'\\' as u16;
-    const SL: u16 = b'/' as u16;
     if !windows {
         let mut path = encode_file_url_path(resolved, false);
         if trailing && !path.ends_with('/') {
@@ -524,27 +540,10 @@ fn path_to_file_url(
             BS,
         ];
         let ext_prefix = [BS, BS, b'?' as u16, BS];
-        if raw.starts_with(&unc_prefix) {
-            let rest = resolved
-                .strip_prefix(&unc_prefix)
-                .unwrap_or(&raw[unc_prefix.len()..]);
-            let Some(sep) = rest.iter().position(|&u| u == BS || u == SL) else {
-                return Err(2);
-            };
-            if sep == 0 {
-                return Err(1);
-            }
-            let host = String::from_utf16_lossy(&rest[..sep]);
-            let mut path = encode_file_url_path(&rest[sep..], true);
-            if trailing && !path.ends_with('/') {
-                path.push('/');
-            }
-            return Ok(format!("file://{host}{path}"));
+        if let Some(rest) = raw.strip_prefix(&unc_prefix) {
+            return unc_to_file_url(rest, trailing);
         }
-        if raw.starts_with(&ext_prefix) {
-            let local = resolved
-                .strip_prefix(&ext_prefix)
-                .unwrap_or(&raw[ext_prefix.len()..]);
+        if let Some(local) = raw.strip_prefix(&ext_prefix) {
             let mut path = encode_file_url_path(local, true);
             if trailing && !path.ends_with('/') {
                 path.push('/');
@@ -555,23 +554,10 @@ fn path_to_file_url(
                 format!("file:///{path}")
             });
         }
-        let raw_rest = &raw[2..];
-        let Some(raw_sep) = raw_rest.iter().position(|&u| u == BS || u == SL) else {
-            return Err(2);
-        };
-        if raw_sep == 0 {
-            return Err(1);
-        }
-        let rest = resolved.strip_prefix(&[BS, BS]).unwrap_or(raw_rest);
-        let Some(sep) = rest.iter().position(|&u| u == BS || u == SL) else {
-            return Err(2);
-        };
-        let host = String::from_utf16_lossy(&rest[..sep]);
-        let mut path = encode_file_url_path(&rest[sep..], true);
-        if trailing && !path.ends_with('/') {
-            path.push('/');
-        }
-        return Ok(format!("file://{host}{path}"));
+        return unc_to_file_url(&raw[2..], trailing);
+    }
+    if let Some(rest) = resolved.strip_prefix(&[BS, BS]) {
+        return unc_to_file_url(rest, trailing);
     }
     let mut path = encode_file_url_path(resolved, true);
     if trailing && !path.ends_with('/') {
