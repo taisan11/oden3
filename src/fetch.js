@@ -464,6 +464,36 @@
       return new Response(json, { status: init?.status, statusText: init?.statusText, headers: responseHeaders });
     }
   }
+  async function wasmResponseBytes(source) {
+    const response = await source;
+    const state = responses.get(response);
+    if (!state) throw new TypeError('Expected a Response');
+    const type = headerGet.call(state.headers, 'content-type');
+    if (type?.replace(/^[\t ]+|[\t ]+$/g, '').toLowerCase() !== 'application/wasm') {
+      throw new TypeError('Expected Content-Type application/wasm');
+    }
+    if (state.status < 200 || state.status > 299 || state.type === 'opaque' || state.type === 'opaqueredirect') {
+      throw new TypeError('Invalid WebAssembly response');
+    }
+    return consume(response);
+  }
+  function installWasmStreaming(wasm) {
+    const { compile, instantiate } = wasm;
+    const methods = {
+      async compileStreaming(source, options = undefined) {
+        return compile(await wasmResponseBytes(source), options);
+      },
+      async instantiateStreaming(source, imports = undefined, options = undefined) {
+        if (imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))) {
+          throw new TypeError('Expected an imports object');
+        }
+        return instantiate(await wasmResponseBytes(source), imports, options);
+      },
+    };
+    for (const [name, value] of Object.entries(methods)) {
+      Object.defineProperty(wasm, name, { value, writable: true, configurable: true, enumerable: false });
+    }
+  }
   function takeServerBody(response) {
     const state = bodies.get(response);
     if (state?.buffered === undefined || state.transferred || Object.getPrototypeOf(response) !== Response.prototype
@@ -566,5 +596,5 @@
       throw signal.aborted ? signal.reason : error;
     }
   }
-  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody, serverResponseHeaders };
+  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming };
 })
