@@ -1313,6 +1313,7 @@
       this._closed = false;
       this._connected = false;
       this._remote = null;
+      this._pendingSends = 0;
       this._refed = true;
       this._receiving = false;
       if (typeof listener === 'function') {
@@ -1490,41 +1491,34 @@
         else process.nextTick(() => this.emit('error', err));
         return;
       }
-      try {
+      this._pendingSends++;
+      const submit = () => {
         this._ensureBoundSync();
-      } catch (err) {
-        if (typeof callback === 'function') process.nextTick(() => callback(err));
-        else process.nextTick(() => this.emit('error', err));
-        return;
-      }
-      const doSend = (ip) => {
-        if (this._closed) return;
-        host('dgram', 'send', this._id, buf, Number(port) || 0, ip).then(
-          (bytesSent) => {
-            if (typeof callback === 'function') callback(null, bytesSent);
-          },
-          (err) => {
-            if (typeof callback === 'function') callback(err);
-            else this.emit('error', err);
-          },
-        );
-      };
-      if (this._connected && !address && !port) {
-        doSend('');
-      } else {
+        if (this._connected && !address && !port) {
+          return host('dgram', 'send', this._id, buf, 0, '');
+        }
         const target = address || (this._family === 6 ? '::1' : '127.0.0.1');
         if (!isIP(target)) {
-          this._lookup(target, { family: this._family }, (err, ip) => {
-            if (err) {
-              if (typeof callback === 'function') callback(err);
-              else this.emit('error', err);
-              return;
-            }
-            doSend(ip);
-          });
-        } else {
-          doSend(target);
+          return new Promise((resolve, reject) => {
+            this._lookup(target, { family: this._family }, (err, ip) => err ? reject(err) : resolve(ip));
+          }).then((ip) => host('dgram', 'send', this._id, buf, Number(port) || 0, ip));
         }
+        return host('dgram', 'send', this._id, buf, Number(port) || 0, target);
+      };
+      const complete = (err, size) => {
+        try {
+          if (typeof callback === 'function') {
+            if (err) callback(err);
+            else callback(null, size);
+          } else if (err) this.emit('error', err);
+        } finally {
+          if (--this._pendingSends === 0 && this._closed) this._finishClose();
+        }
+      };
+      try {
+        submit().then((size) => complete(null, size), complete);
+      } catch (err) {
+        process.nextTick(() => complete(err));
       }
     }
 
@@ -1544,12 +1538,16 @@
       if (this._closed) return this;
       this._closed = true;
       if (typeof callback === 'function') this.once('close', callback);
+      if (!this._pendingSends) this._finishClose();
+      return this;
+    }
+
+    _finishClose() {
       if (this._id !== null) {
         host('dgram', 'close', this._id);
         this._id = null;
       }
       process.nextTick(() => this.emit('close'));
-      return this;
     }
 
     ref() {

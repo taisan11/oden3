@@ -6087,6 +6087,44 @@ fn net_server_close_releases_listener_before_rebinding() {
 }
 
 #[test]
+fn dgram_send_then_close_delivers_datagram_and_calls_back_first() {
+    let fixture = Fixture::new();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { createSocket } = require('node:dgram');
+        const { once } = require('node:events');
+        (async () => {
+          const timer = setTimeout(() => { throw Error('UDP send stalled'); }, 2500);
+          const server = createSocket('udp4');
+          server.bind(0, '127.0.0.1');
+          await once(server, 'listening');
+          const client = createSocket('udp4');
+          client.connect(server.address().port, '127.0.0.1');
+          await once(client, 'connect');
+          const packet = once(server, 'message');
+          const closed = once(client, 'close');
+          let sent = false;
+          client.send('queued', (err, size) => {
+            assert.ifError(err);
+            assert.equal(size, 6);
+            sent = true;
+          });
+          client.close();
+          await closed;
+          assert(sent);
+          const [data] = await packet;
+          assert.equal(data.toString(), 'queued');
+          server.close();
+          clearTimeout(timer);
+          console.log('UDP send before close');
+        })().catch(err => process.nextTick(() => { throw err; }));
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "UDP send before close");
+}
+
+#[test]
 fn dgram_preserves_packet_boundaries_and_peer_metadata() {
     let fixture = Fixture::new();
     let output = fixture.check(
