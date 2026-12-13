@@ -1420,6 +1420,10 @@
       }
       catch (err) { callback(err); }
     }
+    _destroy(err, callback) {
+      if (!this.writableFinished) this.stream.destroy(err);
+      callback(err);
+    }
   }
 
   function http2Server(Base, secure) {
