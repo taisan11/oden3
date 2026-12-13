@@ -5,10 +5,7 @@ use std::{
 };
 use tokio::{
     io::Interest,
-    net::{
-        TcpListener, TcpStream, UdpSocket,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
+    net::{TcpListener, TcpStream, UdpSocket},
     sync::Mutex,
 };
 use tokio_util::sync::CancellationToken;
@@ -153,10 +150,6 @@ impl TcpTransport {
             },
             PeerMonitor(peer),
         ))
-    }
-
-    pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
-        self.stream.into_split()
     }
 
     #[cfg(test)]
