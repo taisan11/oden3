@@ -594,7 +594,10 @@
   let startupConfig;
   const httpAgent = new Agent({ keepAlive: true });
   class HttpsAgent extends Agent {
-    constructor(options) { super(options, 'https:'); }
+    constructor(options = {}) {
+      super(options, 'https:');
+      this.options = { ...options };
+    }
   }
   const httpsAgent = new HttpsAgent();
   function setGlobalProxyFromEnv(env = process.env) {
@@ -721,11 +724,13 @@
         };
         let socket;
         try {
-          socket = this.#socket = reused || (secure ? tls.connect({
-            ...options, ...connectOptions, socket: undefined,
-            servername: options.servername ?? (net.isIP(hostname) ? undefined : hostname),
-            ALPNProtocols: ['http/1.1'],
-          }) : net.connect(connectOptions));
+          let tlsOptions;
+          if (secure) {
+            tlsOptions = { ...options, ...agent.options, ...connectOptions, socket: undefined };
+            tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
+            tlsOptions.ALPNProtocols = ['http/1.1'];
+          }
+          socket = this.#socket = reused || (secure ? tls.connect(tlsOptions) : net.connect(connectOptions));
         } catch (reason) {
           agent.done(name);
           this.destroy(reason);

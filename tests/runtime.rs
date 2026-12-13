@@ -87,6 +87,18 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_uses_agent_tls_options() {
+    check_https_review("agent");
+}
+
+fn check_https_review(mode: &str) {
+    let fixture = tls_fixture();
+    let output =
+        fixture.check(&include_str!("fixtures/tls/https-review.cjs").replace("REVIEW_MODE", mode));
+    assert_eq!(stdout(&output).trim(), mode);
+}
+
+#[test]
 fn https_get_uses_http_framing_after_tls_handshake() {
     let fixture = tls_fixture();
     let output = fixture.check(include_str!("fixtures/tls/https-client.cjs"));

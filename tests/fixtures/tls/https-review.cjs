@@ -1,0 +1,82 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const https = require('node:https');
+const tls = require('node:tls');
+const { once } = require('node:events');
+
+(async () => {
+  const mode = 'REVIEW_MODE';
+  const watchdog = setTimeout(() => { throw Error('HTTPS stalled: ' + mode); }, 2500);
+  const trust = { ca: fs.readFileSync('ca.pem'), servername: 'localhost' };
+  let continued = false;
+  const server = tls.createServer({
+    key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem'),
+  }, (socket) => {
+    let request = '';
+    socket.on('data', (chunk) => {
+      request += chunk;
+      const split = request.indexOf('\r\n\r\n');
+      if (split === -1) return;
+      if (mode === 'continue') {
+        const body = request.slice(split + 4);
+        if (!continued) {
+          assert.equal(body, '');
+          assert.match(request, /expect: 100-continue\r\n/i);
+          continued = true;
+          socket.write('HTTP/1.1 100 Continue\r\n\r\n');
+          return;
+        }
+        if (body.length < 3) return;
+        assert.equal(body, 'abc');
+      }
+      socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const url = new URL('https://127.0.0.1:' + server.address().port + '/');
+  async function checkResponse(req) {
+    const [response] = await once(req, 'response');
+    assert.equal(response.statusCode, 200);
+    let body = '';
+    for await (const chunk of response) body += chunk;
+    assert.equal(body, 'ok');
+  }
+  if (mode === 'agent') {
+    await checkResponse(https.get(url, { agent: new https.Agent(trust), servername: 'wrong.example' }));
+    const crl = fs.readFileSync('crl.pem');
+    const req = https.get(url, { agent: new https.Agent({ ...trust, crl }) });
+    const [err] = await once(req, 'error');
+    assert.equal(err.code, 'CERT_REVOKED');
+  } else if (mode === 'factory') {
+    let calls = 0;
+    await checkResponse(https.get(url, { ...trust, createConnection(options) {
+      calls++;
+      return tls.connect(options);
+    } }));
+    class Agent extends https.Agent {
+      createConnection(options, callback) {
+        calls++;
+        const socket = tls.connect(options);
+        socket.once('error', callback);
+        socket.once('secureConnect', () => {
+          socket.removeListener('error', callback);
+          callback(null, socket);
+        });
+      }
+    }
+    await checkResponse(https.get(url, { ...trust, agent: new Agent() }));
+    assert.equal(calls, 2);
+  } else {
+    const req = https.request(url, {
+      ...trust, method: 'POST', headers: { Expect: '100-continue', 'Content-Length': 3 },
+    });
+    req.once('continue', () => req.end('abc'));
+    await checkResponse(req);
+    assert(continued);
+  }
+  server.close();
+  await once(server, 'close');
+  clearTimeout(watchdog);
+  console.log(mode);
+})().catch((err) => { process.nextTick(() => { throw err; }); });
