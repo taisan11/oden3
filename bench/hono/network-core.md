@@ -37,12 +37,11 @@ listener shutdown, and per-handle ordering.
    the receive buffer. EOF and errors still pass through the stream lifecycle
    and its backpressure, pause, half-close, and callback handling. See the
    [TCP echo benchmark](../net/README.md) for before/after measurements.
-2. **`node:http`**: share the HTTP framing layer over the same transport while
-   preserving Node's stream and connection API. Cover pipelining, partial
-   headers and bodies, framing errors, keep-alive, chunked bodies, interim
-   responses, and upgrades before replacing the current implementation.
-   `Oden.serve` has no upgrade API today; Node's upgrade hooks belong at the
-   boundary between the codec and the stream API.
+2. **`node:http`**: builds on `node:net` sockets and shares the native
+   HTTP/1.1 head parser and chunk codec with `Oden.serve`. Node's
+   `IncomingMessage`, `ServerResponse`, `ClientRequest`, and Agent socket pool
+   retain the stream and connection lifecycle in JavaScript. See the
+   [Node HTTP benchmark](../http/README.md).
 3. **`node:tls` and `node:https`**: add real TLS handshakes over TCP using a
    maintained TLS library with protocol and certificate validation intact.
    Reuse the HTTP layer over the encrypted transport. Verify handshake failures,

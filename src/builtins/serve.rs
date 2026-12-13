@@ -1,6 +1,7 @@
-use super::socket::{self, TcpTransport};
-#[path = "serve_http1.rs"]
-mod http1;
+use super::{
+    serve_http1 as http1,
+    socket::{self, TcpTransport},
+};
 use crate::{
     Runtime,
     host::{byte_array, bytes, string},

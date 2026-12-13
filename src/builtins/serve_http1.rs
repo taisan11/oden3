@@ -111,10 +111,8 @@ impl RequestHead {
     fn parse(data: &[u8], address: SocketAddr) -> io::Result<Option<(usize, Self)>> {
         let mut raw = [httparse::EMPTY_HEADER; 100];
         let mut request = httparse::Request::new(&mut raw);
-        let used = match request.parse(&data[..data.len().min(HEAD_LIMIT)]) {
-            Ok(httparse::Status::Complete(used)) => used,
-            Ok(httparse::Status::Partial) => return Ok(None),
-            Err(_) => return Err(invalid("Invalid request headers")),
+        let Some(used) = parse_head(data, HEAD_LIMIT, |data| request.parse(data))? else {
+            return Ok(None);
         };
         let method = Method::from_bytes(request.method.unwrap().as_bytes())
             .map_err(|_| invalid("Invalid request method"))?;
@@ -211,60 +209,76 @@ impl BodyReader {
             Self::Length(remaining) => input.data(remaining).await.map(Some),
             Self::Chunked { remaining, crlf } => {
                 if *remaining == 0 {
-                    if *crlf {
-                        while input.available().len() < 2 {
-                            input.require().await?;
-                        }
-                        if !input.available().starts_with(b"\r\n") {
-                            return Err(invalid("Invalid chunk delimiter"));
-                        }
-                        input.start += 2;
-                        *crlf = false;
-                    }
                     loop {
-                        match httparse::parse_chunk_size(input.available()) {
-                            Ok(httparse::Status::Complete((used, 0))) => {
-                                // Do not consume the last chunk header until all trailers arrive.
-                                loop {
-                                    let mut headers = [httparse::EMPTY_HEADER; 100];
-                                    match httparse::parse_headers(
-                                        &input.available()[used..],
-                                        &mut headers,
-                                    ) {
-                                        Ok(httparse::Status::Complete((offset, _)))
-                                            if used + offset <= HEAD_LIMIT =>
-                                        {
-                                            input.start += used + offset;
-                                            *self = Self::Done;
-                                            return Ok(None);
-                                        }
-                                        Ok(httparse::Status::Partial)
-                                            if input.available().len() < HEAD_LIMIT =>
-                                        {
-                                            input.require().await?
-                                        }
-                                        _ => return Err(invalid("Invalid chunk trailers")),
-                                    }
-                                }
+                        let mut trailers = [httparse::EMPTY_HEADER; 100];
+                        match parse_chunk(input.available(), *crlf, HEAD_LIMIT, &mut trailers)? {
+                            Some((used, 0, _)) => {
+                                input.start += used;
+                                *self = Self::Done;
+                                return Ok(None);
                             }
-                            Ok(httparse::Status::Complete((used, size))) if used <= HEAD_LIMIT => {
+                            Some((used, size, _)) => {
                                 *remaining = size;
                                 *crlf = true;
                                 input.start += used;
                                 break;
                             }
-                            Ok(httparse::Status::Partial)
-                                if input.available().len() < HEAD_LIMIT =>
-                            {
-                                input.require().await?
-                            }
-                            _ => return Err(invalid("Invalid chunk size")),
+                            None => input.require().await?,
                         }
                     }
                 }
                 input.data(remaining).await.map(Some)
             }
         }
+    }
+}
+
+pub(super) fn parse_head<'a>(
+    data: &'a [u8],
+    limit: usize,
+    parse: impl FnOnce(&'a [u8]) -> Result<httparse::Status<usize>, httparse::Error>,
+) -> io::Result<Option<usize>> {
+    match parse(&data[..data.len().min(limit)]) {
+        Ok(httparse::Status::Complete(used)) => Ok(Some(used)),
+        Ok(httparse::Status::Partial) if data.len() < limit => Ok(None),
+        Ok(httparse::Status::Partial) | Err(httparse::Error::TooManyHeaders) => {
+            Err(invalid("HTTP headers are too large"))
+        }
+        Err(_) => Err(invalid("Invalid HTTP headers")),
+    }
+}
+
+pub(super) fn parse_chunk<'data, 'headers>(
+    data: &'data [u8],
+    crlf: bool,
+    limit: usize,
+    trailers: &'headers mut [httparse::Header<'data>],
+) -> io::Result<Option<(usize, u64, &'headers [httparse::Header<'data>])>> {
+    let (data, prefix) = if crlf {
+        if data.len() < 2 {
+            return Ok(None);
+        }
+        if !data.starts_with(b"\r\n") {
+            return Err(invalid("Invalid chunk delimiter"));
+        }
+        (&data[2..], 2)
+    } else {
+        (data, 0)
+    };
+    let data = &data[..data.len().min(limit)];
+    match httparse::parse_chunk_size(data) {
+        Ok(httparse::Status::Complete((used, 0))) => {
+            match httparse::parse_headers(&data[used..], trailers) {
+                Ok(httparse::Status::Complete((end, trailers))) => {
+                    Ok(Some((prefix + used + end, 0, trailers)))
+                }
+                Ok(httparse::Status::Partial) if data.len() < limit => Ok(None),
+                _ => Err(invalid("Invalid chunk trailers")),
+            }
+        }
+        Ok(httparse::Status::Complete((used, size))) => Ok(Some((prefix + used, size, &[]))),
+        Ok(httparse::Status::Partial) if data.len() < limit => Ok(None),
+        _ => Err(invalid("Invalid chunk size")),
     }
 }
 

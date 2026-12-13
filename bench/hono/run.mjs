@@ -7,10 +7,18 @@ const repo = resolve(import.meta.dir, '../..');
 const duration = process.env.DURATION ?? '10s';
 const warmup = process.env.WARMUP ?? '2s';
 const connections = process.env.CONNECTIONS ?? '50';
+const nodeHttp = process.argv.includes('--node-http');
 const routes = [
   ['/text', 'text/plain', 'Hello, Hono!'],
   ['/json', 'application/json', '{"message":"Hello, Hono!"}'],
   ['/users/42', 'application/json', '{"id":"42"}'],
+];
+const runtimes = nodeHttp ? [
+  ['Bun node:http', process.execPath, '../http/server.mjs'],
+  ['Oden node:http', null, '../http/server.mjs'],
+] : [
+  ['Bun.serve', process.execPath, 'bun.mjs'],
+  ['Oden.serve', null, 'oden.mjs'],
 ];
 
 async function run(args, capture = false) {
@@ -60,11 +68,8 @@ const odenExecutable = await buildOden();
 const results = [];
 process.once('SIGINT', () => process.exit(130));
 process.once('SIGTERM', () => process.exit(143));
-for (const [name, executable, entry] of [
-  ['Bun.serve', process.execPath, 'bun.mjs'],
-  ['Oden.serve', odenExecutable, 'oden.mjs'],
-]) {
-  const server = Bun.spawn([executable, resolve(import.meta.dir, entry)], { stdout: 'pipe', stderr: 'inherit' });
+for (const [name, executable, entry] of runtimes) {
+  const server = Bun.spawn([executable ?? odenExecutable, resolve(import.meta.dir, entry)], { stdout: 'pipe', stderr: 'inherit' });
   const stop = () => server.kill();
   process.on('exit', stop);
   const lines = createInterface({ input: Readable.fromWeb(server.stdout) });

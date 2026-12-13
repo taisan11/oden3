@@ -1454,6 +1454,110 @@ fn http_write_callback_can_reuse_the_buffer() {
 }
 
 #[test]
+fn http_streams_chunked_uploads_and_reuses_agent_socket() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+        const deadline = setTimeout(() => { throw Error('HTTP exchange did not finish'); }, 5000);
+        const payload = Buffer.alloc(256 * 1024, 'x');
+        let connections = 0;
+        let requests = 0;
+        const server = http.createServer(async (req, res) => {
+          assert(req instanceof http.IncomingMessage);
+          assert(res instanceof http.ServerResponse);
+          assert.equal(req.socket, res.socket);
+          if (++requests === 1) {
+            assert.equal(req.headers['transfer-encoding'], 'chunked');
+            assert.equal(req.headers['x-test'], 'one');
+            res.setHeader('Set-Cookie', ['a=1', 'b=2']);
+            res.write('prefix');
+            let size = 0;
+            for await (const chunk of req) size += chunk.length;
+            assert(req.complete);
+            assert.equal(size, payload.length);
+            assert.equal(res.write(payload), false);
+            res.once('drain', () => res.end('suffix'));
+          } else {
+            assert.equal(req.url, '/second');
+            res.end('ok');
+          }
+        });
+        server.on('connection', () => connections++);
+        server.listen(0, '127.0.0.1', () => {
+          const origin = 'http://127.0.0.1:' + server.address().port;
+          const first = http.request(origin, { method: 'POST', agent, headers: { 'X-Test': 'one' } }, (res) => {
+            assert.deepEqual(res.headers['set-cookie'], ['a=1', 'b=2']);
+            assert(res.rawHeaders.includes('Set-Cookie'));
+            assert.equal(res.headers['transfer-encoding'], 'chunked');
+            // Leave the response paused briefly, so the parser has to resume after backpressure.
+            setImmediate(async () => {
+              const chunks = [];
+              for await (const chunk of res) chunks.push(chunk);
+              assert(res.complete);
+              const body = Buffer.concat(chunks);
+              assert.equal(body.length, payload.length + 12);
+              assert.equal(body.subarray(0, 6).toString(), 'prefix');
+              assert.equal(body.subarray(-6).toString(), 'suffix');
+              const second = http.get(origin + '/second', { agent }, async (res) => {
+                assert(second.reusedSocket);
+                assert.equal(first.socket, second.socket);
+                let body = '';
+                for await (const chunk of res) body += chunk;
+                assert.equal(body, 'ok');
+                assert.equal(connections, 1);
+                server.close(() => { agent.destroy(); clearTimeout(deadline); });
+              });
+            });
+          });
+          assert.equal(first.write(payload), false);
+          first.once('drain', () => first.end());
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_preserves_pipelined_bytes_after_chunk_trailers() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const net = require('node:net');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('pipeline did not finish'); }, 5000);
+        const server = http.createServer(async (req, res) => {
+          if (req.url === '/first') {
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            assert.equal(body, 'x');
+            assert.equal(req.trailers['x-trailer'], 'yes');
+            assert.deepEqual(req.rawTrailers, ['X-Trailer', 'yes']);
+            res.end('first');
+          } else {
+            assert.equal(req.url, '/second');
+            res.end('second');
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect(server.address().port, '127.0.0.1', () => {
+            socket.write('POST /first HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r');
+            setImmediate(() => socket.write('\n0\r\nX-Trailer: yes\r\n\r\n' +
+              'GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+          });
+          let raw = '';
+          socket.on('data', (chunk) => raw += chunk);
+          socket.on('end', () => {
+            assert.match(raw, /\r\n\r\nfirstHTTP\/1\.1 200 OK\r\n/);
+            assert(raw.endsWith('\r\n\r\nsecond'));
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_close_waits_for_upload_and_response() {
     Fixture::new().check(
         r#"
