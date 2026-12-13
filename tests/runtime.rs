@@ -79,6 +79,7 @@ fn tls_fixture() -> Fixture {
         ("cert.pem", include_str!("fixtures/tls/server-cert.pem")),
         ("crl.pem", include_str!("fixtures/tls/server-crl.pem")),
         ("empty-crl.pem", include_str!("fixtures/tls/empty-crl.pem")),
+        ("expired-crl.pem", include_str!("fixtures/tls/expired-crl.pem")),
         ("key.pem", include_str!("fixtures/tls/server-key.pem")),
     ] {
         fixture.write(name, pem);
@@ -148,6 +149,18 @@ fn tls_checks_client_revocation_list() {
           assert.equal(relaxed.authorizationError, 'CERT_REVOKED');
           relaxed.resume();
           await once(relaxed, 'close');
+          const empty = fs.readFileSync('empty-crl.pem');
+          const expired = fs.readFileSync('expired-crl.pem');
+          const stale = tls.connect({ ...options, crl: expired });
+          const [staleError] = await once(stale, 'error');
+          assert.equal(staleError.code, 'CRL_HAS_EXPIRED');
+          for (const crl of [[empty, expired], [expired, empty]]) {
+            const current = tls.connect({ ...options, crl });
+            await once(current, 'secureConnect');
+            assert.equal(current.authorized, true);
+            current.resume();
+            await once(current, 'close');
+          }
           server.close();
           await once(server, 'close');
           clearTimeout(deadline);

@@ -35,7 +35,7 @@ use tokio::{
 };
 use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
 use v8::{Local, PinScope, Value};
-use x509_parser::prelude::{FromDer, X509Certificate};
+use x509_parser::prelude::{CertificateRevocationList, FromDer, X509Certificate};
 
 type Stream = TlsStream<PrefixedStream>;
 const TLS_READ_SIZE: usize = 16 * 1024;
@@ -139,6 +139,48 @@ fn pem_items<T: PemObject>(inputs: Vec<Vec<u8>>, expected: &str) -> Result<Vec<T
         }
     }
     Ok(output)
+}
+
+fn current_crls(
+    crls: &[CertificateRevocationListDer<'static>],
+) -> Result<Vec<CertificateRevocationListDer<'static>>, String> {
+    let parsed = crls
+        .iter()
+        .map(|der| CertificateRevocationList::from_der(der.as_ref()).map(|(_, crl)| crl))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|err| err.to_string())?;
+    let now = UnixTime::now().as_secs() as i64;
+    let scope = |crl: &CertificateRevocationList<'_>| {
+        let mut scope = [None, None];
+        for ext in crl.extensions() {
+            match ext.oid.as_bytes() {
+                // Authority Key Identifier and Issuing Distribution Point.
+                [0x55, 0x1d, 35] => scope[0] = Some(ext.value.to_vec()),
+                [0x55, 0x1d, 28] => scope[1] = Some(ext.value.to_vec()),
+                _ => {}
+            }
+        }
+        scope
+    };
+    let scopes: Vec<_> = parsed.iter().map(scope).collect();
+    Ok(crls
+        .iter()
+        .zip(&parsed)
+        .enumerate()
+        .filter(|(i, (_, crl))| {
+            !crl.next_update().is_some_and(|end| end.timestamp() < now)
+                || !parsed.iter().enumerate().any(|(j, newer)| {
+                    newer.issuer().as_raw() == crl.issuer().as_raw()
+                        && scopes[*i] == scopes[j]
+                        && newer.last_update() > crl.last_update()
+                        && newer.last_update().timestamp() <= now
+                        && newer
+                            .next_update()
+                            .is_some_and(|end| end.timestamp() >= now)
+                })
+        })
+        .map(|(_, (der, _))| der.clone())
+        .collect())
 }
 
 fn alpn<'s>(
@@ -307,6 +349,7 @@ impl Handshake {
         if !crl.is_undefined() {
             let crls: Vec<CertificateRevocationListDer<'static>> =
                 pem_items(list(scope, crl)?, "certificate revocation list")?;
+            let crls = current_crls(&crls)?;
             if !crls.is_empty() {
                 crl_verifiers.push(
                     WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
