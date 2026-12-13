@@ -1519,6 +1519,45 @@ fn http_client_closes_short_content_length_and_unblocks_agent() {
 }
 
 #[test]
+fn http_client_unhandled_framing_error_escapes_after_write_callback() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+        const http = require('node:http');
+        const server = http.createServer();
+        process.on('uncaughtExceptionMonitor', (err, origin) => console.log(origin, err.code));
+        server.listen(0, '127.0.0.1', () => {
+          const req = http.request('http://127.0.0.1:' + server.address().port, {
+            method: 'POST', headers: { 'Content-Length': 1 },
+          });
+          req.write('too long', (err) => console.log('callback', err.code));
+          setTimeout(() => {
+            req.socket?.destroy();
+            server.close();
+          }, 100);
+        });
+        "#,
+    );
+    let output = fixture.run(&["main.js"]);
+    assert_eq!(
+        stdout(&output).lines().collect::<Vec<_>>(),
+        [
+            "callback ERR_HTTP_CONTENT_LENGTH_MISMATCH",
+            "uncaughtException ERR_HTTP_CONTENT_LENGTH_MISMATCH",
+        ],
+        "{}",
+        stderr(&output),
+    );
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("Body length does not match Content-Length"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn http_streams_chunked_uploads_and_reuses_agent_socket() {
     Fixture::new().check(
         r#"
