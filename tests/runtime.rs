@@ -1347,6 +1347,36 @@ fn http_proxy_reports_aggregate_connection_refusal() {
 }
 
 #[test]
+fn http_agent_discards_buffered_idle_socket() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const agent = new http.Agent({ keepAlive: true });
+        const server = net.createServer();
+        const deadline = setTimeout(() => { throw Error('idle bytes did not arrive'); }, 3000);
+        server.once('connection', (peer) => peer.write('x'));
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect(server.address().port, '127.0.0.1', () => {
+            agent.track(socket);
+            agent.release('test', socket);
+            socket.pause();
+            const wait = setInterval(() => {
+              if (!socket.readableLength) return;
+              clearInterval(wait);
+              assert.equal(agent.take('test'), undefined);
+              assert(socket.destroyed);
+              clearTimeout(deadline);
+              server.close();
+            }, 5);
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_listens_on_numeric_string_port() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1454,6 +1484,249 @@ fn http_write_callback_can_reuse_the_buffer() {
 }
 
 #[test]
+fn http_client_closes_short_content_length_and_unblocks_agent() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const agent = new http.Agent({ maxSockets: 1 });
+        let connections = 0;
+        const deadline = setTimeout(() => { throw Error('agent did not dispatch the queued request'); }, 3000);
+        const server = net.createServer((peer) => {
+          if (++connections === 1) peer.resume();
+          else peer.once('data', () => peer.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n'));
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const url = 'http://127.0.0.1:' + server.address().port;
+          const req = http.request(url, { method: 'POST', agent, headers: { 'Content-Length': 2 } });
+          req.on('error', (err) => {
+            assert.equal(err.code, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH');
+            http.get(url, { agent }, (res) => {
+              res.once('end', () => {
+                assert.equal(connections, 2);
+                clearTimeout(deadline);
+                agent.destroy();
+                server.close();
+              });
+              res.resume();
+            });
+          });
+          req.end('x');
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_client_unhandled_framing_error_escapes_after_write_callback() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+        const http = require('node:http');
+        const server = http.createServer();
+        process.on('uncaughtExceptionMonitor', (err, origin) => console.log(origin, err.code));
+        server.listen(0, '127.0.0.1', () => {
+          const req = http.request('http://127.0.0.1:' + server.address().port, {
+            method: 'POST', headers: { 'Content-Length': 1 },
+          });
+          req.write('too long', (err) => console.log('callback', err.code));
+          setTimeout(() => {
+            req.socket?.destroy();
+            server.close();
+          }, 100);
+        });
+        "#,
+    );
+    let output = fixture.run(&["main.js"]);
+    assert_eq!(
+        stdout(&output).lines().collect::<Vec<_>>(),
+        [
+            "callback ERR_HTTP_CONTENT_LENGTH_MISMATCH",
+            "uncaughtException ERR_HTTP_CONTENT_LENGTH_MISMATCH",
+        ],
+        "{}",
+        stderr(&output),
+    );
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("Body length does not match Content-Length"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
+fn http_streams_chunked_uploads_and_reuses_agent_socket() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
+        const deadline = setTimeout(() => { throw Error('HTTP exchange did not finish'); }, 5000);
+        const payload = Buffer.alloc(256 * 1024, 'x');
+        let connections = 0;
+        let requests = 0;
+        const server = http.createServer(async (req, res) => {
+          assert(req instanceof http.IncomingMessage);
+          assert(res instanceof http.ServerResponse);
+          assert.equal(req.socket, res.socket);
+          if (++requests === 1) {
+            assert.equal(req.headers['transfer-encoding'], 'chunked');
+            assert.equal(req.headers['x-test'], 'one');
+            res.setHeader('Set-Cookie', ['a=1', 'b=2']);
+            res.write('prefix');
+            let size = 0;
+            for await (const chunk of req) size += chunk.length;
+            assert(req.complete);
+            assert.equal(size, payload.length);
+            assert.equal(res.write(payload), false);
+            res.once('drain', () => res.end('suffix'));
+          } else {
+            assert.equal(req.url, '/second');
+            res.end('ok');
+          }
+        });
+        server.on('connection', () => connections++);
+        server.listen(0, '127.0.0.1', () => {
+          const origin = 'http://127.0.0.1:' + server.address().port;
+          const first = http.request(origin, { method: 'POST', agent, headers: { 'X-Test': 'one' } }, (res) => {
+            assert.deepEqual(res.headers['set-cookie'], ['a=1', 'b=2']);
+            assert(res.rawHeaders.includes('Set-Cookie'));
+            assert.equal(res.headers['transfer-encoding'], 'chunked');
+            // Leave the response paused briefly, so the parser has to resume after backpressure.
+            setImmediate(async () => {
+              const chunks = [];
+              for await (const chunk of res) chunks.push(chunk);
+              assert(res.complete);
+              const body = Buffer.concat(chunks);
+              assert.equal(body.length, payload.length + 12);
+              assert.equal(body.subarray(0, 6).toString(), 'prefix');
+              assert.equal(body.subarray(-6).toString(), 'suffix');
+              const second = http.get(origin + '/second', { agent }, async (res) => {
+                assert(second.reusedSocket);
+                assert.equal(first.socket, second.socket);
+                let body = '';
+                for await (const chunk of res) body += chunk;
+                assert.equal(body, 'ok');
+                assert.equal(connections, 1);
+                server.close(() => { agent.destroy(); clearTimeout(deadline); });
+              });
+            });
+          });
+          assert.equal(first.write(payload), false);
+          first.once('drain', () => first.end());
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_response_write_callback_precedes_content_length_error() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('response error was not emitted'); }, 3000);
+        const server = http.createServer((req, res) => {
+          res.setHeader('Content-Length', 1);
+          let returned = false;
+          let callbackError;
+          res.once('error', (err) => {
+            assert(returned);
+            assert.equal(err.code, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH');
+            assert.equal(err, callbackError);
+            server.close(() => clearTimeout(deadline));
+          });
+          res.write('too long', (err) => {
+            assert(returned);
+            assert.equal(err.code, 'ERR_HTTP_CONTENT_LENGTH_MISMATCH');
+            callbackError = err;
+          });
+          returned = true;
+        });
+        server.listen(0, '127.0.0.1', () => {
+          http.get('http://127.0.0.1:' + server.address().port).on('error', () => {});
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_preserves_pipelined_bytes_after_chunk_trailers() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const net = require('node:net');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('pipeline did not finish'); }, 5000);
+        const server = http.createServer(async (req, res) => {
+          if (req.url === '/first') {
+            let body = '';
+            for await (const chunk of req) body += chunk;
+            assert.equal(body, 'x');
+            assert.equal(req.trailers['x-trailer'], 'yes');
+            assert.deepEqual(req.rawTrailers, ['X-Trailer', 'yes']);
+            res.end('first');
+          } else {
+            assert.equal(req.url, '/second');
+            res.end('second');
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect(server.address().port, '127.0.0.1', () => {
+            socket.write('POST /first HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\nx\r');
+            setImmediate(() => socket.write('\n0\r\nX-Trailer: yes\r\n\r\n' +
+              'GET /second HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'));
+          });
+          let raw = '';
+          socket.on('data', (chunk) => raw += chunk);
+          socket.on('end', () => {
+            assert.match(raw, /\r\n\r\nfirstHTTP\/1\.1 200 OK\r\n/);
+            assert(raw.endsWith('\r\n\r\nsecond'));
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_drains_pipeline_after_half_close_when_enabled() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const net = require('node:net');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('half-closed pipeline did not finish'); }, 3000);
+        const server = http.createServer((req, res) => {
+          if (req.url === '/first') {
+            req.socket.once('end', () => res.end('first'));
+          } else {
+            assert.equal(req.url, '/second');
+            res.end('second');
+          }
+        });
+        server.httpAllowHalfOpen = true;
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect(server.address().port, '127.0.0.1', () => socket.end(
+            'GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+            'GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n',
+          ));
+          let raw = '';
+          socket.on('data', (chunk) => raw += chunk);
+          socket.on('end', () => {
+            assert.match(raw, /\r\n\r\nfirstHTTP\/1\.1 200 OK\r\n/);
+            assert(raw.endsWith('\r\n\r\nsecond'));
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_close_waits_for_upload_and_response() {
     Fixture::new().check(
         r#"
@@ -1525,6 +1798,35 @@ fn http_server_closes_after_final_response_with_half_open_client() {
 }
 
 #[test]
+fn http_server_upgrade_data_listener_receives_later_data() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('upgraded socket did not receive data'); }, 3000);
+        const server = http.createServer();
+        server.on('upgrade', (req, socket, head) => {
+          assert.equal(req.url, '/upgrade');
+          assert.equal(head.toString(), 'initial');
+          socket.once('data', (data) => {
+            assert.equal(data.toString(), 'later');
+            socket.end();
+          });
+          socket.write('ready');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: example\r\n\r\ninitial',
+          ));
+          client.once('data', () => client.write('later'));
+          client.once('end', () => server.close(() => clearTimeout(deadline)));
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_drains_upload_after_early_final_response() {
     Fixture::new().check(
         r#"
@@ -1557,6 +1859,130 @@ fn http_server_drains_upload_after_early_final_response() {
             'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\nConnection: keep-alive\r\n\r\na',
           ));
           client.once('data', () => setImmediate(() => client.write('bc')));
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_advances_once_after_discarded_chunked_upload() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('chunked pipeline did not finish'); }, 3000);
+        const seen = [];
+        const server = http.createServer((req, res) => {
+          seen.push(req.url);
+          if (req.url === '/upload') {
+            // Force parser backpressure before it reaches the already-buffered chunk terminator.
+            req._readableState.highWaterMark = 1;
+            req._writableState.highWaterMark = 1;
+            req.pause();
+            res.end('first');
+          } else {
+            setImmediate(() => res.end('second'));
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n' +
+            'GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+          ));
+          client.resume();
+          client.once('end', () => {
+            assert.deepEqual(seen, ['/upload', '/next']);
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_discards_remaining_paused_upload_before_next_request() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('paused upload blocked the pipeline'); }, 3000);
+        const size = 128 * 1024;
+        const server = http.createServer((req, res) => {
+          if (req.url === '/upload') {
+            req.once('data', (chunk) => {
+              assert.equal(chunk.toString(), 'a');
+              req.pause();
+              res.end('first');
+            });
+          } else {
+            assert.equal(req.url, '/next');
+            res.end('second');
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' + (size + 1) + '\r\n\r\na',
+          ));
+          let raw = '';
+          client.on('data', (chunk) => raw += chunk);
+          client.once('data', () => client.end(Buffer.concat([
+            Buffer.alloc(size, 'x'),
+            Buffer.from('GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'),
+          ])));
+          client.once('end', () => {
+            assert.match(raw, /\r\n\r\nfirstHTTP\/1\.1 200 OK\r\n/);
+            assert(raw.endsWith('\r\n\r\nsecond'));
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_server_keeps_streaming_upload_to_backpressured_pipe_after_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const { Writable } = require('node:stream');
+        const deadline = setTimeout(() => { throw Error('pipe did not finish'); }, 3000);
+        const size = 128 * 1024;
+        let client;
+        let unblock;
+        const server = http.createServer((req, res) => {
+          let received = 0;
+          const sink = new Writable({
+            highWaterMark: 1,
+            write(chunk, _, callback) {
+              received += chunk.length;
+              if (received === 1) {
+                unblock = callback;
+                setImmediate(() => {
+                  assert.equal(req.readableFlowing, false);
+                  res.end('early');
+                });
+              } else callback();
+            },
+          });
+          sink.on('finish', () => {
+            assert.equal(received, size + 1);
+            client.destroy();
+            server.close(() => clearTimeout(deadline));
+          });
+          req.pipe(sink);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' + (size + 1) + '\r\n\r\na',
+          ));
+          client.once('data', () => {
+            client.write(Buffer.alloc(size, 'x'));
+            setTimeout(unblock, 25);
+          });
         });
         "#,
     );
@@ -1725,6 +2151,35 @@ fn destroying_http_server_response_closes_the_connection() {
             check(err.code === 'ECONNRESET', 'client sees closed connection');
             server.close(() => clearTimeout(deadline));
           });
+        });
+        "#,
+    );
+}
+
+#[test]
+fn http_end_uses_default_encoding_for_content_length() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('encoded exchange did not finish'); }, 3000);
+        const server = http.createServer(async (req, res) => {
+          assert.equal(req.headers['content-length'], '1');
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          assert.deepEqual([...Buffer.concat(chunks)], [233]);
+          res.setDefaultEncoding('latin1');
+          res.end('é', '');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const req = http.request('http://127.0.0.1:' + server.address().port, { method: 'POST' }, async (res) => {
+            assert.equal(res.headers['content-length'], '1');
+            const chunks = [];
+            for await (const chunk of res) chunks.push(chunk);
+            assert.deepEqual([...Buffer.concat(chunks)], [233]);
+            server.close(() => clearTimeout(deadline));
+          });
+          req.setDefaultEncoding('latin1').end('é');
         });
         "#,
     );
