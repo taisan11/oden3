@@ -1,7 +1,7 @@
 # runner	path	category	expected diagnostic or status
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
-node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual <Buffer 78 79 7a 0a>
+node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
 node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-api	TypeError: spawnPromisified is not a function
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
 node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed

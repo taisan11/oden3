@@ -278,6 +278,7 @@
       '. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
   }
   function describeReceived(value) {
+    if (typeof value === 'function') return 'function ' + value.name;
     return value == null ? String(value) :
       typeof value === 'object'
         ? typeof value.constructor?.name === 'string' ? 'an instance of ' + value.constructor.name : inspect(value)
@@ -1960,7 +1961,8 @@
 
   class AssertionError extends Error {
     constructor({ message, actual, expected, operator } = {}) {
-      super(message ?? (inspect(actual) + ' ' + operator + ' ' + inspect(expected)));
+      const options = { customInspect: false };
+      super(message ?? (inspect(actual, options) + ' ' + operator + ' ' + inspect(expected, options)));
       this.name = 'AssertionError';
       this.code = 'ERR_ASSERTION';
       Object.assign(this, { actual, expected, operator, generatedMessage: message == null });
@@ -2145,7 +2147,7 @@
   }
   function matchString(value, regexp, message, negate) {
     if (!(regexp instanceof RegExp)) {
-      throw invalidArgument('regexp', 'an instance of RegExp', 'type ' + typeof regexp + ' (' + inspect(regexp) + ')');
+      throw invalidArgumentValue('regexp', 'an instance of RegExp', regexp);
     }
     if (typeof value !== 'string') {
       throw invalidArgument('string', 'of type string', 'type ' + typeof value + ' (' + inspect(value) + ')');

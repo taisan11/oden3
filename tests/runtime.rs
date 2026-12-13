@@ -8242,6 +8242,14 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.strictEqual(inspect({ custom }), '{ custom: depth: 1 }');
         assert.strictEqual(inspect(custom, { depth: null }), 'depth: null');
         assert.match(inspect(custom, { customInspect: false }), /Function/);
+        const hookError = new Error('custom inspection failed');
+        const throwingHook = { [inspect.custom]() { throw hookError; } };
+        assert.throws(() => strict.strictEqual(throwingHook, 1), { code: 'ERR_ASSERTION' });
+        assert.throws(() => strict.deepStrictEqual(1, { throwingHook }), { code: 'ERR_ASSERTION' });
+        assert.throws(() => assert.match('text', throwingHook), { code: 'ERR_INVALID_ARG_TYPE' });
+        assert.throws(() => Buffer.from(Object.assign(function invalid() {}, throwingHook)),
+          { code: 'ERR_INVALID_ARG_TYPE' });
+        assert.throws(() => Buffer.from(Object.assign(Object.create(null), throwingHook)), error => error === hookError);
         assert.strictEqual(inspect({ [inspect.custom]: () => ({ shown: true }) }), '{ shown: true }');
         assert.strictEqual(inspect({ [inspect.custom]: () => undefined }), 'undefined');
         assert.strictEqual(inspect(new Proxy({ x: 5 }, {
