@@ -72,3 +72,44 @@ Before enabling `TCP_NODELAY`, Oden measured about 1,200 requests/s and 41 ms
 p50 on all three routes. A loopback packet trace showed that the server sent
 the response headers promptly, but the small body and chunk terminator went out
 only after the client ACKed the headers about 40 ms later.
+
+## Second optimization round
+
+Same VM, versions, and default settings as above, starting from the merged
+first round (`68e6557`). Oden throughput per experiment (requests/s):
+
+| Change | /text | /json | /users/42 |
+| --- | ---: | ---: | ---: |
+| Merged baseline | 29024.65 | 27181.31 | 27909.09 |
+| Baseline with Hyper `writev(false)` (not retained) | 28384.73 | 27504.62 | 28083.57 |
+| Complete exchange close notifications without spawning a Tokio task | 33399.39 | 32333.93 | 31311.60 |
+| Also encode buffered response strings directly at the native boundary | 34961.16 | 36131.59 | 33626.47 |
+| Also allocate request abort signals on demand for bodyless requests | 39616.34 | 37663.16 | 36962.45 |
+
+Final run, both runtimes:
+
+| Runtime | Route | Requests/s | p50 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Bun.serve | /text | 82900.59 | 0.530 | 1.434 |
+| Bun.serve | /json | 76591.96 | 0.583 | 1.519 |
+| Bun.serve | /users/42 | 72514.35 | 0.607 | 1.617 |
+| Oden.serve | /text | 39616.34 | 1.188 | 4.633 |
+| Oden.serve | /json | 37663.16 | 1.247 | 4.772 |
+| Oden.serve | /users/42 | 36962.45 | 1.292 | 4.433 |
+
+Oden throughput rose 32–39% from the merged baseline and was 48–51% of Bun's
+in the final run. Flattening writes into a single buffer did not consistently
+help, so the retained changes use Hyper's default write strategy. The
+benchmark does not pipeline requests, and its small messages do not approach
+Hyper's buffer limit; neither pipelined flushes nor buffer limits were changed.
+
+The accept loop and Hyper connections already run on the V8 thread's Tokio
+`current_thread` runtime. The retained scheduling change removes a per-request
+Tokio task, not a cross-thread hop. A final Linux `perf` CPU-clock profile of
+`/text` (50 connections, 4,532 samples) attributed about 22% inclusive to
+`writev`, 8% to the Tokio `block_on(yield_now())` path, and 8% to the V8
+scavenger worker task. These are overlapping call-stack measurements, not
+additive costs. No V8 heap flags were changed. The remaining gap calls for
+measuring architectural changes such as coalescing more isolate completions
+and reducing per-connection transport work; flattening writes alone did not
+close it.
