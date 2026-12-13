@@ -7,7 +7,10 @@ use http::{
     header::{self, HeaderName, HeaderValue},
     uri::{Authority, PathAndQuery},
 };
-use shiguredo_http3::{Error, ErrorCode, Event, Header, ServerConnection, Settings, VarInt};
+use shiguredo_http3::{
+    Error, ErrorCode, Event, Header, ServerConnection, Settings, VarInt,
+    limits::DEFAULT_MAX_RECEIVED_BODY_SIZE, varint,
+};
 use std::{
     io,
     net::ToSocketAddrs,
@@ -305,6 +308,78 @@ impl From<Error> for RequestError {
     }
 }
 
+struct RequestFrameLimits {
+    header: [u8; 16],
+    header_len: usize,
+    payload_remaining: u64,
+    body_remaining: u64,
+}
+
+impl Default for RequestFrameLimits {
+    fn default() -> Self {
+        Self {
+            header: [0; 16],
+            header_len: 0,
+            payload_remaining: 0,
+            body_remaining: DEFAULT_MAX_RECEIVED_BODY_SIZE,
+        }
+    }
+}
+
+impl RequestFrameLimits {
+    fn check(&mut self, mut data: &[u8]) -> Result<(), RequestError> {
+        while let Some((&byte, rest)) = data.split_first() {
+            if self.payload_remaining != 0 {
+                let skip = self.payload_remaining.min(data.len() as u64);
+                self.payload_remaining -= skip;
+                data = &data[skip as usize..];
+                continue;
+            }
+
+            self.header[self.header_len] = byte;
+            self.header_len += 1;
+            data = rest;
+            let header = &self.header[..self.header_len];
+            let Ok((kind, offset)) = varint::decode(header) else {
+                continue;
+            };
+            let Ok((length, _)) = varint::decode(&header[offset..]) else {
+                continue;
+            };
+
+            let length = length.get();
+            let overflow = || RequestError::Stream(ErrorCode::ExcessiveLoad);
+            if kind.get() == 0 {
+                self.body_remaining = self
+                    .body_remaining
+                    .checked_sub(length)
+                    .ok_or_else(overflow)?;
+            } else if length > DEFAULT_MAX_RECEIVED_BODY_SIZE {
+                return Err(overflow());
+            }
+            self.header_len = 0;
+            self.payload_remaining = length;
+        }
+        Ok(())
+    }
+}
+
+async fn receive_request(
+    protocol: &Protocol,
+    recv: &mut ReceiveStream,
+    limits: &mut RequestFrameLimits,
+) -> Result<(Vec<Event>, bool), RequestError> {
+    let chunk = recv
+        .receive_vec(CHUNK_SIZE)
+        .await
+        .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))?;
+    limits.check(&chunk.data)?;
+    Ok((
+        feed_stream(protocol, recv.id(), &chunk.data, chunk.fin)?,
+        chunk.fin,
+    ))
+}
+
 struct RequestHead {
     headers: HeaderMap,
     method: Method,
@@ -332,16 +407,13 @@ impl RequestHead {
 async fn read_head(
     protocol: &Protocol,
     recv: &mut ReceiveStream,
+    limits: &mut RequestFrameLimits,
 ) -> Result<(RequestHead, Vec<Event>), RequestError> {
     let bad = RequestError::Stream(ErrorCode::MessageError);
     let mut headers = HeaderMap::new();
     let (mut method, mut scheme, mut authority, mut path) = (None, None, None, None);
     loop {
-        let chunk = recv
-            .receive_vec(CHUNK_SIZE)
-            .await
-            .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))?;
-        let events = feed_stream(protocol, recv.id(), &chunk.data, chunk.fin)?;
+        let (events, fin) = receive_request(protocol, recv, limits).await?;
         let mut events = events.into_iter();
         while let Some(event) = events.next() {
             match event {
@@ -391,7 +463,7 @@ async fn read_head(
                         let url = url::Url::parse(&format!("https://{authority}{path}"))
                             .map_err(|_| RequestError::Stream(ErrorCode::MessageError))?;
                         let has_body = method != Method::GET && method != Method::HEAD
-                            && (!chunk.fin || events.as_slice().iter().any(|event| matches!(event, Event::Data { data, .. } if !data.is_empty())));
+                            && (!fin || events.as_slice().iter().any(|event| matches!(event, Event::Data { data, .. } if !data.is_empty())));
                         (url.into(), has_body)
                     };
                     return Ok((
@@ -407,7 +479,7 @@ async fn read_head(
                 _ => {}
             }
         }
-        if chunk.fin {
+        if fin {
             return Err(RequestError::Stream(ErrorCode::RequestIncomplete));
         }
     }
@@ -416,6 +488,7 @@ async fn read_head(
 async fn upload_body(
     protocol: &Protocol,
     recv: &mut ReceiveStream,
+    limits: &mut RequestFrameLimits,
     mut events: Vec<Event>,
     chunks: Option<mpsc::Sender<Chunk>>,
     discard: CancellationToken,
@@ -435,11 +508,7 @@ async fn upload_body(
                     _ => {}
                 }
             }
-            let chunk = recv
-                .receive_vec(CHUNK_SIZE)
-                .await
-                .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))?;
-            events = feed_stream(protocol, recv.id(), &chunk.data, chunk.fin)?;
+            (events, _) = receive_request(protocol, recv, limits).await?;
         }
     };
     tokio::select! {
@@ -461,10 +530,11 @@ async fn request(
     let stopped = send.stopped();
     tokio::pin!(stopped);
     let serve = async {
+        let mut limits = RequestFrameLimits::default();
         let (head, events) = tokio::select! {
             biased;
             _ = stop.cancelled() => return Err(RequestError::Stream(ErrorCode::RequestRejected)),
-            head = read_head(&protocol, &mut recv) => head?,
+            head = read_head(&protocol, &mut recv, &mut limits) => head?,
         };
         let head_only = head.method == Method::HEAD;
         let connect = head.method == Method::CONNECT;
@@ -501,6 +571,7 @@ async fn request(
         let upload = upload_body(
             &protocol,
             &mut recv,
+            &mut limits,
             events,
             head.has_body.then_some(tx),
             discard,
@@ -642,4 +713,27 @@ async fn send_body(
         flush(protocol, send).await?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_frame_limits_account_for_lengths_before_payloads() {
+        let mut limits = RequestFrameLimits {
+            body_remaining: 3,
+            ..RequestFrameLimits::default()
+        };
+        limits
+            .check(&[1, 1, 0])
+            .unwrap_or_else(|_| panic!("HEADERS do not consume the body budget"));
+        assert!(limits.check(&[0, 2, 1]).is_ok());
+        assert!(limits.check(&[2, 0]).is_ok());
+        assert!(limits.check(&[0x40]).is_ok());
+        assert!(matches!(
+            limits.check(&[2]),
+            Err(RequestError::Stream(ErrorCode::ExcessiveLoad))
+        ));
+    }
 }
