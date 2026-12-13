@@ -3820,6 +3820,119 @@ fn web_crypto_keys_survive_structured_clone_and_message_port() {
 }
 
 #[test]
+fn web_crypto_symmetric_keys_and_derivation() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { webcrypto } = require('node:crypto');
+      assert.strictEqual(webcrypto, crypto);
+      assert.ok(crypto instanceof Crypto);
+      assert.match(crypto.randomUUID(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      const hex = data => Buffer.from(data).toString('hex');
+      const { subtle } = crypto;
+      (async () => {
+        const partial = await subtle.importKey('raw', Uint8Array.of(255),
+          { name: 'HMAC', hash: 'SHA-256', length: 1 }, true, ['sign']);
+        assert.deepStrictEqual(new Uint8Array(await subtle.exportKey('raw', partial)), Uint8Array.of(128));
+        const hkdf = await subtle.importKey('raw', Buffer.alloc(22, 0x0b), 'HKDF', false, ['deriveKey', 'deriveBits']);
+        const params = { name: 'hkdf', hash: 'SHA-256', salt: Buffer.from('000102030405060708090a0b0c', 'hex'),
+          info: Buffer.from('f0f1f2f3f4f5f6f7f8f9', 'hex') };
+        assert.strictEqual(hex(await subtle.deriveBits(params, hkdf, 336)),
+          '3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865');
+        await assert.rejects(subtle.exportKey('raw', hkdf), { name: 'NotSupportedError' });
+        const pw = await subtle.importKey('raw', Buffer.from('password'), 'PBKDF2', false, ['deriveBits']);
+        assert.strictEqual(hex(await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256',
+          salt: Buffer.from('salt'), iterations: 2 }, pw, 256)),
+          'ae4d0c95af6b46d32d0adff928f06dd02a303f8ef3c251dfd6e2d85a95474c43');
+        const aes = await subtle.deriveKey(params, hkdf, { name: 'AES-CBC', length: 192 }, true, ['encrypt', 'decrypt']);
+        const msg = Buffer.from('web crypto');
+        const cbc = { name: 'AES-CBC', iv: new Uint8Array(16) };
+        assert.strictEqual(hex(await subtle.decrypt(cbc, aes, await subtle.encrypt(cbc, aes, msg))), hex(msg));
+        const kek = await subtle.importKey('raw', Buffer.from('000102030405060708090a0b0c0d0e0f', 'hex'),
+          'AES-KW', false, ['wrapKey', 'unwrapKey']);
+        const kek192 = await subtle.generateKey({ name: 'AES-KW', length: 192 }, false, ['wrapKey', 'unwrapKey']);
+        const key = await subtle.importKey('raw', Buffer.from('00112233445566778899aabbccddeeff', 'hex'),
+          'AES-GCM', true, ['encrypt']);
+        const wrapped = await subtle.wrapKey('raw', key, kek, 'AES-KW');
+        assert.strictEqual(hex(wrapped), '1fa68b0a8112b447aef34bd8fb5a7b829d3e862371d2cfe5');
+        const wrapped192 = await subtle.wrapKey('raw', key, kek192, 'AES-KW');
+        const unwrapped = await subtle.unwrapKey('raw', wrapped192, kek192, 'AES-KW', 'AES-GCM', true, ['encrypt']);
+        assert.deepStrictEqual(await subtle.exportKey('jwk', unwrapped), await subtle.exportKey('jwk', key));
+        const hmac = await subtle.importKey('raw', Buffer.alloc(20, 0x0b),
+          { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
+        const hi = Buffer.from('Hi There');
+        const sig = await subtle.sign('HMAC', hmac, hi);
+        assert.strictEqual(hex(sig), 'b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7');
+        assert.strictEqual(await subtle.verify('HMAC', hmac, sig, hi), true);
+        assert.strictEqual(await subtle.verify('HMAC', hmac, sig, msg), false);
+        console.log('symmetric Web Crypto ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "symmetric Web Crypto ok\n");
+}
+
+#[test]
+fn web_crypto_asymmetric_formats_signatures_and_agreement() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { subtle } = crypto;
+      const msg = Uint8Array.of(11, 23, 42);
+      (async () => {
+        for (const alg of [
+          { name: 'Ed25519' },
+          { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' },
+          { name: 'ECDSA', namedCurve: 'P-384', hash: 'SHA-384' },
+          { name: 'ECDSA', namedCurve: 'P-521', hash: 'SHA-512' },
+          { name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 1024, publicExponent: Uint8Array.of(1, 0, 1), saltLength: 24 },
+          { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256', modulusLength: 1024, publicExponent: Uint8Array.of(3) },
+        ]) {
+          const { privateKey, publicKey } = await subtle.generateKey(alg, true, ['sign', 'verify']);
+          const spki = await subtle.exportKey('spki', publicKey);
+          const pkcs8 = await subtle.exportKey('pkcs8', privateKey);
+          const jwk = await subtle.exportKey('jwk', privateKey);
+          assert.equal(publicKey.type, 'public');
+          assert.equal(privateKey.type, 'private');
+          const signer = await subtle.importKey('jwk', jwk, alg, false, ['sign']);
+          const verifier = await subtle.importKey('spki', spki, alg, true, ['verify']);
+          const sig = await subtle.sign(alg, structuredClone(signer), msg);
+          assert.strictEqual(await subtle.verify(alg, verifier, sig, msg), true);
+          assert.strictEqual(await subtle.verify(alg, publicKey, sig, Uint8Array.of(0)), false);
+          await assert.rejects(subtle.sign(alg, verifier, msg), { name: 'InvalidAccessError' });
+          assert.deepStrictEqual(await subtle.exportKey('jwk', await subtle.importKey('pkcs8', pkcs8, alg, true, ['sign'])), jwk);
+          assert.strictEqual(Reflect.ownKeys(signer).length, 0);
+          assert.strictEqual(signer.algorithm, signer.algorithm);
+          assert.strictEqual(signer.usages, signer.usages);
+        }
+        const identity = new Uint8Array(32);
+        identity[0] = 1;
+        const smallOrderKey = await subtle.importKey('raw', identity, 'Ed25519', false, ['verify']);
+        const smallOrderSignature = new Uint8Array(64);
+        smallOrderSignature.set(identity);
+        assert.strictEqual(await subtle.verify('Ed25519', smallOrderKey, smallOrderSignature, msg), false);
+        for (const alg of [{ name: 'X25519' }, ...['P-256', 'P-384', 'P-521'].map(namedCurve => ({ name: 'ECDH', namedCurve }))]) {
+          const a = await subtle.generateKey(alg, false, ['deriveBits']);
+          const b = await subtle.generateKey(alg, false, ['deriveBits']);
+          const publicRaw = await subtle.exportKey('raw', b.publicKey);
+          const publicB = await subtle.importKey('raw', publicRaw, alg, true, []);
+          assert.deepStrictEqual(await subtle.deriveBits({ ...alg, public: publicB }, a.privateKey),
+            await subtle.deriveBits({ ...alg, public: a.publicKey }, b.privateKey));
+        }
+        const oaep = { name: 'RSA-OAEP', hash: 'SHA-256', modulusLength: 1024, publicExponent: Uint8Array.of(1, 0, 1) };
+        const keys = await subtle.generateKey(oaep, false, ['encrypt', 'decrypt']);
+        oaep.label = Uint8Array.of(7, 9);
+        const encrypted = await subtle.encrypt(oaep, keys.publicKey, msg);
+        assert.deepStrictEqual(new Uint8Array(await subtle.decrypt(oaep, keys.privateKey, encrypted)), msg);
+        await assert.rejects(subtle.decrypt('RSA-OAEP', keys.privateKey, encrypted), { name: 'OperationError' });
+        console.log('asymmetric Web Crypto ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "asymmetric Web Crypto ok\n");
+}
+
+#[test]
 fn stream_abort_listener_resists_stop_immediate_propagation() {
     let output = Fixture::new().check(
         r#"

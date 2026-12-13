@@ -3747,6 +3747,8 @@ name = "oden3"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "aws-lc-sys 0.48.0",
+ "base64 0.22.1",
  "brotli",
  "deno_core",
  "deno_dotenv",
