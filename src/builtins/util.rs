@@ -66,9 +66,11 @@ fn collection(mut out: Text, close: u16, entries: Vec<Text>, level: usize, width
             }
             out.extend(entry);
         }
-        out.push(if split { 10 } else { 32 });
-        if split {
-            out.extend(std::iter::repeat_n(32, level * 2));
+        if close != u16::from(b'>') {
+            out.push(if split { 10 } else { 32 });
+            if split {
+                out.extend(std::iter::repeat_n(32, level * 2));
+            }
         }
     }
     out.push(close);
@@ -145,10 +147,6 @@ impl<'s> Inspector<'s> {
             let placeholder = self.info(scope, 1, item)?;
             return units(scope, placeholder);
         }
-        let special = self.info(scope, 2, item)?;
-        if !special.is_undefined() {
-            return units(scope, special);
-        }
         self.active.push(item);
         let info: Local<v8::Array> = self.info(scope, 3, item)?.try_into().ok()?;
         let next: Local<v8::Function> = info.get_index(scope, 0)?.try_into().ok()?;
@@ -208,11 +206,7 @@ impl<'s> Inspector<'s> {
         let get_open = info.get_index(scope, 1)?.try_into().ok()?;
         let opening = call(scope, get_open, &[])?;
         open.extend(units(scope, opening)?);
-        let close = if info.get_index(scope, 2)?.is_true() {
-            93
-        } else {
-            125
-        };
+        let close = info.get_index(scope, 2)?.uint32_value(scope)? as u16;
         let width = if info.get_index(scope, 3)?.is_true() && open.contains(&10) {
             0.0
         } else {

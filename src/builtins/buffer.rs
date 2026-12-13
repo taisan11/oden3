@@ -307,6 +307,11 @@ fn swap_bytes(target: &mut [u8], width: usize) {
     }
 }
 
+pub(super) fn pool_marker<'s>(scope: &mut PinScope<'s, '_>) -> Local<'s, v8::Private> {
+    let name = v8::String::new(scope, "oden3:bufferPool").unwrap();
+    v8::Private::for_api(scope, Some(name))
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -315,6 +320,25 @@ pub fn dispatch<'s>(
     let input = args.get(2);
     let extra = args.get(3);
     match op.as_str() {
+        "createPool" => {
+            let length = input.uint32_value(scope)? as usize;
+            let buffer = v8::ArrayBuffer::new(scope, length);
+            let key = pool_marker(scope);
+            let marked = v8::Boolean::new(scope, true);
+            buffer.set_private(scope, key, marked.into())?;
+            buffer.set_detach_key(marked.into());
+            Some(buffer.into())
+        }
+        "nonIndexKeys" => {
+            let object = Local::<v8::Object>::try_from(input).ok()?;
+            let args = v8::GetPropertyNamesArgs {
+                mode: v8::KeyCollectionMode::OwnOnly,
+                property_filter: v8::PropertyFilter::ONLY_ENUMERABLE,
+                index_filter: v8::IndexFilter::SkipIndices,
+                key_conversion: v8::KeyConversionMode::ConvertToString,
+            };
+            Some(object.get_property_names(scope, args)?.into())
+        }
         "maxStringLength" => Some(v8::Number::new(scope, v8::String::MAX_LENGTH as f64).into()),
         "isAscii" | "isUtf8" => {
             let result = with_bytes(input, |input| {

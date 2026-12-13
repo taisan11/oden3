@@ -92,6 +92,7 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
     }
     match runner {
         "node" => command.arg("run-node.cjs"),
+        "node-internals" => command.arg("--expose-internals").arg("run-node.cjs"),
         "wpt" => command.arg("run-wpt.cjs"),
         "bun" => command.arg("run-bun.cjs"),
         "bun-esm" => command.arg("run-bun.mjs"),

@@ -155,9 +155,10 @@
 
   const zlibCall = (...args) => host('zlib', ...args);
   const zlibCleanup = new FinalizationRegistry(id => zlibCall('drop', id));
+  let zlibOutputLimit;
   function level(options) { return integer(options?.level ?? -1, 'level', -1, 9); }
   function outputLimit(options) {
-    return integer(options?.maxOutputLength ?? sizeLimit, 'maxOutputLength', 1, sizeLimit);
+    return integer(options?.maxOutputLength ?? zlibOutputLimit, 'maxOutputLength', 1, zlibOutputLimit);
   }
   function brotliOptions(kind, options) {
     if (kind < 6) return;
@@ -359,5 +360,11 @@
     };
   }
   Object.assign(zlib, zlib.constants);
-  builtins.zlib = zlib;
+  Object.defineProperty(builtins, 'zlib', {
+    enumerable: true,
+    get() {
+      zlibOutputLimit ??= Math.min(builtins.buffer.kMaxLength, sizeLimit);
+      return zlib;
+    },
+  });
 })
