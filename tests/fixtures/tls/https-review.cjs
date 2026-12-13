@@ -38,7 +38,7 @@ const { once } = require('node:events');
           socket.write('HTTP/1.1 417 Expectation Failed\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno');
         }, 30);
         return;
-      } else if (mode === 'early-final' && request.startsWith('POST ')) {
+      } else if (mode.startsWith('early-final') && request.startsWith('POST ')) {
         assert.match(request, /expect: 100-continue\r\n/i);
         socket.write('HTTP/1.1 417 Expectation Failed\r\nContent-Length: 0\r\n\r\n');
         return;
@@ -127,7 +127,7 @@ const { once } = require('node:events');
     assert(await writeResult instanceof Error);
     pausedSocket.destroy();
     await checkResponse(https.get(url, { agent }));
-  } else if (mode === 'early-final') {
+  } else if (mode === 'early-final' || mode === 'early-final-body') {
     const agent = new https.Agent({ ...trust, maxSockets: 1 });
     const req = https.request(url, {
       agent, method: 'POST', headers: { Expect: '100-continue', 'Content-Length': 3 },
@@ -137,6 +137,16 @@ const { once } = require('node:events');
     res.resume();
     await once(res, 'end');
     await checkResponse(https.get(url, { agent }));
+    if (mode === 'early-final') {
+      const finished = once(req, 'finish');
+      req.end();
+      await finished;
+    } else {
+      const failed = once(req, 'error');
+      req.end('abc');
+      const [err] = await failed;
+      assert.equal(err.code, 'ERR_STREAM_DESTROYED');
+    }
   } else if (mode === 'positional') {
     const agent = new https.Agent();
     const config = { ...trust, host: '127.0.0.1' };

@@ -923,7 +923,7 @@
     _send(data, final, callback) {
       this.#connected.then((socket) => {
         if (this.#discardOutgoing) {
-          callback(error('ERR_STREAM_DESTROYED', 'Cannot write after the final response'));
+          callback(data.length === 0 ? undefined : error('ERR_STREAM_DESTROYED', 'Cannot write after the final response'));
           return;
         }
         if (!socket || this.destroyed) { callback(); return; }
