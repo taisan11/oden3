@@ -931,6 +931,15 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
 }
 
 #[test]
+fn webassembly_streaming_compiles_and_instantiates_responses() {
+    let fixture = Fixture::new();
+    fixture.write("main.mjs", include_str!("fixtures/wasm-streaming.mjs"));
+    let output = fixture.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "WebAssembly streaming ok\n");
+}
+
+#[test]
 fn oden_serve_sends_unread_buffered_responses_with_content_length() {
     let output = Fixture::new().check(r#"
 const assert = require('node:assert/strict');

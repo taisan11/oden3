@@ -327,7 +327,7 @@
     function ensureContext(contextObject) {
       let ctxId = vmContexts.get(contextObject);
       if (ctxId === undefined) {
-        ctxId = host('vm', 'createContext');
+        ctxId = host('vm', 'createContext', installWasmStreaming);
         vmContexts.set(contextObject, ctxId);
         vmContextRegistry.register(contextObject, ctxId);
       }
@@ -346,7 +346,7 @@
         const opts = parseVmOptions(options);
         if (contextObject == null) {
           const ctx = {};
-          const ctxId = host('vm', 'createContext');
+          const ctxId = host('vm', 'createContext', installWasmStreaming);
           try {
             return host('vm', 'runInContext', this._id, ctxId, ctx, opts.timeout);
           } finally {
@@ -519,8 +519,9 @@
   };
   installNetwork(host, builtins, invalidArgumentValue);
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
-  const { makeServerRequest, takeServerBody, serverResponseHeaders, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
+  const { makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
   Object.assign(globalThis, fetchGlobals);
+  installWasmStreaming(globalThis);
   Object.defineProperty(globalThis, 'Oden', {
     value: { serve: makeServe(host, web, makeServerRequest, takeServerBody, serverResponseHeaders) }, writable: true, configurable: true,
   });

@@ -574,9 +574,10 @@ fn run(
             continue;
         }
         let has_io = scope.get_slot::<Runtime>().unwrap().io.is_pending();
-        let has_io = v8::Boolean::new(scope, has_io).into();
+        let wasm_pending = scope.has_pending_background_tasks();
+        let has_work = v8::Boolean::new(scope, has_io || wasm_pending).into();
         let delay = step
-            .call(scope, nil, &[timers, has_io])?
+            .call(scope, nil, &[timers, has_work])?
             .integer_value(scope)?;
         if delay == 0 {
             emitted_before_exit = false;
@@ -584,7 +585,7 @@ fn run(
         }
         let is_worker = !scope.get_slot::<Runtime>().unwrap().is_main_thread;
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
-        let timeout = if native_pending {
+        let timeout = if native_pending || wasm_pending {
             Some(timeout.map_or(Duration::from_millis(5), |d| {
                 d.min(Duration::from_millis(5))
             }))

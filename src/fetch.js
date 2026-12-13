@@ -234,9 +234,9 @@
     state.source = left;
     attach(to, right, true, state.signal);
   }
-  async function consume(object) {
+  async function consume(object, TypeErrorCtor = TypeError) {
     const state = bodyState(object);
-    if (bodyUnusable(state)) throw new TypeError('Body is unusable');
+    if (bodyUnusable(state)) throw new TypeErrorCtor('Body is unusable');
     const stream = bodyStream(state);
     if (!stream) return new Uint8Array();
     const parts = [];
@@ -464,6 +464,39 @@
       return new Response(json, { status: init?.status, statusText: init?.statusText, headers: responseHeaders });
     }
   }
+  async function wasmResponseBytes(source, TypeErrorCtor) {
+    const response = await source;
+    const state = responses.get(response);
+    if (!state) throw new TypeErrorCtor('Expected a Response');
+    const type = headerGet.call(state.headers, 'content-type');
+    if (type?.replace(/^[\t ]+|[\t ]+$/g, '').toLowerCase() !== 'application/wasm') {
+      throw new TypeErrorCtor('Expected Content-Type application/wasm');
+    }
+    if (state.status < 200 || state.status > 299 || state.type === 'opaque' || state.type === 'opaqueredirect') {
+      throw new TypeErrorCtor('Invalid WebAssembly response');
+    }
+    return consume(response, TypeErrorCtor);
+  }
+  function installWasmStreaming({ WebAssembly: wasm, Promise: PromiseCtor, TypeError: TypeErrorCtor }) {
+    const { compile, instantiate } = wasm;
+    const methods = {
+      compileStreaming(source, options = undefined) {
+        return new PromiseCtor(resolve => resolve(
+          wasmResponseBytes(source, TypeErrorCtor).then(bytes => compile(bytes, options))));
+      },
+      instantiateStreaming(source, imports = undefined, options = undefined) {
+        return new PromiseCtor(resolve => {
+          if (imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))) {
+            throw new TypeErrorCtor('Expected an imports object');
+          }
+          resolve(wasmResponseBytes(source, TypeErrorCtor).then(bytes => instantiate(bytes, imports, options)));
+        });
+      },
+    };
+    for (const [name, value] of Object.entries(methods)) {
+      Object.defineProperty(wasm, name, { value, writable: true, configurable: true, enumerable: false });
+    }
+  }
   function takeServerBody(response) {
     const state = bodies.get(response);
     if (state?.buffered === undefined || state.transferred || Object.getPrototypeOf(response) !== Response.prototype
@@ -566,5 +599,5 @@
       throw signal.aborted ? signal.reason : error;
     }
   }
-  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody, serverResponseHeaders };
+  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming };
 })
