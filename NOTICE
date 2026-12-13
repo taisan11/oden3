@@ -56,3 +56,12 @@ URLPattern
 src/vendor/urlpattern contains rust-urlpattern 0.6.0
 (https://github.com/denoland/rust-urlpattern), with the spec's ECMAScript
 segment wildcard restored. Its MIT license is in that directory.
+
+HTTP/3 and QUIC
+===============
+
+HTTP/3 and QPACK use shiguredo_http3 2026.1.0-canary.17
+(https://github.com/shiguredo/http3-rs). QUIC uses tobi_quic and
+the tobi_http3 integration helpers from Shiguredo's tobi-quic workspace
+(https://github.com/shiguredo/tobi-quic/tree/7d2c58fb513eca7ccd6f81e13b25eb070f606a99).
+Both are Copyright 2026 Shiguredo Inc. and licensed under Apache-2.0.

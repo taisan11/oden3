@@ -24,6 +24,9 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
+#[path = "serve_http3.rs"]
+mod http3;
+
 type Settled<'s> = Option<Result<Local<'s, Value>, Local<'s, Value>>>;
 type Chunk = io::Result<Vec<u8>>;
 const REQUEST_BATCH_SIZE: usize = 64;
@@ -145,16 +148,81 @@ enum ResponseAction {
 struct Exchange {
     metadata: Option<Arc<Vec<u8>>>,
     is_head: bool,
+    protocol: ExchangeProtocol,
+    upload: Option<RequestUpload>,
+    download: Option<mpsc::Sender<Chunk>>,
+    closed: Arc<SyncMutex<CloseState>>,
+    disconnected: CancellationToken,
+}
+
+enum ExchangeProtocol {
+    Http1(Http1Exchange),
+    Http3(Option<oneshot::Sender<http::Response<http3::Download>>>),
+}
+
+struct Http1Exchange {
     http10: bool,
     keep_alive: bool,
     unconsumed: bool,
     stream: Arc<TcpStream>,
     stop: CancellationToken,
-    upload: Option<Arc<Upload>>,
     head: Option<oneshot::Sender<ResponseAction>>,
-    download: Option<mpsc::Sender<Chunk>>,
-    closed: Arc<SyncMutex<CloseState>>,
-    disconnected: CancellationToken,
+}
+
+#[derive(Clone)]
+enum RequestUpload {
+    Http1(Arc<Upload>),
+    Http3(Arc<http3::Upload>),
+}
+
+impl RequestUpload {
+    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Http1(upload) => upload.read().await,
+            Self::Http3(upload) => upload.read().await,
+        }
+    }
+
+    fn discard(&self) {
+        match self {
+            Self::Http1(upload) => upload.discard(),
+            Self::Http3(upload) => upload.discard(),
+        }
+    }
+}
+
+impl Exchange {
+    fn http3(
+        feed: &SocketFeed,
+        metadata: Vec<u8>,
+        is_head: bool,
+        upload: Option<RequestUpload>,
+        disconnected: CancellationToken,
+    ) -> (
+        Self,
+        oneshot::Receiver<http::Response<http3::Download>>,
+        CloseGuard,
+    ) {
+        let (head, response) = oneshot::channel();
+        let closed = Arc::new(SyncMutex::new(CloseState::Pending));
+        let guard = CloseGuard {
+            state: closed.clone(),
+            closed: feed.closed.clone(),
+        };
+        (
+            Self {
+                metadata: Some(Arc::new(metadata)),
+                is_head,
+                upload,
+                protocol: ExchangeProtocol::Http3(Some(head)),
+                download: None,
+                closed,
+                disconnected,
+            },
+            response,
+            guard,
+        )
+    }
 }
 
 enum CloseState {
@@ -440,13 +508,15 @@ async fn serve_http1(
         let exchange = Exchange {
             metadata: Some(metadata),
             is_head,
-            http10,
-            keep_alive,
-            unconsumed: has_body && upload.is_none(),
-            stream: stream.clone(),
-            stop: stop.clone(),
-            upload: upload.clone(),
-            head: Some(head),
+            protocol: ExchangeProtocol::Http1(Http1Exchange {
+                http10,
+                keep_alive,
+                unconsumed: has_body && upload.is_none(),
+                stream: stream.clone(),
+                stop: stop.clone(),
+                head: Some(head),
+            }),
+            upload: upload.clone().map(RequestUpload::Http1),
             download: None,
             closed,
             disconnected: disconnected.clone(),
@@ -681,10 +751,25 @@ fn start<'s>(
 ) -> Option<Local<'s, Value>> {
     let hostname = string(scope, args.get(2))?;
     let port = args.get(3).uint32_value(scope)? as u16;
-    let (listener, address) = match socket::bind((hostname.as_str(), port)) {
+    let quic = !args.get(4).is_undefined();
+    let listener = if quic {
+        let options = Local::<v8::Object>::try_from(args.get(4)).ok()?;
+        let config = match super::tls::quic_server_config(scope, options) {
+            Ok(config) => config,
+            Err(error) => return Some(throw_error(scope, &error)),
+        };
+        let handle = scope.get_slot::<Runtime>()?.io.handle();
+        let _guard = handle.enter();
+        http3::bind((hostname.as_str(), port), config).map(ServeListener::Http3)
+    } else {
+        socket::bind((hostname.as_str(), port))
+            .map(|(listener, address)| ServeListener::Http1(listener, address))
+    };
+    let listener = match listener {
         Ok(listener) => listener,
         Err(error) => return Some(throw_error(scope, &error.to_string())),
     };
+    let address = listener.address();
     let resolver = v8::PromiseResolver::new(scope)?;
     let promise = resolver.get_promise(scope).into();
     let resolver = Global::new(scope, resolver);
@@ -705,7 +790,7 @@ fn start<'s>(
     );
     runtime.io.submit(
         resolver,
-        listen(listener, address, stop, SocketFeed { incoming, closed }),
+        listener.run(stop, SocketFeed { incoming, closed }),
         finish_listener,
     );
     let id = id_value(scope, id);
@@ -772,6 +857,27 @@ fn encode_js_headers(
     Some(Ok(meta))
 }
 
+enum ServeListener {
+    Http1(TcpListener, SocketAddr),
+    Http3(tobi_quic::Server),
+}
+
+impl ServeListener {
+    fn address(&self) -> SocketAddr {
+        match self {
+            Self::Http1(_, address) => *address,
+            Self::Http3(server) => server.local_addr(),
+        }
+    }
+
+    async fn run(self, stop: CancellationToken, feed: SocketFeed) -> io::Result<()> {
+        match self {
+            Self::Http1(listener, address) => listen(listener, address, stop, feed).await,
+            Self::Http3(server) => http3::listen(server, stop, feed).await,
+        }
+    }
+}
+
 fn respond<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -787,20 +893,25 @@ fn respond<'s>(
         let Some(exchange) = servers.exchanges.get(&id) else {
             return Some(v8::Integer::new(scope, 0).into());
         };
-        if exchange.head.as_ref().is_none_or(|head| head.is_closed())
-            || exchange.disconnected.is_cancelled()
-        {
+        if exchange.disconnected.is_cancelled() {
             return Some(v8::Integer::new(scope, 0).into());
         }
-        let unconsumed = exchange.unconsumed
-            || (!is_stream && exchange.upload.as_ref().is_some_and(|u| !u.is_complete()));
+        let ExchangeProtocol::Http1(http1) = &exchange.protocol else {
+            return http3::respond(scope, id, status, pairs, body);
+        };
+        if http1.head.as_ref().is_none_or(|head| head.is_closed()) {
+            return Some(v8::Integer::new(scope, 0).into());
+        }
+        let unconsumed = http1.unconsumed
+            || (!is_stream
+                && matches!(&exchange.upload, Some(RequestUpload::Http1(upload)) if !upload.is_complete()));
         (
             exchange.is_head,
-            exchange.http10,
-            exchange.keep_alive,
+            http1.http10,
+            http1.keep_alive,
             unconsumed,
             exchange.upload.is_some(),
-            exchange.stop.is_cancelled(),
+            http1.stop.is_cancelled(),
         )
     };
 
@@ -867,7 +978,8 @@ fn respond<'s>(
             let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
             servers.write_buf = write_buf;
             if let Some(exchange) = servers.exchanges.get_mut(&id)
-                && let Some(head) = exchange.head.take()
+                && let ExchangeProtocol::Http1(http1) = &mut exchange.protocol
+                && let Some(head) = http1.head.take()
             {
                 let _ = head.send(ResponseAction::Error);
             }
@@ -899,7 +1011,8 @@ fn respond<'s>(
 
     let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
     let status_code = if let Some(exchange) = servers.exchanges.get_mut(&id)
-        && let Some(head) = exchange.head.take()
+        && let ExchangeProtocol::Http1(http1) = &mut exchange.protocol
+        && let Some(head) = http1.head.take()
     {
         if is_stream {
             let (send, recv) = mpsc::channel(1);
@@ -913,7 +1026,7 @@ fn respond<'s>(
                 .is_ok();
             i32::from(sent)
         } else if !has_upload {
-            match exchange.stream.try_write(&write_buf) {
+            match http1.stream.try_write(&write_buf) {
                 Ok(written) if written == write_buf.len() => {
                     let sent = head
                         .send(ResponseAction::Written {
@@ -1038,8 +1151,10 @@ pub fn dispatch<'s>(
             if let Some(exchange) = servers.exchanges.get_mut(&id)
                 && let Some(upload) = exchange.upload.take()
             {
-                if !upload.is_complete() {
-                    exchange.unconsumed = true;
+                if let ExchangeProtocol::Http1(http1) = &mut exchange.protocol
+                    && matches!(&upload, RequestUpload::Http1(upload) if !upload.is_complete())
+                {
+                    http1.unconsumed = true;
                 }
                 upload.discard();
             }

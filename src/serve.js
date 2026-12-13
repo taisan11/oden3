@@ -174,7 +174,7 @@
   return function serve(options) {
     if (typeof options === 'function') options = { fetch: options };
     if (options === null || typeof options !== 'object') throw new TypeError('Expected server options or a handler');
-    const { fetch: handler, port = 3000, hostname = '127.0.0.1', onListen, signal } = options;
+    const { fetch: handler, port = 3000, hostname = '127.0.0.1', onListen, signal, http3 = false, tls } = options;
     if (typeof handler !== 'function') throw new TypeError('Expected a fetch handler');
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid port');
     if (typeof hostname !== 'string' || !hostname) throw new TypeError('Invalid hostname');
@@ -183,9 +183,17 @@
 
     const hostName = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
     const urlHost = hostName.includes(':') ? '[' + hostName + ']' : hostName;
-    const origin = new URL('http://' + urlHost);
+    if (typeof http3 !== 'boolean') throw new TypeError('Expected a boolean http3 option');
+    let credentials;
+    if (http3) {
+      const pem = value => typeof value === 'string' || value instanceof Uint8Array;
+      const cert = Array.isArray(tls?.cert) ? tls.cert : [tls?.cert];
+      if (!cert.length || !cert.every(pem) || !pem(tls?.key)) throw new TypeError('HTTP/3 requires TLS cert and key');
+      credentials = { cert, key: tls.key };
+    }
+    const origin = new URL((http3 ? 'https://' : 'http://') + urlHost);
     if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new TypeError('Invalid hostname');
-    const [id, boundPort, completion] = host('serve', 'start', hostName, port);
+    const [id, boundPort, completion] = host('serve', 'start', hostName, port, credentials);
     const url = new URL(origin.origin + ':' + boundPort);
     const receiving = receive(id, handler);
     const stop = () => {

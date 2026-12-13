@@ -39,11 +39,14 @@ scrypt = { version = "0.11", default-features = false }
 sha1 = "0.10"
 sha2 = "0.10"
 shiguredo_http11 = "=2026.7.0-canary.3"
+shiguredo_http3 = "=2026.1.0-canary.17"
 simdutf8 = "0.1"
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2.6"
 sys_traits = { version = "0.1.30", features = ["real"] }
 tempfile = "3.27.0"
+tobi_http3 = { git = "https://github.com/shiguredo/tobi-quic", rev = "7d2c58fb513eca7ccd6f81e13b25eb070f606a99" }
+tobi_quic = { git = "https://github.com/shiguredo/tobi-quic", rev = "7d2c58fb513eca7ccd6f81e13b25eb070f606a99" }
 tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"] }
 tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = "0.7"

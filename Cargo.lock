@@ -2681,6 +2681,9 @@ name = "hashbrown"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+dependencies = [
+ "foldhash 0.2.0",
+]
 
 [[package]]
 name = "hdrhistogram"
@@ -3698,6 +3701,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nojson"
+version = "0.3.16"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b88da0c1ed3030692d6df4d35d5bcaef1e53b840fa21d9d708aca2595f21d8f0"
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3847,11 +3856,14 @@ dependencies = [
  "sha1",
  "sha2",
  "shiguredo_http11",
+ "shiguredo_http3",
  "simdutf8",
  "socket2 0.6.7",
  "subtle",
  "sys_traits",
  "tempfile",
+ "tobi_http3",
+ "tobi_quic",
  "tokio",
  "tokio-rustls",
  "tokio-util",
@@ -5127,6 +5139,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61a61239e1c29b3f52a2ed9268010f9fa51a13b3314155a3b8d13b46d06c683b"
 
 [[package]]
+name = "shiguredo_http3"
+version = "2026.1.0-canary.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ae08b0c01627d78f91ebabf712e74eb0cfb31dfe7ca74a76b53ee25746050e60"
+
+[[package]]
 name = "shlex"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6092,6 +6110,104 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
+name = "tobi_core"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "hashbrown 0.17.2",
+ "libm",
+ "tracing",
+]
+
+[[package]]
+name = "tobi_crypto"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "aws-lc-rs",
+ "tobi_core",
+ "zeroize",
+]
+
+[[package]]
+name = "tobi_http3"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "shiguredo_http3",
+ "tobi_quic",
+ "tokio",
+]
+
+[[package]]
+name = "tobi_platform"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "aws-lc-rs",
+ "libc",
+ "rustls",
+ "socket2 0.6.7",
+ "tobi_core",
+ "tobi_crypto",
+ "tobi_qlog",
+ "tobi_rustls",
+ "tobi_transport",
+ "tokio",
+ "tracing",
+ "windows-sys 0.101.0",
+ "zeroize",
+]
+
+[[package]]
+name = "tobi_qlog"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "nojson",
+ "tobi_core",
+]
+
+[[package]]
+name = "tobi_quic"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "aws-lc-rs",
+ "nojson",
+ "rustls",
+ "tobi_core",
+ "tobi_crypto",
+ "tobi_platform",
+ "tobi_qlog",
+ "tobi_rustls",
+ "tobi_transport",
+ "tokio",
+]
+
+[[package]]
+name = "tobi_rustls"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "aws-lc-rs",
+ "rustls",
+ "tobi_core",
+]
+
+[[package]]
+name = "tobi_transport"
+version = "2026.0.0"
+source = "git+https://github.com/shiguredo/tobi-quic?rev=7d2c58fb513eca7ccd6f81e13b25eb070f606a99#7d2c58fb513eca7ccd6f81e13b25eb070f606a99"
+dependencies = [
+ "tobi_core",
+ "tobi_crypto",
+ "tobi_qlog",
+ "tobi_rustls",
+ "tracing",
+]
+
+[[package]]
 name = "tokio"
 version = "1.54.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6740,6 +6856,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ae137229bcbd6cdf0f7b80a31df61766145077ddf49416a728b02cb3921ff3fc"
 dependencies = [
  "windows-link 0.2.1",
+]
+
+[[package]]
+name = "windows-sys"
+version = "0.101.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
+dependencies = [
+ "windows-link 0.101.0",
 ]
 
 [[package]]
