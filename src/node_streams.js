@@ -1763,7 +1763,9 @@
       process.nextTick(finish, errored);
       return () => {};
     }
-    if (stream.destroyed) {
+    const isClosed = (rState ? (rState.closeEmitted || (rState.closed && !rState.emitClose)) : true) &&
+                     (wState ? (wState.closeEmitted || (wState.closed && !wState.emitClose)) : true);
+    if (stream.destroyed && isClosed) {
       if (readableEnded && writableFinished) process.nextTick(finish, null);
       else process.nextTick(finish, codeError(Error, 'ERR_STREAM_PREMATURE_CLOSE', 'Premature close'));
       return () => {};
