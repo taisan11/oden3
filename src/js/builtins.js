@@ -1270,8 +1270,45 @@
   let webEvents;
   const targetMaxListeners = new WeakMap();
   const errorMonitor = Symbol('events.errorMonitor');
-  function EventEmitter() {
+  const captureRejectionSymbol = Symbol.for('nodejs.rejection');
+  const captureRejections = Symbol('captureRejections');
+  function validateBooleanProperty(name, value) {
+    if (typeof value !== 'boolean') {
+      throw Object.assign(new TypeError('The "' + name + '" property must be of type boolean. Received ' +
+        describeReceived(value)), { code: 'ERR_INVALID_ARG_TYPE' });
+    }
+  }
+  function EventEmitter(options) {
     if (!this._events || !Object.hasOwn(this, '_events')) this._events = Object.create(null);
+    const capture = options?.captureRejections;
+    if (capture) validateBooleanProperty('options.captureRejections', capture);
+    this[captureRejections] = capture || EventEmitter.prototype[captureRejections];
+  }
+  EventEmitter.prototype[captureRejections] = false;
+  function captureListenerRejection(emitter, result, name, args) {
+    try {
+      const then = result.then;
+      if (typeof then === 'function') {
+        Reflect.apply(then, result, [undefined, (error) => {
+          nextTick(() => {
+            const handler = emitter[captureRejectionSymbol];
+            if (typeof handler === 'function') {
+              Reflect.apply(handler, emitter, [error, name, ...args]);
+            } else {
+              const capture = emitter[captureRejections];
+              try {
+                emitter[captureRejections] = false;
+                emitter.emit('error', error);
+              } finally {
+                emitter[captureRejections] = capture;
+              }
+            }
+          });
+        }]);
+      }
+    } catch (error) {
+      emitter.emit('error', error);
+    }
   }
   function validateListener(listener) {
     if (typeof listener !== 'function') {
@@ -1287,7 +1324,7 @@
   }
   function addEventListener(emitter, name, fn, prepend) {
     validateListener(fn);
-    if (!emitter._events || !Object.hasOwn(emitter, '_events')) EventEmitter.call(emitter);
+    if (!emitter._events || !Object.hasOwn(emitter, '_events')) emitter._events = Object.create(null);
     if (emitter._events.newListener) emitter.emit('newListener', name, fn.listener || fn);
     const events = emitter._events || (emitter._events = Object.create(null));
     const current = events[name];
@@ -1389,16 +1426,23 @@
       if (!listeners.length && name === 'error') {
         const context = args[0];
         if (context instanceof Error) throw context;
-        throw new Error('Unhandled error: ' + context);
+        let description;
+        try { description = inspect(context); }
+        catch { description = String(context); }
+        throw Object.assign(new Error('Unhandled error. (' + description + ')'),
+          { code: 'ERR_UNHANDLED_ERROR', context });
       }
-      for (const fn of listeners) Reflect.apply(fn, this, args);
+      for (const fn of listeners) {
+        const result = Reflect.apply(fn, this, args);
+        if (result != null && this[captureRejections]) captureListenerRejection(this, result, name, args);
+      }
       return listeners.length > 0;
     },
   });
   EventEmitter.prototype.on = EventEmitter.prototype.addListener;
   EventEmitter.prototype.off = EventEmitter.prototype.removeListener;
   Object.assign(EventEmitter, {
-    EventEmitter, errorMonitor,
+    EventEmitter, errorMonitor, captureRejectionSymbol,
     listenerCount(emitter, name) {
       return typeof emitter.listenerCount === 'function' ? emitter.listenerCount(name) :
         EventEmitter.prototype.listenerCount.call(emitter, name);
@@ -1429,7 +1473,19 @@
     getEventListeners(emitter, name) {
       if (typeof emitter?.listeners === 'function') return emitter.listeners(name);
       if (emitter instanceof EventTarget) return webEvents.eventListeners(emitter, name);
-      throw invalidArgumentValue('emitter', 'an instance of EventEmitter or EventTarget', emitter);
+      const error = invalidArgumentValue('emitter', 'an instance of EventEmitter or EventTarget', emitter);
+      Object.defineProperty(error, 'toString', { configurable: true, writable: true,
+        value() { return this.name + ' [' + this.code + ']: ' + this.message; },
+      });
+      throw error;
+    },
+  });
+  Object.defineProperty(EventEmitter, 'captureRejections', {
+    enumerable: true,
+    get: () => EventEmitter.prototype[captureRejections],
+    set(value) {
+      validateBooleanProperty('EventEmitter.captureRejections', value);
+      EventEmitter.prototype[captureRejections] = value;
     },
   });
   Object.defineProperty(EventEmitter, 'defaultMaxListeners', {
@@ -1528,7 +1584,14 @@
         if (finished) return { value: undefined, done: true };
         return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
       },
-      async return() { queued.length = 0; failed = false; finish(); return { value: undefined, done: true }; },
+      async return() { finish(); return { value: undefined, done: true }; },
+      throw(error) {
+        if (!(error instanceof Error)) {
+          throw Object.assign(new TypeError('The "EventEmitter.AsyncIterator" property must be an instance of Error. Received ' +
+            describeReceived(error)), { code: 'ERR_INVALID_ARG_TYPE' });
+        }
+        fail(error);
+      },
     };
   };
 
@@ -1904,6 +1967,17 @@
   const util = {
     format, formatWithOptions, inspect, isDeepStrictEqual: (a, b) => deepStrict(a, b),
     types, debuglog, debug: debuglog, parseArgs,
+    inherits(ctor, superCtor) {
+      if (ctor == null) throw invalidArgumentValue('ctor', 'of type function', ctor);
+      if (superCtor == null) throw invalidArgumentValue('superCtor', 'of type function', superCtor);
+      const prototype = superCtor.prototype;
+      if (prototype === undefined) {
+        throw Object.assign(new TypeError('The "superCtor.prototype" property must be of type object. Received undefined'),
+          { code: 'ERR_INVALID_ARG_TYPE' });
+      }
+      Object.defineProperty(ctor, 'super_', { value: superCtor, writable: true, configurable: true });
+      Object.setPrototypeOf(ctor.prototype, prototype);
+    },
     toUSVString: (value) => `${value}`.toWellFormed(),
     parseEnv(text) {
       if (typeof text !== 'string') throw invalidArgumentValue('content', 'of type string', text);
@@ -2627,15 +2701,62 @@
     if (value < minimum || value > maximum) throw bufferRange(name, '>= ' + minimum + ' && <= ' + maximum, value);
     return value;
   }
+  const osBinding = {
+    getHomeDirectory() {
+      const home = process.env[platform === 'win32' ? 'USERPROFILE' : 'HOME'];
+      return home ?? host('home');
+    },
+  };
+  function homedir() {
+    const info = {};
+    const value = osBinding.getHomeDirectory(info);
+    if (value !== undefined) return value;
+    const error = new Error(`A system error occurred: ${info.syscall} returned ${info.code} (${info.message})`);
+    Object.defineProperty(error, 'name', { value: 'SystemError', configurable: true, writable: true });
+    throw Object.assign(error, { code: 'ERR_SYSTEM_ERROR', info, errno: info.errno, syscall: info.syscall });
+  }
+  function tmpdir() {
+    const env = process.env;
+    if (platform === 'win32') {
+      const path = env.TEMP || env.TMP || (env.SystemRoot || env.windir) + '\\temp';
+      return path.length > 1 && path.endsWith('\\') && path.at(-2) !== ':' ? path.slice(0, -1) : path;
+    }
+    const path = env.TMPDIR || env.TMP || env.TEMP || '/tmp';
+    return path.length > 1 && path.endsWith('/') ? path.slice(0, -1) : path;
+  }
+  function userInfo(options) {
+    const requested = typeof options === 'object' ? options?.encoding : undefined;
+    const encoding = typeof requested === 'string' ? requested.toLowerCase() : 'utf8';
+    const [uid, gid, name, home, shell] = host('userInfo');
+    const encode = (bytes) => {
+      const buffer = Buffer.from(bytes);
+      return encoding === 'buffer' ? buffer : buffer.toString(Buffer.isEncoding(encoding) ? encoding : 'utf8');
+    };
+    return Object.assign(Object.create(null), {
+      uid, gid, username: encode(name), homedir: encode(home), shell: shell === null ? null : encode(shell),
+    });
+  }
+  function cpus() {
+    return host('osCpus').map(([model, speed, [user, nice, sys, idle, irq]]) => ({
+      model, speed, times: { user, nice, sys, idle, irq },
+    }));
+  }
   const os = {
-    platform: () => platform, arch: () => process.arch,
-    hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
-    release: () => host('osRelease'),
-    type: () => host('osType'),
-    availableParallelism: () => host('parallelism'),
+    platform: function platform() { return process.platform; },
+    arch: function arch() { return process.arch; },
+    hostname: function hostname() { return host('hostname'); },
+    homedir, tmpdir, userInfo, cpus,
+    release: function release() { return host('osRelease'); },
+    version: function version() { return host('osVersion'); },
+    machine: function machine() { return host('osMachine'); },
+    uptime: function uptime() { return host('osUptime'); },
+    loadavg: () => host('osLoadAvg'),
+    type: function type() { return host('osType'); },
+    availableParallelism: function availableParallelism() { return host('parallelism'); },
     networkInterfaces: () => host('networkInterfaces'),
-    endianness: () => host('endianness'),
-    freemem: () => host('memory', 'free'), totalmem: () => host('memory', 'total'),
+    endianness: function endianness() { return host('endianness'); },
+    freemem: function freemem() { return host('memory', 'free'); },
+    totalmem: function totalmem() { return host('memory', 'total'); },
     constants: Object.assign(Object.create(null), { priority, signals: Object.assign(Object.create(null), signals) }),
     getPriority(pid = 0) { return host('priority', osInteger('pid', pid, -(2 ** 31), 2 ** 31 - 1)); },
     setPriority(pid, priority) {
@@ -2644,7 +2765,15 @@
         osInteger('priority', priority, -20, 19));
     },
   };
-  Object.defineProperty(os, 'EOL', { value: host('osEol'), enumerable: true, configurable: true });
+  for (const key of ['arch', 'availableParallelism', 'endianness', 'freemem', 'homedir',
+    'hostname', 'platform', 'release', 'tmpdir', 'totalmem', 'type', 'uptime', 'version', 'machine']) {
+    const fn = os[key];
+    fn[Symbol.toPrimitive] = () => fn();
+  }
+  Object.defineProperties(os, {
+    EOL: { value: host('osEol'), enumerable: true, configurable: true },
+    devNull: { value: platform === 'win32' ? '\\\\.\\nul' : '/dev/null', enumerable: true, configurable: true },
+  });
   const kStringMaxLength = host('buffer', 'maxStringLength');
   const bufferConstants = Object.freeze({ MAX_LENGTH: kMaxLength, MAX_STRING_LENGTH: kStringMaxLength });
   const builtins = {
@@ -2679,5 +2808,5 @@
     return bufferFill(buffer, value, start, end, encoding);
   } };
   return { builtins, path, process, Buffer, finishExit, invalidArgumentValue, ERR_OUT_OF_RANGE, bufferBinding,
-    validateAbortOptions, abortError, installFileStreams, setWebEvents: (web) => { webEvents = web; } };
+    validateAbortOptions, abortError, installFileStreams, osBinding, setWebEvents: (web) => { webEvents = web; } };
 })

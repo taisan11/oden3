@@ -33,10 +33,13 @@ it("setPriority", () => {
     expect(os.setPriority(0)).toBe(undefined);
     expect(os.getPriority()).toBe(0);
   } else {
-    expect(os.setPriority(0, 2)).toBe(undefined);
-    expect(os.getPriority()).toBe(2);
-    expect(os.setPriority(5)).toBe(undefined);
-    expect(os.getPriority()).toBe(5);
+    const current = os.getPriority();
+    const first = Math.min(Math.max(current, 2), os.constants.priority.PRIORITY_LOW);
+    const second = Math.min(first + 3, os.constants.priority.PRIORITY_LOW);
+    expect(os.setPriority(0, first)).toBe(undefined);
+    expect(os.getPriority()).toBe(first);
+    expect(os.setPriority(second)).toBe(undefined);
+    expect(os.getPriority()).toBe(second);
   }
 });
 

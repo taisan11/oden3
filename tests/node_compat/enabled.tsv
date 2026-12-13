@@ -1,5 +1,23 @@
 # runner	path
+node	node/parallel/test-timers-active.js
+node-internals	node/parallel/test-timers-immediate-promisified.js
+node-internals	node/parallel/test-timers-interval-promisified.js
+node-internals	node/parallel/test-timers-linked-list.js
+node-internals	node/parallel/test-timers-nested.js
+node-internals	node/parallel/test-timers-next-tick.js
+node-natives	node/parallel/test-timers-now.js
+node-internals	node/parallel/test-timers-ordering.js
+node	node/parallel/test-timers-process-tampering.js
+node-internals	node/parallel/test-timers-refresh.js
+node	node/parallel/test-timers-socket-timeout-removes-other-socket-unref-timer.js
+node-internals	node/parallel/test-timers-timeout-promisified.js
+node-natives	node/parallel/test-os-fast.js
 node	node/parallel/test-os-process-priority.js
+node-internals	node/parallel/test-os-checked-function.js
+node	node/parallel/test-os-homedir-no-envvar.js
+node	node/parallel/test-os-userinfo-handles-getter-errors.js
+node	node/parallel/test-os.js
+bun-esm	bun/os/os.test.js
 node	node/parallel/test-process-available-memory.js
 node	node/parallel/test-process-constrained-memory.js
 node	node/parallel/test-process-cpuUsage.js
@@ -136,6 +154,11 @@ node	node/parallel/test-event-emitter-symbols.js
 node	node/parallel/test-events-list.js
 node	node/parallel/test-events-listener-count-with-listener.js
 node	node/parallel/test-events-uncaught-exception-stack.js
+node	node/parallel/test-event-capture-rejections.js
+node	node/parallel/test-event-emitter-errors.js
+node-internals	node/parallel/test-events-customevent.js
+node-internals	node/parallel/test-events-on-async-iterator.js
+node-internals	node/parallel/test-events-static-geteventlisteners.js
 node	node/parallel/test-fs-exists.js
 node	node/parallel/test-fs-read-file-sync-hostname.js
 node	node/parallel/test-module-cache.js

@@ -382,7 +382,10 @@ server.on('stream', stream => {
 })();
 "#,
     );
-    assert_eq!(stdout(&output).trim(), "HTTP/2 normal reset preserved response");
+    assert_eq!(
+        stdout(&output).trim(),
+        "HTTP/2 normal reset preserved response"
+    );
 }
 
 #[test]
@@ -1142,6 +1145,26 @@ assert.ok(process.release.headersUrl.includes(process.version));
 assert.equal(Object.getPrototypeOf(process.features), Object.prototype);
 assert.equal(typeof process.features.tls, 'boolean');
 assert.ok(os.totalmem() > 0 && os.freemem() <= os.totalmem());
+assert.ok(os.uptime() >= 0);
+assert.equal(os.loadavg().length, 3);
+assert.ok(os.version());
+assert.equal(String(os.machine), os.machine());
+const user = os.userInfo(null);
+assert.ok(user.homedir);
+assert.equal(os.userInfo({ encoding: 'BUFFER' }).username.toString(), user.username);
+const getterError = new Error('encoding getter');
+assert.throws(() => os.userInfo({ get encoding() { throw getterError; } }), (error) => error === getterError);
+const homeKey = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+const savedHome = process.env[homeKey];
+delete process.env[homeKey];
+assert.equal(os.homedir(), user.homedir);
+if (savedHome !== undefined) process.env[homeKey] = savedHome;
+if (process.platform !== 'win32') {
+  process.env.TMPDIR = '';
+  process.env.TMP = '/chosen/';
+  assert.equal(os.tmpdir(), '/chosen');
+  assert.ok(os.cpus().length > 0 || process.platform !== 'linux');
+}
 assert.ok(process.availableMemory() >= 0 && process.availableMemory() <= os.totalmem());
 assert.ok(process.constrainedMemory() >= 0);
 assert.equal(os.constants.priority.PRIORITY_NORMAL, 0);
@@ -1363,7 +1386,10 @@ const watchdog = setTimeout(() => { throw new Error('message was not delivered')
 })();
 "#,
     );
-    assert_eq!(stdout(&output), "messages and transferred ports delivered\n");
+    assert_eq!(
+        stdout(&output),
+        "messages and transferred ports delivered\n"
+    );
 }
 
 #[test]
@@ -1511,7 +1537,10 @@ const assert = require('node:assert/strict');
 })();
 "#,
     );
-    assert_eq!(stdout(&output), "Web objects cloned and transfers validated\n");
+    assert_eq!(
+        stdout(&output),
+        "Web objects cloned and transfers validated\n"
+    );
 }
 
 #[test]
@@ -3572,6 +3601,9 @@ fn eval_uses_commonjs_require_and_preserves_script_arguments() {
     ]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "hello argument\n");
+    let output = fixture.run(&["-pe", "const greeting = require('./message.cjs'); greeting"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hello\n");
 }
 
 #[test]
@@ -4255,7 +4287,10 @@ assert.throws(() => new Headers().forEach(null), TypeError);
 #[test]
 fn wintertc_url_web_platform_tests() {
     let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
-        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/url-wpt.cjs"))
+        .arg(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/url-wpt.cjs"
+        ))
         .output()
         .unwrap();
     assert!(
@@ -4617,7 +4652,8 @@ fn wintertc_blob_file_form_data_and_base64() {
 
 #[test]
 fn wintertc_performance_console_and_timer_globals() {
-    let output = Fixture::new().check(r#"
+    let output = Fixture::new().check(
+        r#"
       const assert = require('node:assert/strict');
       assert.strictEqual(performance, require('node:perf_hooks').performance);
       assert.ok(performance instanceof Performance);
@@ -4696,20 +4732,29 @@ fn wintertc_performance_console_and_timer_globals() {
         assert.strictEqual(ticks, 2);
         console.log('timers ok');
       })();
-    "#);
+    "#,
+    );
     let out = stdout(&output);
     assert!(out.starts_with("debug 2\n{ key: 1 }\ndirxml\n"), "{out}");
     assert_eq!(out.lines().filter(|line| *line == "custom dir").count(), 1);
     assert!(out.contains("│ (index) │ value │"), "{out}");
-    assert!(out.contains("default: 1\ndefault: 2\ndefault: 1\n"), "{out}");
-    assert!(out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"), "{out}");
-    assert!(out.ends_with("timers ok\n"), "{out}");
     assert!(
-        out.lines().any(|line| line.starts_with("work: ") && line.ends_with("ms progress")),
+        out.contains("default: 1\ndefault: 2\ndefault: 1\n"),
         "{out}"
     );
     assert!(
-        out.lines().any(|line| line.starts_with("work: ") && line.ends_with("ms")),
+        out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"),
+        "{out}"
+    );
+    assert!(out.ends_with("timers ok\n"), "{out}");
+    assert!(
+        out.lines()
+            .any(|line| line.starts_with("work: ") && line.ends_with("ms progress")),
+        "{out}"
+    );
+    assert!(
+        out.lines()
+            .any(|line| line.starts_with("work: ") && line.ends_with("ms")),
         "{out}"
     );
     assert!(
@@ -4740,6 +4785,13 @@ fn event_iterator_and_promise_timers_clean_up_listeners_and_handles() {
         await assert.rejects(waiting, error => error.code === 'ABORT_ERR' && error.cause === reason);
         assert.strictEqual(getEventListeners(ac.signal, 'abort').length, 0);
         assert.strictEqual(await timers.setImmediate(42), 42);
+        assert.strictEqual(await timers.setTimeout(), undefined);
+        await assert.rejects(timers.setTimeout('1'), { code: 'ERR_INVALID_ARG_TYPE' });
+        const aborter = new AbortController();
+        const timeout = timers.setTimeout(10000, null, { signal: aborter.signal });
+        aborter.abort(reason);
+        await assert.rejects(timeout, { name: 'AbortError', cause: reason });
+        assert.strictEqual(getEventListeners(aborter.signal, 'abort').length, 0);
         const interval = timers.setInterval(1, 'tick');
         assert.deepStrictEqual(await interval.next(), { value: 'tick', done: false });
         assert.strictEqual((await interval.return()).done, true);
@@ -6004,7 +6056,8 @@ fn console_assert_formats_failed_checks() {
 
 #[test]
 fn console_trace_handles_custom_stack_formatters() {
-    let output = Fixture::new().check(r#"
+    let output = Fixture::new().check(
+        r#"
       Error.prepareStackTrace = (_, frames) => frames;
       function caller() { console.trace('custom %d', 42); }
       caller();
@@ -6012,7 +6065,8 @@ fn console_trace_handles_custom_stack_formatters() {
       console.trace('non-coercible');
       Error.prepareStackTrace = () => { throw new Error('formatter error'); };
       console.trace('failed formatter');
-    "#);
+    "#,
+    );
     let error = stderr(&output);
     assert!(error.starts_with("Trace: custom 42\ncaller ("), "{error}");
     assert!(
@@ -7979,7 +8033,12 @@ fn wintertc_global_scope_reports_errors_and_rejections() {
     "#,
     );
     let output = f.run(&["nested.js"]);
-    assert_eq!(stdout(&output), "listener|bad stack\n", "{}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "listener|bad stack\n",
+        "{}",
+        stderr(&output)
+    );
     f.write("fatal.js", "addEventListener('error', () => {}); reportError(new Error('fatal')); console.log('continued');");
     let output = f.run(&["fatal.js"]);
     assert!(!output.status.success());

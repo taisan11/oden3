@@ -105,7 +105,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             };
             opts.exec_argv.push(text.into_owned());
             opts.exec_argv.push(value.to_string_lossy().into_owned());
-        } else if text == "-e" || text == "--eval" {
+        } else if matches!(text.as_ref(), "-e" | "--eval" | "-pe") {
             let Some(code) = args.next() else {
                 return Err(format!("{text} requires an argument"));
             };
@@ -129,6 +129,9 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             if matches!(text.as_ref(), "--expose-gc" | "--expose_gc") {
                 opts.v8_flags.push("--expose-gc".into());
             }
+            opts.exec_argv.push(text.into_owned());
+        } else if text == "--allow-natives-syntax" {
+            opts.v8_flags.push(text.clone().into_owned());
             opts.exec_argv.push(text.into_owned());
         } else if text == "--max-old-space-size" || text == "--max-semi-space-size" {
             let Some(val) = args.next() else {
