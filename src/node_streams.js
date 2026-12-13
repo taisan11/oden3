@@ -359,13 +359,28 @@
     if (w) w.constructed = false;
     let called = false;
     process.nextTick(() => {
-      if (stream.destroyed) return;
+      if (stream.destroyed) {
+        if (r) r.constructed = true;
+        if (w) w.constructed = true;
+        if (stream._pendingDestroy) {
+          const run = stream._pendingDestroy;
+          stream._pendingDestroy = null;
+          run(null);
+        }
+        return;
+      }
       try {
         stream._construct((err) => {
           if (called) return;
           called = true;
           if (r) r.constructed = true;
           if (w) w.constructed = true;
+          if (stream._pendingDestroy) {
+            const run = stream._pendingDestroy;
+            stream._pendingDestroy = null;
+            run(err || null);
+            return;
+          }
           if (err) {
             stream.destroy(err);
             return;
@@ -384,7 +399,15 @@
       } catch (err) {
         if (!called) {
           called = true;
-          stream.destroy(err);
+          if (r) r.constructed = true;
+          if (w) w.constructed = true;
+          if (stream._pendingDestroy) {
+            const run = stream._pendingDestroy;
+            stream._pendingDestroy = null;
+            run(err);
+          } else {
+            stream.destroy(err);
+          }
         }
       }
     });
@@ -454,14 +477,22 @@
       if (cb) cb(finalErr);
       process.nextTick(emitErrorAndClose, stream, finalErr);
     };
-    if (typeof stream._destroy === 'function') {
-      try {
-        stream._destroy(err || null, done);
-      } catch (syncErr) {
-        done(syncErr);
+    const runDestroy = (constructErr) => {
+      const destroyInput = err || constructErr || null;
+      if (typeof stream._destroy === 'function') {
+        try {
+          stream._destroy(destroyInput, done);
+        } catch (syncErr) {
+          done(syncErr);
+        }
+      } else {
+        done(destroyInput);
       }
+    };
+    if ((r && !r.constructed) || (w && !w.constructed)) {
+      stream._pendingDestroy = runDestroy;
     } else {
-      done(err || null);
+      runDestroy(null);
     }
     return stream;
   }
