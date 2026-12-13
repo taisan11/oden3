@@ -137,9 +137,9 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 
 ### WinterTC Web APIs
 
-- Global `fetch`, `Request`, `Response`, and `Headers` follow the [WinterTC Minimum Common API](https://min-common-api.proposal.wintertc.org/) and [WHATWG Fetch](https://fetch.spec.whatwg.org/) model. HTTP and HTTPS run on Tokio via reqwest with Rustls; responses stream as bytes. Supports redirects, `data:` URLs, abort signals, string/binary/Blob/form uploads, and response body readers including JSON and common form encodings.
+- Global `fetch`, `Request`, `Response`, and `Headers` follow the [WinterTC Minimum Common API](https://min-common-api.proposal.wintertc.org/) and [WHATWG Fetch](https://fetch.spec.whatwg.org/) model. HTTP and HTTPS run on Tokio via reqwest with Rustls. Supports byte-stream responses and uploads (with `duplex: 'half'`), redirects, `data:` URLs, abort signals, subresource integrity, and body readers for JSON and form encodings.
 - Other globals include `Event`, `EventTarget`, `DOMException`, `AbortController`, `AbortSignal`, `TextEncoder`, `TextDecoder`, `atob`/`btoa`, `Blob`/`File`/`FormData`, Web Streams, `structuredClone` for ordinary V8-serializable values with optional `ArrayBuffer` transfers, and `crypto.getRandomValues`/`crypto.randomUUID`.
-- This is a server-side subset, not a full browser implementation. There is no cookie jar, browser CORS enforcement, HTTP cache, subresource integrity, stream uploads via `fetch`, or `crypto.subtle`. Multipart parsing and DOM event dispatch cover common cases; other WinterTC APIs remain outside this work.
+- There is no document origin or browsing context. Fetch does not enforce browser CORS or send an implicit origin or referrer; `mode: 'no-cors'` still limits request methods and headers. There is no ambient cookie jar: applications can set `Cookie` and read `Set-Cookie` explicitly, and `Response` allows `Set-Cookie` so a server can issue cookies. There is no local HTTP cache partition: requests go to the network, explicit revalidation/bypass modes set HTTP cache headers, and `only-if-cached` fails without a network request.
 
 ### HTTP server
 
