@@ -3777,6 +3777,49 @@ fn web_crypto_never_iterates_private_key_arguments_in_js() {
 }
 
 #[test]
+fn web_crypto_keys_survive_structured_clone_and_message_port() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { once } = require('node:events');
+      const { MessageChannel } = require('node:worker_threads');
+      const { subtle } = crypto;
+      (async () => {
+        const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        key.expando = 'not cloned';
+        const input = { keys: [key, key] };
+        input.self = input;
+        const cloned = structuredClone(input);
+        assert.strictEqual(cloned.self, cloned);
+        const [first, second] = cloned.keys;
+        assert.ok(first instanceof CryptoKey);
+        assert.notStrictEqual(first, key);
+        assert.strictEqual(first, second);
+        assert.strictEqual(first.expando, undefined);
+        assert.deepStrictEqual(first.algorithm, key.algorithm);
+        assert.deepStrictEqual(first.usages, key.usages);
+        assert.strictEqual(first.extractable, false);
+        await assert.rejects(subtle.exportKey('raw', first), { name: 'InvalidAccessError' });
+        const { port1, port2 } = new MessageChannel();
+        const message = once(port2, 'message');
+        port1.postMessage({ key: first });
+        const [{ key: received }] = await message;
+        assert.ok(received instanceof CryptoKey);
+        assert.notStrictEqual(received, first);
+        await assert.rejects(subtle.exportKey('raw', received), { name: 'InvalidAccessError' });
+        const params = { name: 'AES-GCM', iv: new Uint8Array(12) };
+        const ciphertext = await subtle.encrypt(params, received, Uint8Array.of(42));
+        assert.deepStrictEqual(new Uint8Array(await subtle.decrypt(params, key, ciphertext)), Uint8Array.of(42));
+        port1.close();
+        port2.close();
+        console.log('CryptoKey cloned without exporting');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "CryptoKey cloned without exporting\n");
+}
+
+#[test]
 fn stream_abort_listener_resists_stop_immediate_propagation() {
     let output = Fixture::new().check(
         r#"

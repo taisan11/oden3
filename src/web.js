@@ -286,46 +286,46 @@
   const cryptoToken = {};
   let keyData;
   class CryptoKey {
-    #bytes;
-    #length;
-    #extractable;
-    #usages;
-    #canEncrypt;
-    #canDecrypt;
-    constructor(token, bytes, length, extractable, usages) {
+    #key;
+    constructor(token, key) {
       if (token !== cryptoToken) throw new TypeError('Illegal constructor');
-      this.#bytes = bytes;
-      this.#length = length;
-      this.#extractable = extractable;
-      this.#usages = [];
-      for (const input of usages) {
-        const usage = String(input);
-        switch (usage) {
-          case 'encrypt': this.#canEncrypt = true; break;
-          case 'decrypt': this.#canDecrypt = true; break;
-          case 'wrapKey': case 'unwrapKey': break;
-          case 'sign': case 'verify': case 'deriveKey': case 'deriveBits':
-            throw new DOMException('Invalid AES-GCM key usage', 'SyntaxError');
-          default: throw new TypeError('Invalid key usage');
-        }
-        this.#usages.push(usage);
-      }
-      if (!this.#usages.length) throw new DOMException('Secret keys require at least one usage', 'SyntaxError');
+      this.#key = key;
+      host('web', 'registerCryptoKey', this, () => new CryptoKey(cryptoToken, key));
     }
-    get type() { void this.#bytes; return 'secret'; }
-    get algorithm() { return { name: 'AES-GCM', length: this.#length }; }
-    get extractable() { return this.#extractable; }
-    get usages() { return [...this.#usages]; }
+    get type() { void this.#key; return 'secret'; }
+    get algorithm() { return { name: 'AES-GCM', length: this.#key.length }; }
+    get extractable() { return this.#key.extractable; }
+    get usages() { return [...this.#key.usages]; }
     get [Symbol.toStringTag]() { return 'CryptoKey'; }
     static {
       keyData = (key, operation) => {
-        if (!key || typeof key !== 'object' || !(#bytes in key)) throw new TypeError('Expected a CryptoKey');
-        const allowed = operation === 'exportKey' ? key.#extractable :
-          operation === 'encrypt' ? key.#canEncrypt : key.#canDecrypt;
+        if (!key || typeof key !== 'object' || !(#key in key)) throw new TypeError('Expected a CryptoKey');
+        const record = key.#key;
+        const allowed = operation === 'exportKey' ? record.extractable :
+          operation === 'encrypt' ? record.canEncrypt : record.canDecrypt;
         if (!allowed) throw new DOMException('Key does not allow this operation', 'InvalidAccessError');
-        return key.#bytes;
+        return record.bytes;
       };
     }
+  }
+
+  function createAesKey(bytes, length, extractable, usages) {
+    const validUsages = [];
+    let canEncrypt = false, canDecrypt = false;
+    for (const input of usages) {
+      const usage = String(input);
+      switch (usage) {
+        case 'encrypt': canEncrypt = true; break;
+        case 'decrypt': canDecrypt = true; break;
+        case 'wrapKey': case 'unwrapKey': break;
+        case 'sign': case 'verify': case 'deriveKey': case 'deriveBits':
+          throw new DOMException('Invalid AES-GCM key usage', 'SyntaxError');
+        default: throw new TypeError('Invalid key usage');
+      }
+      validUsages.push(usage);
+    }
+    if (!validUsages.length) throw new DOMException('Secret keys require at least one usage', 'SyntaxError');
+    return new CryptoKey(cryptoToken, { bytes, length, extractable, usages: validUsages, canEncrypt, canDecrypt });
   }
 
   function cryptoAlgorithm(algorithm, supported) {
@@ -393,7 +393,7 @@
       } catch {
         throw new DOMException('Key generation failed', 'OperationError');
       }
-      return new CryptoKey(cryptoToken, bytes, length, Boolean(extractable), usages);
+      return createAesKey(bytes, length, Boolean(extractable), usages);
     }
     async importKey(format, keyData, algorithm, extractable, usages) {
       this.#check();
@@ -401,7 +401,7 @@
       cryptoAlgorithm(algorithm, ['AES-GCM']);
       const data = cryptoBytes(keyData);
       const length = aesKeyLength(data.byteLength * 8, 'DataError');
-      return new CryptoKey(cryptoToken, host('crypto', 'subtleCopy', data), length, Boolean(extractable), usages);
+      return createAesKey(host('crypto', 'subtleCopy', data), length, Boolean(extractable), usages);
     }
     async exportKey(format, key) {
       this.#check();

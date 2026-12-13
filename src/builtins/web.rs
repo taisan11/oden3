@@ -4,7 +4,7 @@ use crate::{
     js_string,
 };
 use encoding_rs::{Decoder, DecoderResult, Encoding};
-use std::collections::HashMap;
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 use v8::{Global, Local, PinScope, Value, ValueDeserializerHelper, ValueSerializerHelper};
 
 #[derive(Default)]
@@ -13,7 +13,18 @@ pub struct Web {
     decoders: HashMap<u32, Decoder>,
 }
 
-struct Serializer(Global<v8::Function>);
+type CryptoKeyClones = Rc<RefCell<Vec<Global<v8::Object>>>>;
+
+struct Serializer {
+    exception: Global<v8::Function>,
+    crypto_key_clones: CryptoKeyClones,
+}
+
+fn crypto_key_clone_slot<'s>(scope: &mut PinScope<'s, '_>) -> Local<'s, v8::Private> {
+    let name = v8::String::new(scope, "oden3:CryptoKey#clone").unwrap();
+    v8::Private::for_api(scope, Some(name))
+}
+
 fn clone_error<'s>(
     scope: &mut PinScope<'s, '_>,
     exception: Local<'s, v8::Function>,
@@ -31,13 +42,53 @@ impl v8::ValueSerializerImpl for Serializer {
         scope: &mut PinScope<'s, '_>,
         message: Local<'s, v8::String>,
     ) {
-        let exception = Local::new(scope, &self.0);
+        let exception = Local::new(scope, &self.exception);
         clone_error(scope, exception, message.into());
+    }
+
+    fn has_custom_host_object(&self, _isolate: &v8::Isolate) -> bool {
+        true
+    }
+
+    fn is_host_object<'s>(
+        &self,
+        scope: &mut PinScope<'s, '_>,
+        object: Local<'s, v8::Object>,
+    ) -> Option<bool> {
+        let slot = crypto_key_clone_slot(scope);
+        object.has_private(scope, slot)
+    }
+
+    fn write_host_object<'s>(
+        &self,
+        scope: &mut PinScope<'s, '_>,
+        object: Local<'s, v8::Object>,
+        serializer: &dyn ValueSerializerHelper,
+    ) -> Option<bool> {
+        let slot = crypto_key_clone_slot(scope);
+        let clone: Local<v8::Function> = object.get_private(scope, slot)?.try_into().ok()?;
+        let cloned: Local<v8::Object> = clone.call(scope, object.into(), &[])?.try_into().ok()?;
+        let mut keys = self.crypto_key_clones.borrow_mut();
+        serializer.write_uint32(u32::try_from(keys.len()).ok()?);
+        keys.push(Global::new(scope, cloned));
+        Some(true)
     }
 }
 
-struct Deserializer;
-impl v8::ValueDeserializerImpl for Deserializer {}
+struct Deserializer(CryptoKeyClones);
+impl v8::ValueDeserializerImpl for Deserializer {
+    fn read_host_object<'s>(
+        &self,
+        scope: &mut PinScope<'s, '_>,
+        deserializer: &dyn ValueDeserializerHelper,
+    ) -> Option<Local<'s, v8::Object>> {
+        let mut id = 0;
+        if !deserializer.read_uint32(&mut id) {
+            return None;
+        }
+        Some(Local::new(scope, self.0.borrow().get(id as usize)?))
+    }
+}
 
 fn clone_value<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -61,8 +112,12 @@ fn clone_value<'s>(
             return None;
         }
     }
+    let crypto_key_clones = CryptoKeyClones::default();
     let serialized = {
-        let delegate = Serializer(Global::new(scope, exception));
+        let delegate = Serializer {
+            exception: Global::new(scope, exception),
+            crypto_key_clones: crypto_key_clones.clone(),
+        };
         let serializer = v8::ValueSerializer::new(scope, Box::new(delegate));
         for (index, buffer) in buffers.iter().enumerate() {
             serializer.transfer_array_buffer(index as u32, *buffer);
@@ -81,7 +136,11 @@ fn clone_value<'s>(
         let replacement = transfer_buffer.call(scope, buffer.into(), &[])?;
         received.push(Local::<v8::ArrayBuffer>::try_from(replacement).ok()?);
     }
-    let deserializer = v8::ValueDeserializer::new(scope, Box::new(Deserializer), &serialized);
+    let deserializer = v8::ValueDeserializer::new(
+        scope,
+        Box::new(Deserializer(crypto_key_clones)),
+        &serialized,
+    );
     for (index, buffer) in received.into_iter().enumerate() {
         deserializer.transfer_array_buffer(index as u32, buffer);
     }
@@ -96,6 +155,13 @@ pub fn dispatch<'s>(
     let op = string(scope, args.get(1))?;
     let value = args.get(2);
     match op.as_str() {
+        "registerCryptoKey" => {
+            let key: Local<v8::Object> = value.try_into().ok()?;
+            let clone: Local<v8::Function> = args.get(3).try_into().ok()?;
+            let slot = crypto_key_clone_slot(scope);
+            key.set_private(scope, slot, clone.into())?;
+            None
+        }
         "clone" => clone_value(
             scope,
             value,
