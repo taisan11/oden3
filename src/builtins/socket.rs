@@ -51,7 +51,30 @@ impl TcpTransport {
     pub fn set_keepalive(&self, enabled: bool, delay: Duration) -> io::Result<()> {
         let socket = socket2::SockRef::from(&self.stream);
         if enabled && !delay.is_zero() {
-            socket.set_tcp_keepalive(&socket2::TcpKeepalive::new().with_time(delay))
+            let keepalive = socket2::TcpKeepalive::new().with_time(delay);
+            #[cfg(any(
+                target_os = "android",
+                target_os = "cygwin",
+                target_os = "dragonfly",
+                target_os = "emscripten",
+                target_os = "freebsd",
+                target_os = "fuchsia",
+                target_os = "illumos",
+                target_os = "ios",
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "netbsd",
+                target_os = "nuttx",
+                target_os = "tvos",
+                target_os = "visionos",
+                target_os = "watchos",
+                target_os = "windows",
+                all(target_os = "wasi", not(target_env = "p1")),
+            ))]
+            let keepalive = keepalive
+                .with_interval(Duration::from_secs(1))
+                .with_retries(10);
+            socket.set_tcp_keepalive(&keepalive)
         } else {
             socket.set_keepalive(enabled)
         }
@@ -166,6 +189,14 @@ mod tests {
             .unwrap();
         assert!(transport.nodelay().unwrap());
         assert!(socket.keepalive().unwrap());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(
+                socket.tcp_keepalive_interval().unwrap(),
+                Duration::from_secs(1)
+            );
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), 10);
+        }
         transport.set_nodelay(false).unwrap();
         transport.set_keepalive(false, Duration::ZERO).unwrap();
         assert!(!transport.nodelay().unwrap());
