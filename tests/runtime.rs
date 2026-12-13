@@ -4632,6 +4632,15 @@ fn wintertc_performance_console_and_timer_globals() {
       console.debug('debug %d', 2);
       console.dir({ key: 1 });
       console.dirxml('dirxml');
+      let customCalls = 0;
+      const customDir = { [require('node:util').inspect.custom]() {
+        customCalls++;
+        return 'custom dir';
+      } };
+      console.dir(customDir);
+      assert.strictEqual(customCalls, 0);
+      console.dir(customDir, { customInspect: true });
+      assert.strictEqual(customCalls, 1);
       console.table([{ value: 2, hidden: 3 }], ['value']);
       console.count();
       console.count();
@@ -4690,6 +4699,7 @@ fn wintertc_performance_console_and_timer_globals() {
     "#);
     let out = stdout(&output);
     assert!(out.starts_with("debug 2\n{ key: 1 }\ndirxml\n"), "{out}");
+    assert_eq!(out.lines().filter(|line| *line == "custom dir").count(), 1);
     assert!(out.contains("│ (index) │ value │"), "{out}");
     assert!(out.contains("default: 1\ndefault: 2\ndefault: 1\n"), "{out}");
     assert!(out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"), "{out}");
@@ -8109,6 +8119,8 @@ fn buffer_writes_searches_and_swaps() {
       const { Buffer } = require('node:buffer');
       const assert = require('node:assert/strict');
       const buf = Buffer.alloc(7, 0xff);
+      assert.strictEqual(Buffer.alloc(2, 'é', null).toString('hex'), 'c3a9');
+      assert.strictEqual(Buffer.alloc(2).fill('é', 0, 2, null).toString('hex'), 'c3a9');
       assert.strictEqual(buf.write('a€', 0, 3), 1);
       assert.strictEqual(buf.write('øa', 2, 3, 'ucs2'), 2);
       assert.strictEqual(buf.toString('hex'), '61fff800ffffff');
@@ -8121,6 +8133,12 @@ fn buffer_writes_searches_and_swaps() {
         assert.strictEqual(Object.getPrototypeOf(packet), Packet.prototype);
         assert.strictEqual(packet.toString(), 'hello');
       }
+      class WholePacket extends Buffer { constructor(bytes) { super(bytes); } }
+      const first = WholePacket.from('hello');
+      const second = WholePacket.from('world');
+      assert.strictEqual(first.toString(), 'hello');
+      assert.strictEqual(second.toString(), 'world');
+      assert.notStrictEqual(first.buffer, second.buffer);
       const word = Buffer.from('abba', 'ucs2');
       assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
       assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);
@@ -8226,6 +8244,30 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.strictEqual(require('fs').readFileSync('bytes', 'hex'), 'fbff');
 
         assert.strictEqual(inspect(a), '<ref *1> { self: [Circular *1] }');
+        const custom = { [inspect.custom](depth, options, inspectAgain) {
+          assert.strictEqual(this, custom);
+          assert.strictEqual(inspectAgain, inspect);
+          return options.stylize('depth: ' + depth, 'number');
+        } };
+        assert.strictEqual(inspect({ custom }), '{ custom: depth: 1 }');
+        assert.strictEqual(inspect(custom, { depth: null }), 'depth: null');
+        assert.match(inspect(custom, { customInspect: false }), /Function/);
+        const hookError = new Error('custom inspection failed');
+        const throwingHook = { [inspect.custom]() { throw hookError; } };
+        assert.throws(() => strict.strictEqual(throwingHook, 1), { code: 'ERR_ASSERTION' });
+        assert.throws(() => strict.deepStrictEqual(1, { throwingHook }), { code: 'ERR_ASSERTION' });
+        assert.throws(() => assert.match('text', throwingHook), { code: 'ERR_INVALID_ARG_TYPE' });
+        assert.throws(() => Buffer.from(Object.assign(function invalid() {}, throwingHook)),
+          { code: 'ERR_INVALID_ARG_TYPE' });
+        assert.throws(() => Buffer.from(Object.assign(Object.create(null), throwingHook)), error => error === hookError);
+        assert.strictEqual(inspect({ [inspect.custom]: () => ({ shown: true }) }), '{ shown: true }');
+        assert.strictEqual(inspect({ [inspect.custom]: () => undefined }), 'undefined');
+        assert.strictEqual(inspect(new Proxy({ x: 5 }, {
+          get() { throw Error('unexpected property read'); },
+        })), '{ x: 5 }');
+        bytes[inspect.custom] = () => 'custom buffer';
+        assert.strictEqual(inspect(bytes), 'custom buffer');
+        assert.strictEqual(bytes.inspect(), '<Buffer 00 01 ff>');
         assert.strictEqual(inspect([, 1,,]), '[ <1 empty item>, 1, <1 empty item> ]');
         assert.strictEqual(inspect({ get value() { throw Error('getter'); } }), '{ value: [Getter] }');
         assert.strictEqual(inspect({ a: { b: 1 } }, { depth: 0 }), '{ a: [Object] }');

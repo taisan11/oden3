@@ -66,9 +66,11 @@ fn collection(mut out: Text, close: u16, entries: Vec<Text>, level: usize, width
             }
             out.extend(entry);
         }
-        out.push(if split { 10 } else { 32 });
-        if split {
-            out.extend(std::iter::repeat_n(32, level * 2));
+        if close != u16::from(b'>') {
+            out.push(if split { 10 } else { 32 });
+            if split {
+                out.extend(std::iter::repeat_n(32, level * 2));
+            }
         }
     }
     out.push(close);
@@ -123,11 +125,6 @@ impl<'s> Inspector<'s> {
             let text = quoted(&code_units(scope, string));
             return self.style(scope, item, text);
         }
-        let scalar = self.info(scope, 0, item)?;
-        if !scalar.is_undefined() {
-            let text = units(scope, scalar)?;
-            return self.style(scope, item, text);
-        }
         let reference =
             |items: &[Local<'s, Value>]| items.iter().position(|value| value.strict_equals(item));
         if reference(&self.active).is_some() {
@@ -141,13 +138,29 @@ impl<'s> Inspector<'s> {
                     .collect(),
             );
         }
+        if item.is_object() && !item.is_proxy() && self.active.len() < 512 && self.remaining != 0 {
+            let op = v8::Integer::new(scope, 2).into();
+            let depth = v8::Number::new(scope, self.depth - level as f64).into();
+            let custom = call(scope, self.adapt, &[op, item, depth])?;
+            if let Ok(result) = Local::<v8::Array>::try_from(custom) {
+                let value = result.get_index(scope, 0)?;
+                if let Ok(string) = Local::<v8::String>::try_from(value) {
+                    return Some(code_units(scope, string));
+                }
+                self.active.push(item);
+                let output = self.repr(scope, value, level);
+                self.active.pop();
+                return output;
+            }
+        }
+        let scalar = self.info(scope, 0, item)?;
+        if !scalar.is_undefined() {
+            let text = units(scope, scalar)?;
+            return self.style(scope, item, text);
+        }
         if level >= 512 || self.remaining == 0 || level as f64 > self.depth {
             let placeholder = self.info(scope, 1, item)?;
             return units(scope, placeholder);
-        }
-        let special = self.info(scope, 2, item)?;
-        if !special.is_undefined() {
-            return units(scope, special);
         }
         self.active.push(item);
         let info: Local<v8::Array> = self.info(scope, 3, item)?.try_into().ok()?;
@@ -208,11 +221,7 @@ impl<'s> Inspector<'s> {
         let get_open = info.get_index(scope, 1)?.try_into().ok()?;
         let opening = call(scope, get_open, &[])?;
         open.extend(units(scope, opening)?);
-        let close = if info.get_index(scope, 2)?.is_true() {
-            93
-        } else {
-            125
-        };
+        let close = info.get_index(scope, 2)?.uint32_value(scope)? as u16;
         let width = if info.get_index(scope, 3)?.is_true() && open.contains(&10) {
             0.0
         } else {

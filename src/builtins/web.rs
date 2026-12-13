@@ -138,11 +138,13 @@ fn clone_value<'s>(
 ) -> Option<Local<'s, Value>> {
     let context = scope.get_current_context();
     let mut buffers = Vec::new();
+    let pool_marker = super::buffer::pool_marker(scope);
     for i in 0..transfer.length() {
         let entry = transfer.get_index(scope, i)?;
         if let Ok(buffer) = Local::<v8::ArrayBuffer>::try_from(entry)
             && buffer.is_detachable()
             && !buffer.was_detached()
+            && !buffer.has_private(scope, pool_marker)?
         {
             buffers.push(buffer);
         } else {

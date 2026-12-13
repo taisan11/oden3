@@ -1,8 +1,7 @@
 # runner	path	category	expected diagnostic or status
-node	node/parallel/test-zlib-brotli-kmaxlength-rangeerror.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
-node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>
+node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
 node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-api	TypeError: spawnPromisified is not a function
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
 node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed
@@ -10,20 +9,12 @@ node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Err
 node	node/parallel/test-assert-partial-deep-equal.js	behavior-mismatch	not ok - Object Comparison Tests > partialDeepStrictEqual
 node	node/parallel/test-assert-typedarray-deepequal.js	missing-api	TypeError: assert.deepEqual is not a function
 node	node/parallel/test-assert.js	behavior-mismatch	not ok - Errors created in different contexts
-node	node/parallel/test-buffer-alloc.js	behavior-mismatch	TypeError: x.inspect is not a function
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-buffer-bytelength.js	behavior-mismatch	AssertionError: TypeError: Expected a string or buffer
 node	node/parallel/test-buffer-constructor-deprecation-error.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '
 node	node/parallel/test-buffer-constructor-node-modules.js	missing-fixture	Error: Cannot find module '../common/child_process' from
 node	node/parallel/test-buffer-constructor-outside-node-modules.js	behavior-mismatch	called 0 times; expected 1
-node	node/parallel/test-buffer-fill.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/errors' from
-node	node/parallel/test-buffer-from.js	behavior-mismatch	AssertionError: <Buffer 00 00 00 00> deepStrictEqual
-node	node/parallel/test-buffer-inspect.js	behavior-mismatch	AssertionError: '<Buffer 31 32 33 34>' strictEqual '<Buffer 31 32 ... 2 more bytes>
 node	node/parallel/test-buffer-pending-deprecation.js	behavior-mismatch	called 0 times; expected 1
-node	node/parallel/test-buffer-pool-untransferable.js	behavior-mismatch	AssertionError: {} strictEqual {}
-node	node/parallel/test-buffer-prototype-inspect.js	behavior-mismatch	AssertionError: '<Buffer>' strictEqual '<Buffer >
-node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
 node	node/parallel/test-buffer-tostring-4gb.js	resource-limit	Error: Upstream skipped: requires a buffer over 4 GiB
 node	node/parallel/test-buffer-tostring-rangeerror.js	platform-or-upstream-skip	Error: Upstream skipped: skipped due to memory requirements
 node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from

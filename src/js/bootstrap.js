@@ -187,7 +187,7 @@
     ticks.push({ resource: asyncHooks.init('TickObject', {}), callback, args });
   };
 
-  const { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
+  const { builtins, path, process, Buffer, finishExit, invalidArgumentValue, ERR_OUT_OF_RANGE, bufferBinding,
     validateAbortOptions, abortError, setWebEvents, installFileStreams } =
     makeBuiltins(host, argv, timers, nextTick, execArgv);
   const asyncHooks = makeAsyncHooks(host, process, invalidArgumentValue);
@@ -484,7 +484,7 @@
   }
   const exposeInternals = host('exposeInternals');
   const internalBindings = {
-    buffer: { Buffer },
+    buffer: { Buffer, ...bufferBinding },
     process_methods: {
       causeSegfault() {
         host('causeSegfault');
@@ -512,6 +512,7 @@
     },
   };
   const internalModules = {
+    'internal/errors': { codes: { ERR_OUT_OF_RANGE } },
     'internal/test/binding': {
       internalBinding(name) {
         if (Object.hasOwn(internalBindings, name)) return internalBindings[name];
@@ -1034,9 +1035,17 @@
         const mod = { id: '[eval]', path: dirname, filename, exports: {}, loaded: false, parent: null, children: [] };
         const req = makeRequire(dirname, mod);
         mod.require = req;
-        for (const [id, builtin] of Object.entries(builtins)) {
+        for (const id of Object.keys(builtins)) {
           if (/^[a-zA-Z_$][\w$]*$/.test(id) && !(id in globalThis)) {
-            Object.defineProperty(globalThis, id, { configurable: true, writable: true, value: builtin });
+            const builtin = Object.getOwnPropertyDescriptor(builtins, id);
+            if (builtin.get) {
+              Object.defineProperty(globalThis, id, {
+                configurable: true, get: builtin.get,
+                set(value) { Object.defineProperty(globalThis, id, { configurable: true, writable: true, value }); },
+              });
+            } else {
+              Object.defineProperty(globalThis, id, { configurable: true, writable: true, value: builtin.value });
+            }
           }
         }
         const compiled = host('compile', filename, name);

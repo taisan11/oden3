@@ -207,6 +207,22 @@ fn result<T>(output: io::Result<T>) -> Result<T, (&'static str, String)> {
     })
 }
 
+fn zlib_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    (code, message): (&'static str, String),
+) -> Option<Local<'s, Value>> {
+    if code != "ERR_BUFFER_TOO_LARGE" {
+        return byte_result(scope, Err((code, message)))?.err();
+    }
+    let message = v8::String::new(scope, &message)?;
+    let error = v8::Exception::range_error(scope, message);
+    let object = Local::<v8::Object>::try_from(error).ok()?;
+    let key = crate::js_string(scope, "code");
+    let value = crate::js_string(scope, code);
+    object.set(scope, key, value.into())?;
+    Some(error)
+}
+
 fn run_result<'s>(
     scope: &mut PinScope<'s, '_>,
     result: RunResult,
@@ -219,7 +235,7 @@ fn run_result<'s>(
                 v8::Array::new_with_elements(scope, &[data, consumed]).into()
             ))
         }
-        Err(error) => byte_result(scope, Err(error)),
+        Err(error) => Some(Err(zlib_error(scope, error)?)),
     }
 }
 
@@ -311,7 +327,7 @@ pub fn dispatch<'s>(
                     Some(v8::Array::new_with_elements(scope, &[bytes, ended, consumed]).into())
                 }
                 Err(error) => {
-                    let error = byte_result(scope, Err(error))?.err()?;
+                    let error = zlib_error(scope, error)?;
                     scope.throw_exception(error);
                     None
                 }

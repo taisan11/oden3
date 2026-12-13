@@ -75,7 +75,10 @@ function expectsError(validator, expected) {
 
 function invalidArgTypeHelper(value) {
   if (value == null) return ' Received ' + String(value);
-  if (typeof value === 'object') return ' Received an instance of ' + value.constructor.name;
+  if (typeof value === 'object') {
+    if (value.constructor) return ' Received an instance of ' + value.constructor.name;
+    return ' Received ' + inspect(value);
+  }
   return ' Received type ' + typeof value + ' (' + inspect(value) + ')';
 }
 
@@ -119,6 +122,7 @@ const tmpdir = path.resolve(process.cwd(), 'tmp', String(process.pid));
 module.exports = {
   mustCall, mustNotCall, mustSucceed, expectsError, expectWarning, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
   mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout,
+  printSkipMessage(reason) { console.log('Skipping: ' + reason); },
   skipIf32Bits() {
     if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');
   },

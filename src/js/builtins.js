@@ -279,23 +279,26 @@
   }
   function describeReceived(value) {
     return value == null ? String(value) :
-      typeof value === 'object' && typeof value.constructor?.name === 'string'
-        ? 'an instance of ' + value.constructor.name
-        : 'type ' + typeof value + ' (' + inspect(value) + ')';
+      typeof value === 'object'
+        ? typeof value.constructor?.name === 'string' ? 'an instance of ' + value.constructor.name : inspect(value)
+        : 'type ' + typeof value + ' (' + inspect(value, { customInspect: false }) + ')';
   }
   function invalidArgumentValue(name, expectation, value) {
     return invalidArgument(name, expectation, describeReceived(value));
   }
-  function bufferRange(name, range, value) {
-    let received = String(value);
-    if ((typeof value === 'bigint' || Number.isInteger(value)) &&
-        (value > 2 ** 32 || value < -(2 ** 32))) {
-      received = received.replace(/(\d)(?=(?:\d{3})+$)/g, '$1_');
+  class ERR_OUT_OF_RANGE extends RangeError {
+    constructor(name, range, value) {
+      let received = String(value);
+      if ((typeof value === 'bigint' || Number.isInteger(value)) &&
+          (value > 2 ** 32 || value < -(2 ** 32))) {
+        received = received.replace(/(\d)(?=(?:\d{3})+$)/g, '$1_');
+      }
+      if (typeof value === 'bigint') received += 'n';
+      super('The value of "' + name + '" is out of range. It must be ' + range + '. Received ' + received);
+      this.code = 'ERR_OUT_OF_RANGE';
     }
-    if (typeof value === 'bigint') received += 'n';
-    return Object.assign(new RangeError('The value of "' + name + '" is out of range. It must be ' +
-      range + '. Received ' + received), { code: 'ERR_OUT_OF_RANGE' });
   }
+  const bufferRange = (name, range, value) => new ERR_OUT_OF_RANGE(name, range, value);
   function bufferInteger(value, name) {
     if (typeof value !== 'number') throw invalidArgumentValue(name, 'of type number', value);
     if (Math.floor(value) !== value) throw bufferRange(name, 'an integer', value);
@@ -386,6 +389,12 @@
   }
   const bufferByteLength = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'byteLength').get;
   const sharedByteLength = Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, 'byteLength').get;
+  const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype);
+  const typedArrayName = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag).get;
+  const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'length').get;
+  const typedArrayBytes = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength').get;
+  const typedArrayOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset').get;
+  const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer').get;
   function arrayBufferLength(value) {
     try { return bufferByteLength.call(value); } catch {}
     try { return sharedByteLength.call(value); } catch {}
@@ -394,50 +403,133 @@
     return Object.assign(new TypeError('The first argument must be of type string or an instance of ' +
       'Buffer, ArrayBuffer, or Array or an Array-like Object. Received ' + describeReceived(value)), { code: 'ERR_INVALID_ARG_TYPE' });
   }
+  let pool, poolOffset = 0;
+  function pooledBuffer(size) {
+    if (size === 0 || size >= (Buffer.poolSize >>> 1)) return new Buffer(size);
+    if (!pool || size > pool.byteLength - poolOffset) {
+      pool = host('buffer', 'createPool', Buffer.poolSize);
+      poolOffset = 0;
+    }
+    const buffer = new Buffer(pool, poolOffset, size);
+    poolOffset = Math.ceil((poolOffset + size) / 8) * 8;
+    return buffer;
+  }
+  function bufferFromObject(Constructor, value, encodingOrOffset, length) {
+    const primitive = typeof value.valueOf === 'function' ? value.valueOf() : undefined;
+    if (primitive !== value && (typeof primitive === 'string' || primitive !== null && typeof primitive === 'object')) {
+      return Buffer.from.call(Constructor, primitive, encodingOrOffset, length);
+    }
+    const arrayLength = value.length;
+    if (arrayLength !== undefined || (value.buffer != null && arrayBufferLength(value.buffer) !== undefined)) {
+      const size = typeof arrayLength === 'number' ? Math.max(0, Math.trunc(arrayLength) || 0) : 0;
+      const buffer = new Constructor(size);
+      if (size) buffer.set(value);
+      return buffer;
+    }
+    if (value.type === 'Buffer' && Array.isArray(value.data)) return Uint8Array.from.call(Constructor, value.data);
+    if (typeof value[Symbol.toPrimitive] === 'function') {
+      const string = value[Symbol.toPrimitive]('string');
+      if (typeof string === 'string') return Buffer.from.call(Constructor, string, encodingOrOffset, length);
+    }
+    throw invalidBufferInput(value);
+  }
+  let inspectMaxBytes = 50;
+  function bufferInspectBytes(buffer) {
+    const length = typedArrayLength.call(buffer);
+    const limit = Math.min(length, inspectMaxBytes);
+    const hex = limit ? host('buffer', 'decode', new Uint8Array(buffer.buffer, buffer.byteOffset, limit), 'hex') : '';
+    const remaining = length - limit;
+    return hex.replace(/../g, '$& ').trimEnd() + (remaining ? ' ... ' + remaining +
+      ' more byte' + (remaining === 1 ? '' : 's') : '');
+  }
+  function bufferFill(target, value, start, end, encoding) {
+    const size = typedArrayLength.call(target);
+    if (start < 0 || end < 0 || start > end || end > size) return -2;
+    if (typeof value !== 'string' && typedArrayName.call(value) !== 'Uint8Array') {
+      Uint8Array.prototype.fill.call(target, value, start, end);
+      return;
+    }
+    const pattern = Buffer.from(value, encoding);
+    if (!pattern.length) return -1;
+    host('buffer', 'fill', target, pattern, start, end);
+  }
   const BufferView = class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
+      const Constructor = this === Buffer || this?.prototype instanceof Buffer ? this : Buffer;
       if (typeof value === 'string') {
         const encoding = encodingName(typeof encodingOrOffset === 'string' && encodingOrOffset ? encodingOrOffset : 'utf8');
         const bytes = host('buffer', 'encode', value, encoding);
-        return new this(bytes.buffer);
+        if (Constructor !== Buffer || bytes.length === 0 || bytes.length >= (Buffer.poolSize >>> 1)) {
+          return new Constructor(bytes.buffer);
+        }
+        const buffer = pooledBuffer(bytes.length);
+        buffer.set(bytes);
+        return buffer;
       }
-      if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
-        const byteLength = arrayBufferLength(value);
-        if (byteLength === undefined) throw invalidBufferInput(value);
+      if (value === null || typeof value !== 'object') throw invalidBufferInput(value);
+      if (ArrayBuffer.isView(value)) {
+        return Constructor === Buffer ? Reflect.construct(BufferView, [value], Buffer) : new Constructor(value);
+      }
+      const byteLength = Array.isArray(value) ? undefined : arrayBufferLength(value);
+      if (byteLength !== undefined) {
         const offset = +encodingOrOffset || 0;
         const count = length === undefined ? undefined : Math.max(0, +length || 0);
         const key = offset < 0 || offset > byteLength ? 'offset' : count > byteLength - offset ? 'length' : null;
         if (key) throw Object.assign(new RangeError('"' + key + '" is outside of buffer bounds'),
           { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
-        return new this(value, offset, count);
+        return Constructor === Buffer ? Reflect.construct(BufferView, [value, offset, count], Buffer) :
+          new Constructor(value, offset, count);
       }
-      if (value === null || typeof value !== 'object') throw invalidBufferInput(value);
-      if (value.type === 'Buffer' && Array.isArray(value.data)) value = value.data;
-      return super.from(value);
+      return bufferFromObject(Constructor, value, encodingOrOffset, length);
+    }
+    static copyBytesFrom(view, offset = 0, length) {
+      if (typedArrayName.call(view) === undefined) throw invalidArgumentValue('view', 'an instance of TypedArray', view);
+      const size = typedArrayLength.call(view);
+      if (size === 0) return new Buffer(0);
+      for (const [name, value] of [['offset', offset], ['length', length]]) {
+        if (value === undefined) continue;
+        bufferInteger(value, name);
+        if (!Number.isFinite(value) || value < 0) throw bufferRange(name, 'a non-negative integer', value);
+      }
+      const count = Math.min(length ?? size, size - offset);
+      if (count <= 0) return new Buffer(0);
+      const width = typedArrayBytes.call(view) / size;
+      const bytes = new Uint8Array(typedArrayBuffer.call(view), typedArrayOffset.call(view) + offset * width, count * width);
+      return Reflect.construct(BufferView, [bytes], Buffer);
     }
     static alloc(size, fill = 0, encoding) {
       validateBufferSize(size);
       size = Math.trunc(size);
       const buffer = new Buffer(size);
-      if (typeof fill === 'string' || fill instanceof Uint8Array) {
-        const pattern = typeof fill === 'string' ? Buffer.from(fill, encoding) : fill;
-        if (!pattern.length && fill !== '' && size) throw new TypeError('Invalid empty fill');
-        if (pattern.length) host('buffer', 'fill', buffer, pattern, 0, size);
-      } else buffer.fill(fill);
+      if (size && fill !== 0) buffer.fill(fill, 0, size, encoding);
       return buffer;
     }
-    static allocUnsafe(size) { return allocateBuffer(size); }
+    static allocUnsafe(size) {
+      validateBufferSize(size);
+      return pooledBuffer(Math.trunc(size));
+    }
     static allocUnsafeSlow(size) { return allocateBuffer(size); }
     static isBuffer(value) { return value instanceof Buffer; }
     static isEncoding(encoding) {
       return typeof encoding === 'string' && encoding !== '' && encodingName(encoding, false) !== undefined;
     }
     static byteLength(value, encoding) {
-      if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return value.byteLength;
-      if (typeof value !== 'string') throw new TypeError('Expected a string or buffer');
+      if (typeof value !== 'string') {
+        if (ArrayBuffer.isView(value)) return value.byteLength;
+        const length = value !== null && typeof value === 'object' ? arrayBufferLength(value) : undefined;
+        if (length !== undefined) return length;
+        throw invalidArgumentValue('string', 'of type string or an instance of Buffer or ArrayBuffer', value);
+      }
       const kind = encodingName(encoding, false) ?? 'utf8';
       if (kind === 'utf8') return host('buffer', 'byteLength', value);
-      return Buffer.from(value, kind).length;
+      if (kind === 'hex') return Math.floor(value.length / 2);
+      if (kind === 'base64' || kind === 'base64url') {
+        let length = value.length;
+        if (value[length - 1] === '=') length--;
+        if (value[length - 1] === '=') length--;
+        return Math.floor(length * 3 / 4);
+      }
+      return kind === 'utf16le' ? value.length * 2 : value.length;
     }
     static concat(list, length) {
       if (!Array.isArray(list)) throw invalidArgumentValue('list', 'an instance of Array', list);
@@ -466,6 +558,10 @@
       if (!(other instanceof Uint8Array)) throw invalidArgumentValue('otherBuffer', 'an instance of Buffer or Uint8Array', other);
       return Buffer.compare(this, other) === 0;
     }
+    inspect(depth, options) {
+      return options === undefined ? '<Buffer ' + bufferInspectBytes(this) + '>' :
+        inspectValue(this, { ...options, depth }, this);
+    }
     get parent() { return Buffer.isBuffer(this) ? this.buffer : undefined; }
     get offset() { return Buffer.isBuffer(this) ? this.byteOffset : undefined; }
     compare(target, targetStart = 0, targetEnd, sourceStart = 0, sourceEnd = this.length) {
@@ -492,20 +588,23 @@
       if (typeof value === 'string') {
         if (typeof offset === 'string') [offset, end, encoding] = [0, this.length, offset];
         else if (typeof end === 'string') [end, encoding] = [this.length, end];
+        if (encoding != null && typeof encoding !== 'string') {
+          throw invalidArgumentValue('encoding', 'of type string', encoding);
+        }
+        encoding = encodingName(encoding || 'utf8');
       }
       bufferInteger(offset, 'offset');
       bufferInteger(end, 'end');
       if (offset < 0 || offset > kMaxLength) throw bufferRange('offset', '>= 0 && <= ' + kMaxLength, offset);
       if (end < 0 || end > this.length) throw bufferRange('end', '>= 0 && <= ' + this.length, end);
       if (end <= offset) return this;
-      if (value === '') return super.fill(0, offset, end);
-      if (typeof value !== 'string' && !(value instanceof Uint8Array)) return super.fill(value, offset, end);
-      const pattern = Buffer.from(value, encoding);
-      if (!pattern.length) {
+      const status = bufferFill(this, value === '' ? 0 : value, offset, end, encoding);
+      if (status === -2) throw Object.assign(new RangeError('Attempt to access memory outside buffer bounds'),
+        { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
+      if (status === -1) {
         throw Object.assign(new TypeError("The argument 'value' is invalid. Received " + inspect(value)),
           { code: 'ERR_INVALID_ARG_VALUE' });
       }
-      host('buffer', 'fill', this, pattern, offset, end);
       return this;
     }
     copy(target, targetStart = 0, sourceStart = 0, sourceEnd = this.length) {
@@ -549,6 +648,10 @@
     },
   });
   Object.defineProperty(Buffer.prototype, 'constructor', { value: Buffer });
+  defineBufferMethod('toString', Buffer.prototype.toString, 'toLocaleString');
+  const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
+  const bufferInspect = Buffer.prototype.inspect;
+  Object.defineProperty(Buffer.prototype, inspectCustom, { value: bufferInspect, writable: true, configurable: true });
   Buffer.poolSize = 8192;
   defineBufferMethod('indexOf', function (value, offset, encoding) {
     return bufferIndexOf(this, value, offset, encoding, true);
@@ -1429,7 +1532,7 @@
     };
   };
 
-  function inspectAdapter(op, item, limit) {
+  function inspectAdapter(op, item, limit, customInspect) {
     const error = item instanceof Error;
     if (op === 0) {
       if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
@@ -1445,17 +1548,19 @@
       return;
     }
     if (op === 1) {
-      return Array.isArray(item) ? '[Array]' : item instanceof Map ? '[Map]' :
-        item instanceof Set ? '[Set]' : '[Object]';
-    }
-    if (op === 2) {
-      if (Buffer.isBuffer(item)) return '<Buffer' + (item.length ? ' ' + Array.from(item.subarray(0, 50), (b) => b.toString(16).padStart(2, '0')).join(' ') : '') + (item.length > 50 ? ' ...' : '') + '>';
-      return;
+      const name = typedArrayName.call(item);
+      return name ? '[' + (Buffer.isBuffer(item) ? 'Buffer' : name) + ']' :
+        Array.isArray(item) ? '[Array]' : item instanceof Map ? '[Map]' : item instanceof Set ? '[Set]' : '[Object]';
     }
     const array = Array.isArray(item);
+    const typedArray = typedArrayName.call(item);
+    const isBuffer = typedArray && Buffer.isBuffer(item);
+    const buffer = isBuffer && customInspect;
+    const size = typedArray ? typedArrayLength.call(item) : 0;
+    const bytes = buffer ? bufferInspectBytes(item) : undefined;
     const map = item instanceof Map;
     const set = item instanceof Set;
-    const keys = Reflect.ownKeys(item).filter((key) =>
+    const keys = typedArray ? host('buffer', 'nonIndexKeys', item) : Reflect.ownKeys(item).filter((key) =>
       (!error || !['name', 'message', 'stack', 'cause'].includes(key)) &&
       Object.prototype.propertyIsEnumerable.call(item, key));
     const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
@@ -1470,7 +1575,11 @@
       return accessor ? [tag, label, accessor, true] : [tag, label, descriptor?.value];
     }
     function* entries() {
-      if (array) {
+      if (typedArray && !buffer) {
+        let index = 0;
+        for (; index < Math.min(size, limit); index++) yield [1, item[index]];
+        if (index < size) yield [0, remaining(size - index)];
+      } else if (array) {
         let next = 0;
         let count = 0;
         for (let i = 0; i < keys.length; i++) {
@@ -1506,22 +1615,42 @@
     }
     const iterator = entries();
     return [() => iterator.next().value,
-      () => array ? '[' : map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
-        error ? (item.stack || String(item)) + ' {' : '{', array, error];
+      () => buffer ? '<Buffer' + (bytes || keys.length === 0 ? ' ' + bytes : '') +
+          (bytes && keys.length ? ',' : '') :
+        typedArray ? (isBuffer ? 'Buffer(' + size + ') [Uint8Array]' : typedArray + '(' + size + ')') + ' [' : array ? '[' :
+        map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
+        error ? (item.stack || String(item)) + ' {' : Object.getPrototypeOf(item) === null ? '[Object: null prototype] {' : '{',
+      buffer ? 62 : array || typedArray ? 93 : 125, error];
   }
   function inspect(value, options = {}) {
-    const { depth, maxArrayLength, breakLength, compact, colors } = { ...inspectDefaults, ...options };
-    const adapter = colors ? (op, item, limit) => {
-      if (op !== 4) return inspectAdapter(op, item, limit);
-      const style = item === null ? 'null' : typeof item;
-      const color = inspect.colors[inspect.styles[style]];
-      return color ? '\x1b[' + color[0] + 'm' + limit + '\x1b[' + color[1] + 'm' : limit;
-    } : inspectAdapter;
+    return inspectValue(value, options);
+  }
+  function inspectValue(value, options, skipCustom) {
+    const settings = { ...inspectDefaults, ...options };
+    const { depth, maxArrayLength, breakLength, compact, colors, customInspect } = settings;
+    function stylize(text, style) {
+      const color = colors && inspect.colors[inspect.styles[style]];
+      return color ? '\x1b[' + color[0] + 'm' + text + '\x1b[' + color[1] + 'm' : text;
+    }
+    const adapter = (op, item, limit) => {
+      if (op === 2) {
+        if (!customInspect || item === skipCustom) return;
+        const hook = item[inspectCustom];
+        if (typeof hook !== 'function' || hook === inspect || hook === bufferInspect ||
+            Object.getOwnPropertyDescriptor(item, 'constructor')?.value?.prototype === item) return;
+        const output = Reflect.apply(hook, item, [depth === null ? null : limit, { ...settings, stylize }, inspect]);
+        if (output !== item) return [output];
+        return;
+      }
+      if (op === 4) return stylize(limit, item === null ? 'null' : typeof item);
+      return inspectAdapter(op, item, limit, customInspect);
+    };
     return host('util', true, value, adapter, depth === null ? Infinity : depth,
       maxArrayLength === null ? Infinity : Math.max(0, maxArrayLength),
       compact === false ? 0 : breakLength, colors);
   }
-  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false };
+  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false, customInspect: true };
+  inspect.custom = inspectCustom;
   Object.defineProperty(inspect, 'defaultOptions', {
     enumerable: true, get: () => inspectDefaults,
     set: (options) => Object.assign(inspectDefaults, options),
@@ -1831,7 +1960,8 @@
 
   class AssertionError extends Error {
     constructor({ message, actual, expected, operator } = {}) {
-      super(message ?? (inspect(actual) + ' ' + operator + ' ' + inspect(expected)));
+      const options = { customInspect: false };
+      super(message ?? (inspect(actual, options) + ' ' + operator + ' ' + inspect(expected, options)));
       this.name = 'AssertionError';
       this.code = 'ERR_ASSERTION';
       Object.assign(this, { actual, expected, operator, generatedMessage: message == null });
@@ -2016,7 +2146,7 @@
   }
   function matchString(value, regexp, message, negate) {
     if (!(regexp instanceof RegExp)) {
-      throw invalidArgument('regexp', 'an instance of RegExp', 'type ' + typeof regexp + ' (' + inspect(regexp) + ')');
+      throw invalidArgumentValue('regexp', 'an instance of RegExp', regexp);
     }
     if (typeof value !== 'string') {
       throw invalidArgument('string', 'of type string', 'type ' + typeof value + ' (' + inspect(value) + ')');
@@ -2464,7 +2594,9 @@
       } catch {}
       print(process.stderr, text);
     },
-    dir(value = undefined, options = undefined) { print(process.stdout, inspect(value, options)); },
+    dir(value = undefined, options = undefined) {
+      print(process.stdout, inspect(value, { customInspect: false, ...options }));
+    },
     count(label = 'default') {
       label = String(label);
       const count = (counts.get(label) ?? 0) + 1;
@@ -2531,10 +2663,21 @@
     },
     events: EventEmitter, util, 'util/types': types, os, buffer: {
       Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,
+      get INSPECT_MAX_BYTES() { return inspectMaxBytes; },
+      set INSPECT_MAX_BYTES(value) {
+        if (typeof value !== 'number') throw invalidArgumentValue('INSPECT_MAX_BYTES', 'of type number', value);
+        if (!(value >= 0)) throw bufferRange('INSPECT_MAX_BYTES', '>= 0', value);
+        inspectMaxBytes = value;
+      },
       isAscii: input => checkBufferEncoding('isAscii', input),
       isUtf8: input => checkBufferEncoding('isUtf8', input),
     }, assert, 'assert/strict': assertStrict,
   };
-  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue,
+  const bufferBinding = { fill(buffer, value, start, end, encoding) {
+    bufferOffset(start, 'start');
+    bufferOffset(end, 'end');
+    return bufferFill(buffer, value, start, end, encoding);
+  } };
+  return { builtins, path, process, Buffer, finishExit, invalidArgumentValue, ERR_OUT_OF_RANGE, bufferBinding,
     validateAbortOptions, abortError, installFileStreams, setWebEvents: (web) => { webEvents = web; } };
 })
