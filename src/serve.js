@@ -63,9 +63,9 @@
 
   async function receive(id, handler) {
     for (;;) {
-      const request = await host('serve', 'next', id);
-      if (!request) return;
-      void respond(handler, request);
+      const requests = await host('serve', 'next', id);
+      if (!requests) return;
+      for (const request of requests) void respond(handler, request);
     }
   }
 

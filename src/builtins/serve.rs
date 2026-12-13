@@ -31,6 +31,7 @@ use v8::{Global, Local, PinScope, Value};
 
 type Settled<'s> = Option<Result<Local<'s, Value>, Local<'s, Value>>>;
 type Chunk = Result<Frame<Bytes>, io::Error>;
+const REQUEST_BATCH_SIZE: usize = 32;
 
 #[derive(Default)]
 pub struct Servers {
@@ -419,10 +420,7 @@ fn finish_listener<'s>(
     })
 }
 
-fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>) -> Settled<'s> {
-    let Some(exchange) = exchange else {
-        return Some(Ok(v8::null(scope).into()));
-    };
+fn request_info<'s>(scope: &mut PinScope<'s, '_>, exchange: Exchange) -> Option<Local<'s, Value>> {
     let url = js_string(scope, &exchange.url);
     let method = js_string(scope, exchange.method.as_str());
     let upload = v8::Boolean::new(scope, exchange.upload.is_some()).into();
@@ -441,11 +439,18 @@ fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>)
     let id = servers.next_id();
     servers.exchanges.insert(id, exchange);
     let id = v8::BigInt::new_from_u64(scope, id).into();
-    Some(Ok(v8::Array::new_with_elements(
-        scope,
-        &[id, url, method, pairs, upload],
-    )
-    .into()))
+    Some(v8::Array::new_with_elements(scope, &[id, url, method, pairs, upload]).into())
+}
+
+fn finish_exchanges<'s>(scope: &mut PinScope<'s, '_>, exchanges: Vec<Exchange>) -> Settled<'s> {
+    if exchanges.is_empty() {
+        return Some(Ok(v8::null(scope).into()));
+    }
+    let requests = exchanges
+        .into_iter()
+        .map(|exchange| request_info(scope, exchange))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ok(v8::Array::new_with_elements(scope, &requests).into()))
 }
 
 fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, (id, disconnected): (u64, bool)) -> Settled<'s> {
@@ -628,12 +633,17 @@ pub fn dispatch<'s>(
             runtime.io.submit(
                 resolver,
                 async move {
-                    match incoming {
-                        Some(incoming) => incoming.lock().await.recv().await,
-                        None => None,
+                    let mut exchanges = Vec::new();
+                    if let Some(incoming) = incoming {
+                        incoming
+                            .lock()
+                            .await
+                            .recv_many(&mut exchanges, REQUEST_BATCH_SIZE)
+                            .await;
                     }
+                    exchanges
                 },
-                finish_exchange,
+                finish_exchanges,
             );
         }
         "closed" => {

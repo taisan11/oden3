@@ -691,6 +691,42 @@ const assert = require('node:assert/strict');
 }
 
 #[test]
+fn oden_serve_dispatches_concurrent_requests() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+
+(async () => {
+  const count = 48;
+  const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000);
+  let received = 0;
+  let release;
+  const ready = new Promise(resolve => { release = resolve; });
+  const server = Oden.serve({ port: 0, async fetch(request) {
+    if (++received === count) release();
+    await ready;
+    return new Response(new URL(request.url).pathname);
+  } });
+  try {
+    const paths = Array.from({ length: count }, (_, id) => '/' + id);
+    const replies = await Promise.all(paths.map(async path => {
+      const reply = await fetch(new URL(path, server.url));
+      assert.equal(reply.status, 200);
+      return reply.text();
+    }));
+    assert.deepEqual(replies, paths);
+  } finally {
+    await server.stop();
+    clearTimeout(watchdog);
+  }
+  console.log('concurrent requests ok');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output), "concurrent requests ok\n");
+}
+
+#[test]
 fn oden_serve_streams_chunked_uploads() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
