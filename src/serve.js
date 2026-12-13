@@ -17,8 +17,26 @@
     });
   }
 
+  class RequestAbort {
+    #controller;
+    #aborted = false;
+
+    get signal() {
+      if (!this.#controller) {
+        this.#controller = new AbortController();
+        if (this.#aborted) this.#controller.abort();
+      }
+      return this.#controller.signal;
+    }
+
+    abort() {
+      this.#aborted = true;
+      this.#controller?.abort();
+    }
+  }
+
   async function respond(handler, [id, url, method, headers, hasBody]) {
-    const controller = new AbortController();
+    const controller = new RequestAbort();
     let reader;
     let closed = false;
     let sent = false;
@@ -28,7 +46,7 @@
       reader?.cancel().catch(() => {});
     });
     try {
-      const request = makeServerRequest(url, method, headers, hasBody ? upload(id) : null, controller.signal);
+      const request = makeServerRequest(url, method, headers, hasBody ? upload(id) : null, controller);
       const response = await handler(request);
       if (closed) return;
       if (!(response instanceof Response) || response.status < 200) throw new TypeError('Expected an HTTP Response');

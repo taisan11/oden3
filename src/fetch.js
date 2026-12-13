@@ -130,13 +130,13 @@
     return onAbort(signal, () => weak.deref()?.error(signal.reason));
   }
   function attach(object, input, isStream = false, signal = null) {
-    const state = { source: null, stream: null, transferred: false, signal, bytes: undefined };
+    const state = { source: null, stream: null, transferred: false, signal, buffered: undefined };
     bodies.set(object, state);
     if (input === null) return;
     wrapStream(state, isStream ? input : byteStream(input));
   }
-  function attachBuffered(object, bytes) {
-    bodies.set(object, { source: null, stream: null, transferred: false, signal: null, bytes });
+  function attachBuffered(object, buffered) {
+    bodies.set(object, { source: null, stream: null, transferred: false, signal: null, buffered });
   }
   function wrapStream(state, source) {
     const { signal } = state;
@@ -180,9 +180,10 @@
   }
   const emptyBytes = new Uint8Array();
   function bodyStream(state) {
-    if (state.bytes !== undefined) {
-      const bytes = state.bytes;
-      state.bytes = undefined;
+    if (state.buffered !== undefined) {
+      const buffered = state.buffered;
+      const bytes = typeof buffered === 'string' ? utf8(buffered) : buffered;
+      state.buffered = undefined;
       if (state.transferred) {
         state.stream = byteStream(bytes);
         const reader = state.stream.getReader();
@@ -295,6 +296,9 @@
     }
     return state.headers;
   }
+  function requestSignal(state) {
+    return state.serverAbort?.signal ?? state.signal;
+  }
   class Request extends Body {
     constructor(input, init = {}) {
       super();
@@ -303,7 +307,7 @@
       const url = prior?.url ?? parseURL(input);
       const method = init.method === undefined ? prior?.method ?? 'GET' : requestMethod(init.method);
       const ownHeaders = new Headers(init.headers ?? (prior && requestHeaders(prior)));
-      const signal = init.signal === undefined ? prior?.signal : init.signal;
+      const signal = init.signal === undefined ? prior && requestSignal(prior) : init.signal;
       if (signal != null && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
       const redirect = option(init.redirect, prior?.redirect ?? 'follow', ['follow', 'error', 'manual']);
       const credentials = option(init.credentials, prior?.credentials ?? 'same-origin', ['omit', 'same-origin', 'include']);
@@ -337,7 +341,7 @@
     get url() { return requests.get(this).url; }
     get method() { return requests.get(this).method; }
     get headers() { return requestHeaders(requests.get(this)); }
-    get signal() { return requests.get(this).signal; }
+    get signal() { return requestSignal(requests.get(this)); }
     get redirect() { return requests.get(this).redirect; }
     get credentials() { return requests.get(this).credentials; }
     get mode() { return requests.get(this).mode; }
@@ -352,18 +356,19 @@
       const result = Object.create(Request.prototype);
       const state = requests.get(this);
       const clonedHeaders = new Headers(requestHeaders(state));
-      requests.set(result, { ...state, headers: clonedHeaders, signal: AbortSignal.any([state.signal]) });
+      requests.set(result, { ...state, headers: clonedHeaders, serverAbort: undefined,
+        signal: AbortSignal.any([requestSignal(state)]) });
       cloneBody(this, result);
       return result;
     }
   }
 
-  function makeServerRequest(url, method, pairs, stream, signal) {
+  function makeServerRequest(url, method, pairs, stream, serverAbort) {
     const request = Object.create(Request.prototype);
-    requests.set(request, { url, method, headers: null, pairs, signal,
+    requests.set(request, { url, method, headers: null, pairs, serverAbort,
       redirect: 'follow', credentials: 'same-origin', mode: 'cors', cache: 'default', keepalive: false,
       referrer: 'about:client', referrerPolicy: '', integrity: '' });
-    attach(request, stream, true, signal);
+    attach(request, stream, true, stream ? serverAbort.signal : null);
     return request;
   }
 
@@ -377,7 +382,7 @@
       const responseHeaders = new Headers(init.headers);
       if (body !== null) {
         if (nullStatus(status)) throw new TypeError('This response status cannot have a body');
-        const [value, type] = bodyInit(body);
+        const [value, type] = typeof body === 'string' ? [body, 'text/plain;charset=UTF-8'] : bodyInit(body);
         if (value instanceof ReadableStream) attach(this, value, true);
         else attachBuffered(this, value);
         if (type && !responseHeaders.has('content-type')) responseHeaders.set('content-type', type);
@@ -419,14 +424,14 @@
   }
   function takeServerBody(response) {
     const state = bodies.get(response);
-    if (state?.bytes === undefined || state.transferred || Object.getPrototypeOf(response) !== Response.prototype
+    if (state?.buffered === undefined || state.transferred || Object.getPrototypeOf(response) !== Response.prototype
         || Object.hasOwn(response, 'body') || Object.hasOwn(Response.prototype, 'body')
         || Object.getPrototypeOf(Response.prototype) !== Body.prototype
         || Object.getOwnPropertyDescriptor(Body.prototype, 'body')?.get !== getBody) return;
-    const bytes = state.bytes;
-    state.bytes = emptyBytes;
+    const buffered = state.buffered;
+    state.buffered = emptyBytes;
     state.transferred = true;
-    return bytes;
+    return buffered;
   }
   function networkResponse(status, statusText, pairs, url, redirected, stream, type = 'basic', signal = null) {
     const result = Object.create(Response.prototype);
