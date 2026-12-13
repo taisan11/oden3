@@ -1,3 +1,4 @@
+use super::socket::{self, TcpTransport};
 use crate::{
     Runtime,
     host::{byte_array, bytes, string},
@@ -22,7 +23,6 @@ use std::{
     task::{Context, Poll},
 };
 use tokio::{
-    io::Interest,
     sync::{Mutex, mpsc, oneshot},
     task::JoinSet,
 };
@@ -305,61 +305,13 @@ async fn exchange(
     Ok(response)
 }
 
-#[cfg(unix)]
-async fn peer_error(socket: std::net::TcpStream, read_eof: CancellationToken) -> io::Result<()> {
-    use tokio::io::unix::AsyncFd;
-
-    // SAFETY: this registration owns the cloned socket and its descriptor cannot change.
-    let interest = Interest::READABLE | Interest::ERROR;
-    let socket = unsafe { AsyncFd::register_with_interest(socket, interest)? };
-    loop {
-        let mut event = socket.ready(interest).await?;
-        if event.ready().is_error() {
-            return Ok(());
-        }
-        if event.ready().is_read_closed() {
-            read_eof.cancel();
-            let _event = socket.ready(Interest::ERROR).await?;
-            return Ok(());
-        }
-        event.clear_ready();
-    }
-}
-
-#[cfg(not(unix))]
-async fn peer_error(socket: std::net::TcpStream, read_eof: CancellationToken) -> io::Result<()> {
-    let socket = tokio::net::TcpStream::from_std(socket)?;
-    loop {
-        let ready = socket
-            .ready(Interest::READABLE | Interest::WRITABLE | Interest::ERROR)
-            .await?;
-        if ready.is_write_closed() || ready.is_error() {
-            return Ok(());
-        }
-        if ready.is_read_closed() {
-            read_eof.cancel();
-        }
-        // Writable readiness stays cached, but a write-side failure can arrive separately.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-}
-
-fn connection_sockets(
-    stream: tokio::net::TcpStream,
-) -> io::Result<(tokio::net::TcpStream, std::net::TcpStream)> {
-    stream.set_nodelay(true)?;
-    let socket = stream.into_std()?;
-    let peer = socket.try_clone()?;
-    Ok((tokio::net::TcpStream::from_std(socket)?, peer))
-}
-
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     address: SocketAddr,
     stop: CancellationToken,
     incoming: mpsc::Sender<Exchange>,
 ) -> io::Result<()> {
-    let (stream, peer) = connection_sockets(stream)?;
+    let (stream, peer) = TcpTransport::with_peer_monitor(stream)?;
     let disconnected = CancellationToken::new();
     let peer_state = disconnected.clone();
     let read_eof = CancellationToken::new();
@@ -387,7 +339,7 @@ async fn serve_connection(
         }
     };
     let watch = async {
-        if peer_error(peer, read_eof).await.is_err() {
+        if peer.wait_for_error(read_eof).await.is_err() {
             std::future::pending::<()>().await;
         }
     };
@@ -412,7 +364,7 @@ async fn listen(
     stop: CancellationToken,
     incoming: mpsc::Sender<Exchange>,
 ) -> io::Result<()> {
-    let listener = tokio::net::TcpListener::from_std(listener)?;
+    let listener = socket::register(listener)?;
     let mut connections = JoinSet::new();
     let result = loop {
         tokio::select! {
@@ -523,13 +475,7 @@ fn start<'s>(
 ) -> Option<Local<'s, Value>> {
     let hostname = string(scope, args.get(2))?;
     let port = args.get(3).uint32_value(scope)? as u16;
-    let create = || -> io::Result<_> {
-        let listener = TcpListener::bind((hostname.as_str(), port))?;
-        listener.set_nonblocking(true)?;
-        let address = listener.local_addr()?;
-        Ok((listener, address))
-    };
-    let (listener, address) = match create() {
+    let (listener, address) = match socket::bind((hostname.as_str(), port)) {
         Ok(listener) => listener,
         Err(error) => return Some(throw_error(scope, &error.to_string())),
     };
@@ -734,8 +680,7 @@ pub fn dispatch<'s>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, CancellationToken, Listener, Mutex, Servers, Upload, UploadBody, connection_sockets,
-        mpsc,
+        Arc, CancellationToken, Listener, Mutex, Servers, TcpTransport, Upload, UploadBody, mpsc,
     };
 
     #[tokio::test]
@@ -745,7 +690,7 @@ mod tests {
             .await
             .unwrap();
         let (accepted, _) = listener.accept().await.unwrap();
-        let (stream, _peer) = connection_sockets(accepted).unwrap();
+        let (stream, _peer) = TcpTransport::with_peer_monitor(accepted).unwrap();
         assert!(stream.nodelay().unwrap());
     }
 
