@@ -150,6 +150,8 @@ const server = Oden.serve({
     switch (url.pathname) {
       case '/cookie':
         return new Response(req.headers.get('cookie'));
+      case '/buffered':
+        return new Response('a'.repeat(32769));
       case '/expect':
         return req.text().then(body => new Response(body));
       case '/echo':
@@ -237,6 +239,14 @@ server.finished.then(() => {
             .unwrap();
         let id = h3.send_request(&read("/first?x=1"), true).await.unwrap();
         assert_eq!(body(&mut h3, id).await, b"/first?x=1");
+
+        let id = h3.send_request(&read("/buffered"), true).await.unwrap();
+        assert_eq!(body(&mut h3, id).await, vec![b'a'; 32769]);
+        let id = h3
+            .send_request(&headers("HEAD", "/buffered", &authority), true)
+            .await
+            .unwrap();
+        assert!(body(&mut h3, id).await.is_empty());
 
         let mut cookies = read("/cookie");
         cookies.push(Header::new("cookie", "a=1").unwrap());

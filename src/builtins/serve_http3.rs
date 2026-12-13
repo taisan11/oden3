@@ -671,22 +671,26 @@ async fn request(
 }
 
 async fn flush(protocol: &Protocol, send: &mut SendStream) -> Result<(), RequestError> {
-    loop {
-        let item = protocol.lock().unwrap().take_stream_data(send.id());
-        match item {
-            Some((data, true)) => {
-                return send
-                    .send_all_fin(&data)
-                    .await
-                    .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled));
-            }
-            Some((data, false)) => send
-                .send_all(&data)
-                .await
-                .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))?,
-            None => return Ok(()),
-        }
+    let id = send.id();
+    let (data, fin) = {
+        let mut protocol = protocol.lock().unwrap();
+        let Some((data, fin)) = protocol.take_stream_data(id) else {
+            return Ok(());
+        };
+        // The codec exposes FIN separately, even when the last bytes are still pending.
+        let fin = fin
+            || protocol.take_stream_data(id).is_some_and(|(tail, fin)| {
+                debug_assert!(tail.is_empty() && fin);
+                fin
+            });
+        (data, fin)
+    };
+    if fin {
+        send.send_all_fin(&data).await
+    } else {
+        send.send_all(&data).await
     }
+    .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))
 }
 
 async fn write_response(
@@ -725,21 +729,34 @@ async fn write_response(
         );
     }
     let id = send.id();
-    protocol
-        .lock()
-        .unwrap()
-        .send_response(id, &headers, no_body)?;
-    flush(protocol, send).await?;
-    if !no_body {
-        if let Some(buffered) = response.body_mut().buffered.take() {
-            send_body(protocol, send, &buffered).await?;
-        } else if let Some(mut chunks) = response.body_mut().chunks.take() {
-            while let Some(chunk) = chunks.recv().await {
-                let chunk = chunk.map_err(|_| RequestError::Stream(ErrorCode::InternalError))?;
-                send_body(protocol, send, &chunk).await?;
-            }
+    let buffered = response.body_mut().buffered.take().unwrap_or_default();
+    let chunks = response.body_mut().chunks.take();
+    {
+        let mut protocol = protocol.lock().unwrap();
+        protocol.send_response(
+            id,
+            &headers,
+            no_body || (buffered.is_empty() && chunks.is_none()),
+        )?;
+    }
+    if no_body || (buffered.is_empty() && chunks.is_none()) {
+        return flush(protocol, send).await;
+    }
+    if let Some(mut chunks) = chunks {
+        flush(protocol, send).await?;
+        while let Some(chunk) = chunks.recv().await {
+            let chunk = chunk.map_err(|_| RequestError::Stream(ErrorCode::InternalError))?;
+            send_body(protocol, send, &chunk).await?;
         }
         protocol.lock().unwrap().send_body(id, &[], true)?;
+        return flush(protocol, send).await;
+    }
+    let mut chunks = buffered.chunks(CHUNK_SIZE).peekable();
+    while let Some(chunk) = chunks.next() {
+        protocol
+            .lock()
+            .unwrap()
+            .send_body(id, chunk, chunks.peek().is_none())?;
         flush(protocol, send).await?;
     }
     Ok(())
