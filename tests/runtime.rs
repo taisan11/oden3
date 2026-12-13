@@ -1661,6 +1661,30 @@ fn net_batches_corked_writes_and_retains_read_buffers_across_half_close() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn net_connects_when_kernel_rejects_keepalive_delay() {
+    Fixture::new().check(
+        r#"
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('connect did not fire'); }, 2000);
+        const server = net.createServer((socket) => socket.resume());
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect({
+            host: '127.0.0.1',
+            port: server.address().port,
+            keepAlive: true,
+            keepAliveInitialDelay: 100_000_000,
+          }, () => {
+            socket.end();
+            server.close(() => clearTimeout(deadline));
+          });
+          socket.resume();
+        });
+        "#,
+    );
+}
+
+#[test]
 fn net_reports_ipv6_addresses_on_connected_and_accepted_sockets() {
     if std::net::TcpListener::bind(("::1", 0)).is_err() {
         return;

@@ -71,9 +71,17 @@ impl TcpTransport {
                 target_os = "windows",
                 all(target_os = "wasi", not(target_env = "p1")),
             ))]
-            let keepalive = keepalive
-                .with_interval(Duration::from_secs(1))
-                .with_retries(10);
+            if socket
+                .set_tcp_keepalive(
+                    &keepalive
+                        .clone()
+                        .with_interval(Duration::from_secs(1))
+                        .with_retries(10),
+                )
+                .is_ok()
+            {
+                return Ok(());
+            }
             socket.set_tcp_keepalive(&keepalive)
         } else {
             socket.set_keepalive(enabled)

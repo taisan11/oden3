@@ -403,12 +403,9 @@ pub fn dispatch<'s>(
             let runtime = scope.get_slot::<Runtime>()?;
             if let Some(handle) = runtime.net.sockets.get(&id) {
                 let transport = &handle.connection.transport;
-                let result = if op == "setNoDelay" {
-                    transport.set_nodelay(enabled)
-                } else {
-                    transport.set_keepalive(enabled, delay)
-                };
-                if let Err(err) = result {
+                if op == "setKeepAlive" {
+                    let _ = transport.set_keepalive(enabled, delay);
+                } else if let Err(err) = transport.set_nodelay(enabled) {
                     let exc = net_error(scope, &op, &err, None, None)?;
                     scope.throw_exception(exc);
                     return None;
