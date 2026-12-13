@@ -8186,6 +8186,54 @@ fn web_stream_pipe_waits_for_a_write_in_an_erroring_sink() {
 }
 
 #[test]
+fn web_stream_pipe_abort_waits_for_the_write_that_aborted_it() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        for (const preventAbort of [false, true]) {
+          const abort = new AbortController();
+          const reason = new Error('abort during write');
+          const entered = Promise.withResolvers();
+          const gate = Promise.withResolvers();
+          const events = [];
+          let settled = false;
+          const source = new ReadableStream({
+            start(controller) { controller.enqueue('chunk'); },
+            cancel(error) {
+              assert.strictEqual(error, reason);
+              events.push('cancel');
+            },
+          });
+          const sink = new WritableStream({
+            write() {
+              abort.abort(reason);
+              entered.resolve();
+              return gate.promise.then(() => { events.push('write finished'); });
+            },
+            abort(error) {
+              assert.strictEqual(error, reason);
+              events.push('abort');
+            },
+          });
+          const piping = assert.rejects(source.pipeTo(sink, { signal: abort.signal, preventAbort }),
+            error => error === reason).then(() => { settled = true; });
+          await entered.promise;
+          await new Promise(resolve => setTimeout(resolve, 0));
+          assert.deepStrictEqual(events, []);
+          assert.strictEqual(settled, false);
+          assert.ok(source.locked && sink.locked);
+          gate.resolve();
+          await piping;
+          assert.deepStrictEqual(events, preventAbort ? ['write finished', 'cancel'] : ['write finished', 'abort', 'cancel']);
+          assert.ok(!source.locked && !sink.locked);
+        }
+        console.log('pipe abort waited for the write');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "pipe abort waited for the write\n");
+}
+
+#[test]
 fn web_streams_handle_byob_backpressure_and_cancellation() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');

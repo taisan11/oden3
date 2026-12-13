@@ -826,6 +826,23 @@
     return w.stream;
   }
 
+  function write(w, chunk, job) {
+    try {
+      const s = writerStream(w);
+      let size;
+      try { size = s.size(chunk); }
+      catch (error) { errorWritable(s, error); }
+      if (writerStream(w) !== s) throw new TypeError('Writer has been released');
+      if (s.state === 'errored') throw s.error;
+      if (s.closing || s.state === 'closed') throw new TypeError('Stream cannot accept more chunks');
+      if (s.state === 'erroring') throw s.error;
+      job.chunk = chunk;
+      s.queue.push(job, size);
+      backpressure(s, writableDesired(s) <= 0);
+      advance(s);
+    } catch (error) { job.reject(error); }
+  }
+
   class WritableStreamDefaultWriter {
     constructor(stream) {
       const s = slots(writableSlots, stream);
@@ -848,22 +865,9 @@
     }
     get desiredSize() { return writableDesired(writerStream(this)); }
     write(chunk) {
-      try {
-        const s = writerStream(this);
-        let size;
-        try { size = s.size(chunk); }
-        catch (error) { errorWritable(s, error); }
-        if (writerStream(this) !== s) throw new TypeError('Writer has been released');
-        if (s.state === 'errored') throw s.error;
-        if (s.closing || s.state === 'closed') throw new TypeError('Stream cannot accept more chunks');
-        if (s.state === 'erroring') throw s.error;
-        const job = Promise.withResolvers();
-        job.chunk = chunk;
-        s.queue.push(job, size);
-        backpressure(s, writableDesired(s) <= 0);
-        advance(s);
-        return job.promise;
-      } catch (error) { return Promise.reject(error); }
+      const job = Promise.withResolvers();
+      write(this, chunk, job);
+      return job.promise;
     }
     close() {
       try { return closeWritable(writerStream(this)); }
@@ -1019,8 +1023,10 @@
             sourceClosed();
             break;
           }
-          lastWrite = writer.write(item.value);
+          const job = Promise.withResolvers();
+          lastWrite = job.promise;
           observe(lastWrite);
+          write(writer, item.value, job);
           if (s.state === 'closed') sourceClosed();
         }
       })();
