@@ -1240,7 +1240,8 @@
             this._streams.set(id, stream);
             this.emit('stream', stream, headers, Number(end), value);
             this._server.emit('stream', stream, headers, Number(end), value);
-            if (this._server.listenerCount('request')) {
+            const checkContinue = headers.expect === '100-continue' && this._server.listenerCount('checkContinue');
+            if (checkContinue || this._server.listenerCount('request')) {
               const request = new Http2ServerRequest(stream, headers, value);
               const response = new Http2ServerResponse(stream);
               response.once('finish', () => {
@@ -1248,10 +1249,16 @@
                   request.resume();
                 }
               });
-              this._server.emit('request', request, response);
+              if (checkContinue) {
+                this._server.emit('checkContinue', request, response);
+              } else {
+                if (headers.expect === '100-continue') response.writeContinue();
+                this._server.emit('request', request, response);
+              }
             }
           } else if (stream) {
             stream.emit(headers[':status'] < 200 ? 'headers' : 'response', headers, Number(end), value);
+            if (headers[':status'] === 100) stream.emit('continue');
           }
           if (stream && end) { stream._ended = true; stream._pump(); }
         } else if (type === 1) {
@@ -1392,6 +1399,7 @@
       return this;
     }
     addTrailers(headers) { this._trailers = { ...this._trailers, ...headers }; }
+    writeContinue() { this.stream.additionalHeaders({ ':status': 100 }); }
     flushHeaders() { if (!this.headersSent) this.writeHead(this.statusCode); }
     _write(chunk, encoding, callback) {
       try {
