@@ -7074,3 +7074,287 @@ fn network_dns_dgram_ipc_and_tls_basics() {
     "#,
     );
 }
+
+#[test]
+fn web_text_encoding_streams() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      async function collect(stream) {
+        const chunks = [];
+        const reader = stream.getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          chunks.push(value);
+        }
+        return chunks;
+      }
+      function concatBytes(chunks) {
+        const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+        return out;
+      }
+      async function pipeChunks(chunks, transform) {
+        const readable = new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+        return collect(readable.pipeThrough(transform));
+      }
+      (async () => {
+        const tes = new TextEncoderStream();
+        assert.strictEqual(tes.encoding, 'utf-8');
+        assert.ok(tes.readable instanceof ReadableStream);
+        assert.ok(tes.writable instanceof WritableStream);
+        assert.strictEqual(Object.prototype.toString.call(tes), '[object TextEncoderStream]');
+
+        const encoded = await pipeChunks(['hello ', '世界', ''], tes);
+        assert.ok(encoded.every(c => c instanceof Uint8Array && !Buffer.isBuffer(c)));
+        assert.strictEqual(encoded.length, 2);
+        assert.strictEqual(new TextDecoder().decode(concatBytes(encoded)), 'hello 世界');
+
+        // Split surrogate pairs across chunks (including empty chunk in between)
+        const pairBytes = concatBytes(await pipeChunks(['\uD83D', '', '\uDE00'], new TextEncoderStream()));
+        assert.deepStrictEqual([...pairBytes], [0xf0, 0x9f, 0x98, 0x80]);
+
+        // Lone high surrogate followed by ASCII
+        const highAscii = concatBytes(await pipeChunks(['\uD83D', 'a'], new TextEncoderStream()));
+        assert.deepStrictEqual([...highAscii], [0xef, 0xbf, 0xbd, 0x61]);
+
+        // Consecutive high surrogates followed by low surrogate
+        const doubleHigh = concatBytes(await pipeChunks(['\uD83D', '\uD83D', '\uDE00'], new TextEncoderStream()));
+        assert.deepStrictEqual([...doubleHigh], [0xef, 0xbf, 0xbd, 0xf0, 0x9f, 0x98, 0x80]);
+
+        // Trailing high surrogate at EOF
+        const trailingHigh = concatBytes(await pipeChunks(['\uD83D'], new TextEncoderStream()));
+        assert.deepStrictEqual([...trailingHigh], [0xef, 0xbf, 0xbd]);
+
+        // Lone low surrogate
+        const loneLow = concatBytes(await pipeChunks(['\uDE00'], new TextEncoderStream()));
+        assert.deepStrictEqual([...loneLow], [0xef, 0xbf, 0xbd]);
+
+        // Coercion and Symbol rejection
+        const coerced = concatBytes(await pipeChunks([123, null, undefined, { toString: () => '!' }], new TextEncoderStream()));
+        assert.strictEqual(new TextDecoder().decode(coerced), '123nullundefined!');
+        await assert.rejects(pipeChunks([Symbol('x')], new TextEncoderStream()), TypeError);
+
+        // TextDecoderStream basics & options
+        const tds = new TextDecoderStream();
+        assert.strictEqual(tds.encoding, 'utf-8');
+        assert.strictEqual(tds.fatal, false);
+        assert.strictEqual(tds.ignoreBOM, false);
+        assert.ok(tds.readable instanceof ReadableStream);
+        assert.ok(tds.writable instanceof WritableStream);
+        assert.strictEqual(Object.prototype.toString.call(tds), '[object TextDecoderStream]');
+        assert.throws(() => new TextDecoderStream('not-an-encoding'), RangeError);
+        assert.throws(() => new TextDecoderStream('utf-8', 'bad'), TypeError);
+        assert.strictEqual(new TextDecoderStream('utf-8', null).encoding, 'utf-8');
+
+        // Multi-byte UTF-8 split byte-by-byte
+        const emojiBytes = new TextEncoder().encode('A€😀');
+        const decodedParts = await pipeChunks([...emojiBytes].map(b => new Uint8Array([b])), tds);
+        assert.strictEqual(decodedParts.join(''), 'A€😀');
+
+        // BOM stripping (split across chunks) vs ignoreBOM: true
+        const strippedBom = await pipeChunks(
+          [new Uint8Array([0xef, 0xbb]), new Uint8Array([0xbf, 0x61])],
+          new TextDecoderStream('utf-8'),
+        );
+        assert.strictEqual(strippedBom.join(''), 'a');
+        const keptBom = await pipeChunks(
+          [new Uint8Array([0xef, 0xbb, 0xbf, 0x61])],
+          new TextDecoderStream('utf-8', { ignoreBOM: true }),
+        );
+        assert.strictEqual(keptBom.join(''), '\uFEFFa');
+
+        // fatal: true vs fatal: false on invalid and truncated sequences
+        await assert.rejects(
+          pipeChunks([new Uint8Array([0xff])], new TextDecoderStream('utf-8', { fatal: true })),
+          TypeError,
+        );
+        await assert.rejects(
+          pipeChunks([new Uint8Array([0xe2, 0x82])], new TextDecoderStream('utf-8', { fatal: true })),
+          TypeError,
+        );
+        const nonFatalTrunc = await pipeChunks([new Uint8Array([0xe2, 0x82])], new TextDecoderStream('utf-8'));
+        assert.strictEqual(nonFatalTrunc.join(''), '\uFFFD');
+
+        // Non-UTF-8 encoding (utf-16le) split across chunks
+        const utf16 = await pipeChunks(
+          [new Uint8Array([0x41]), new Uint8Array([0x00, 0x42, 0x00])],
+          new TextDecoderStream('utf-16le'),
+        );
+        assert.strictEqual(utf16.join(''), 'AB');
+
+        // BufferSource variants (ArrayBuffer, DataView, subarray) and non-BufferSource rejection
+        const backing = new Uint8Array([0, 0x68, 0x69, 0]);
+        const fromViews = await pipeChunks(
+          [backing.subarray(1, 2), new DataView(backing.buffer, 2, 1), new Uint8Array([0x21]).buffer],
+          new TextDecoderStream(),
+        );
+        assert.strictEqual(fromViews.join(''), 'hi!');
+        await assert.rejects(pipeChunks(['not-bytes'], new TextDecoderStream()), TypeError);
+
+        // Full round-trip
+        const roundTrip = await collect(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue('WinterTC ');
+              controller.enqueue('\uD83D');
+              controller.enqueue('\uDE80 日本語');
+              controller.close();
+            },
+          }).pipeThrough(new TextEncoderStream()).pipeThrough(new TextDecoderStream()),
+        );
+        assert.strictEqual(roundTrip.join(''), 'WinterTC 🚀 日本語');
+
+        console.log('text encoding streams ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "text encoding streams ok\n");
+}
+
+#[test]
+fn web_compression_streams() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      const zlib = require('node:zlib');
+      async function collectBytes(stream) {
+        const chunks = [];
+        const reader = stream.getReader();
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          assert.ok(value instanceof Uint8Array && !Buffer.isBuffer(value));
+          chunks.push(value);
+        }
+        const total = chunks.reduce((n, c) => n + c.byteLength, 0);
+        const out = new Uint8Array(total);
+        let offset = 0;
+        for (const c of chunks) { out.set(c, offset); offset += c.byteLength; }
+        return out;
+      }
+      async function pipeBytes(chunks, transform) {
+        const readable = new ReadableStream({
+          start(controller) {
+            for (const chunk of chunks) controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+        return collectBytes(readable.pipeThrough(transform));
+      }
+      (async () => {
+        // Constructor validation
+        for (const Cls of [CompressionStream, DecompressionStream]) {
+          assert.throws(() => new Cls(), TypeError);
+          assert.throws(() => new Cls(''), TypeError);
+          assert.throws(() => new Cls('invalid'), TypeError);
+          assert.throws(() => new Cls('br'), TypeError);
+          assert.throws(() => new Cls(null), TypeError);
+          assert.throws(() => new Cls('toString'), TypeError);
+          assert.throws(() => new Cls('__proto__'), TypeError);
+          assert.throws(() => new Cls(Symbol('gzip')), TypeError);
+          const inst = new Cls({ toString: () => 'gzip' });
+          assert.ok(inst.readable instanceof ReadableStream);
+          assert.ok(inst.writable instanceof WritableStream);
+          assert.strictEqual(Object.prototype.toString.call(inst), `[object ${Cls.name}]`);
+          await inst.readable.cancel();
+        }
+
+        const formats = [
+          ['gzip', zlib.gzipSync, zlib.gunzipSync],
+          ['deflate', zlib.deflateSync, zlib.inflateSync],
+          ['deflate-raw', zlib.deflateRawSync, zlib.inflateRawSync],
+          ['brotli', zlib.brotliCompressSync, zlib.brotliDecompressSync],
+        ];
+        const encoder = new TextEncoder();
+        const decoder = new TextDecoder();
+        const largeText = 'WinterTC compression stream test 0123456789 日本語\n'.repeat(3000);
+        const largeBytes = encoder.encode(largeText);
+
+        for (const [format, nodeCompress, nodeDecompress] of formats) {
+          // Empty input round-trip
+          const emptyCompressed = await pipeBytes([], new CompressionStream(format));
+          assert.ok(emptyCompressed.byteLength > 0);
+          const emptyDecompressed = await pipeBytes([emptyCompressed], new DecompressionStream(format));
+          assert.strictEqual(emptyDecompressed.byteLength, 0);
+
+          // Small text & interop with node:zlib
+          const sample = encoder.encode('hello ' + format + ' world!');
+          const compressed = await pipeBytes([sample.subarray(0, 5), new Uint8Array(0), sample.subarray(5)], new CompressionStream(format));
+          assert.strictEqual(nodeDecompress(compressed).toString(), 'hello ' + format + ' world!');
+
+          // Byte-by-byte decompression of node:zlib output
+          const nodeOut = new Uint8Array(nodeCompress(sample));
+          const byteByByte = await pipeBytes([...nodeOut].map(b => new Uint8Array([b])), new DecompressionStream(format));
+          assert.strictEqual(decoder.decode(byteByByte), 'hello ' + format + ' world!');
+
+          // Large multi-chunk round-trip
+          const largeChunks = [];
+          for (let i = 0; i < largeBytes.length; i += 16384) largeChunks.push(largeBytes.subarray(i, i + 16384));
+          const largeCompressed = await pipeBytes(largeChunks, new CompressionStream(format));
+          assert.ok(largeCompressed.byteLength < largeBytes.byteLength);
+          const largeDecompressed = await pipeBytes([largeCompressed], new DecompressionStream(format));
+          assert.strictEqual(decoder.decode(largeDecompressed), largeText);
+
+          // BufferSource variants (ArrayBuffer, DataView)
+          const buf = encoder.encode('abcd');
+          const viewCompressed = await pipeBytes([buf.subarray(0, 2).buffer.slice(0, 2), new DataView(buf.buffer, 2, 2)], new CompressionStream(format));
+          assert.strictEqual(decoder.decode(await pipeBytes([viewCompressed], new DecompressionStream(format))), 'abcd');
+
+          // Non-BufferSource rejection
+          await assert.rejects(pipeBytes(['string'], new CompressionStream(format)), TypeError);
+          await assert.rejects(pipeBytes(['string'], new DecompressionStream(format)), TypeError);
+
+          // Decompression error cases: empty, truncated, corrupt, trailing junk (same chunk & next chunk)
+          await assert.rejects(pipeBytes([], new DecompressionStream(format)), TypeError);
+          await assert.rejects(pipeBytes([compressed.subarray(0, compressed.byteLength - 1)], new DecompressionStream(format)), TypeError);
+          await assert.rejects(pipeBytes([new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x01])], new DecompressionStream(format)), TypeError);
+
+          const withZeroJunk = new Uint8Array(compressed.byteLength + 1);
+          withZeroJunk.set(compressed);
+          withZeroJunk[compressed.byteLength] = 0x00;
+          await assert.rejects(pipeBytes([withZeroJunk], new DecompressionStream(format)), TypeError);
+          await assert.rejects(pipeBytes([compressed, new Uint8Array([0x00])], new DecompressionStream(format)), TypeError);
+
+          const withJunk = new Uint8Array(compressed.byteLength + 2);
+          withJunk.set(compressed);
+          withJunk[compressed.byteLength] = 0x4d;
+          withJunk[compressed.byteLength + 1] = 0x4e;
+          await assert.rejects(pipeBytes([withJunk], new DecompressionStream(format)), TypeError);
+          await assert.rejects(pipeBytes([compressed, new Uint8Array([0x4d])], new DecompressionStream(format)), TypeError);
+        }
+
+        // Concatenated gzip members must be rejected per Compression Streams Standard (single gzip member)
+        const gz1 = new Uint8Array(zlib.gzipSync('hello '));
+        const gz2 = new Uint8Array(zlib.gzipSync('gzip'));
+        const concatGzip = new Uint8Array(gz1.byteLength + gz2.byteLength);
+        concatGzip.set(gz1);
+        concatGzip.set(gz2, gz1.byteLength);
+        await assert.rejects(pipeBytes([concatGzip], new DecompressionStream('gzip')), TypeError);
+        await assert.rejects(pipeBytes([gz1, gz2], new DecompressionStream('gzip')), TypeError);
+
+        // Response body pipeline: text -> TextEncoderStream -> CompressionStream -> DecompressionStream -> TextDecoderStream
+        const res = new Response('piped through all four streams! 🎉');
+        const pipeline = res.body
+          .pipeThrough(new CompressionStream('gzip'))
+          .pipeThrough(new DecompressionStream('gzip'))
+          .pipeThrough(new TextDecoderStream());
+        const reader = pipeline.getReader();
+        let text = '';
+        for (;;) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          text += value;
+        }
+        assert.strictEqual(text, 'piped through all four streams! 🎉');
+
+        console.log('compression streams ok');
+      })();
+    "#);
+    assert_eq!(stdout(&output), "compression streams ok\n");
+}

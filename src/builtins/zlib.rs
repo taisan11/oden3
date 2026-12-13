@@ -159,6 +159,7 @@ codecs!(
     ZlibEncoder: false,
     ZlibDecoder: true,
     GzEncoder: false,
+    GzDecoder: true,
     DeflateEncoder: false,
     DeflateDecoder: true,
 );
@@ -189,6 +190,7 @@ impl Codec {
                 &params.unwrap_or_default(),
             )))),
             7 => Self::BrotliDecompress(Box::new(DecompressorWriter::new(output, 0))),
+            8 => Self::GzDecoder(GzDecoder::new(output)),
             _ => Self::DeflateDecoder(DeflateDecoder::new(output)),
         }
     }
@@ -275,7 +277,10 @@ pub fn dispatch<'s>(
         }
         "new" => {
             let level = args.get(3).int32_value(scope)?;
-            let limit = args.get(4).uint32_value(scope)? as usize;
+            let limit = match args.get(4).uint32_value(scope)? {
+                0 => usize::MAX,
+                n => n as usize,
+            };
             let params = if id == 6 {
                 Some(brotli_params(scope, args.get(5))?)
             } else {
