@@ -704,6 +704,7 @@
     #socket;
     #connected;
     #removeAbort;
+    #discardOutgoing = false;
     constructor(config) {
       super({ autoDestroy: false });
       this.#config = config;
@@ -804,8 +805,14 @@
             httpVersion: version, statusCode: status, statusMessage: text,
           });
           let leftover;
+          let released = false;
           const release = () => {
-            if (leftover === undefined || !response.readableEnded || !this.writableFinished || socket.destroyed) return;
+            const earlyFinal = secure && this.headers.has('expect') && !this.writableFinished;
+            if (released || leftover === undefined || !response.readableEnded || socket.destroyed ||
+                (!this.writableFinished && !earlyFinal)) return;
+            released = true;
+            this.#discardOutgoing = earlyFinal;
+            this.removeListener('finish', release);
             this.#removeAbort?.();
             this.#socket = null;
             socket.removeListener('timeout', onTimeout);
@@ -819,11 +826,13 @@
               agent.release(name, socket);
               agent.done(name);
             } else if (secure) {
+              socket.removeListener('close', onClose);
               socket.once('error', () => socket.destroy());
               socket.setTimeout?.(4000, () => socket.destroy());
               socket.unref?.();
               socket.resume();
               socket.end();
+              agent.done(name);
             } else socket.destroy();
             this.emit('close');
           };
@@ -907,7 +916,7 @@
     }
     _send(data, final, callback) {
       this.#connected.then((socket) => {
-        if (!socket || this.destroyed) { callback(); return; }
+        if (!socket || this.destroyed || this.#discardOutgoing) { callback(); return; }
         if (!this.headersSent) this.#prepareHead();
         this._frame(undefined, socket, data, final, callback);
       }).catch(callback);

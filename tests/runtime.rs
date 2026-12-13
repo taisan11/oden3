@@ -88,6 +88,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_releases_agent_slot_after_final_response_without_continue() {
+    check_https_review("early-final");
+}
+
+#[test]
 fn https_flush_headers_commits_headers_before_connect() {
     check_https_review("flush");
 }
