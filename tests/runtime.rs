@@ -8234,6 +8234,19 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.strictEqual(require('fs').readFileSync('bytes', 'hex'), 'fbff');
 
         assert.strictEqual(inspect(a), '<ref *1> { self: [Circular *1] }');
+        const custom = { [inspect.custom](depth, options, inspectAgain) {
+          assert.strictEqual(this, custom);
+          assert.strictEqual(inspectAgain, inspect);
+          return options.stylize('depth: ' + depth, 'number');
+        } };
+        assert.strictEqual(inspect({ custom }), '{ custom: depth: 1 }');
+        assert.strictEqual(inspect(custom, { depth: null }), 'depth: null');
+        assert.match(inspect(custom, { customInspect: false }), /Function/);
+        assert.strictEqual(inspect({ [inspect.custom]: () => ({ shown: true }) }), '{ shown: true }');
+        assert.strictEqual(inspect({ [inspect.custom]: () => undefined }), 'undefined');
+        bytes[inspect.custom] = () => 'custom buffer';
+        assert.strictEqual(inspect(bytes), 'custom buffer');
+        assert.strictEqual(bytes.inspect(), '<Buffer 00 01 ff>');
         assert.strictEqual(inspect([, 1,,]), '[ <1 empty item>, 1, <1 empty item> ]');
         assert.strictEqual(inspect({ get value() { throw Error('getter'); } }), '{ value: [Getter] }');
         assert.strictEqual(inspect({ a: { b: 1 } }, { depth: 0 }), '{ a: [Object] }');

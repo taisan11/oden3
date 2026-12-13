@@ -559,7 +559,8 @@
       return Buffer.compare(this, other) === 0;
     }
     inspect(depth, options) {
-      return options === undefined ? '<Buffer ' + bufferInspectBytes(this) + '>' : inspect(this, { ...options, depth });
+      return options === undefined ? '<Buffer ' + bufferInspectBytes(this) + '>' :
+        inspectValue(this, { ...options, depth }, this);
     }
     get parent() { return Buffer.isBuffer(this) ? this.buffer : undefined; }
     get offset() { return Buffer.isBuffer(this) ? this.byteOffset : undefined; }
@@ -649,7 +650,8 @@
   Object.defineProperty(Buffer.prototype, 'constructor', { value: Buffer });
   defineBufferMethod('toString', Buffer.prototype.toString, 'toLocaleString');
   const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
-  Object.defineProperty(Buffer.prototype, inspectCustom, { value: Buffer.prototype.inspect, writable: true, configurable: true });
+  const bufferInspect = Buffer.prototype.inspect;
+  Object.defineProperty(Buffer.prototype, inspectCustom, { value: bufferInspect, writable: true, configurable: true });
   Buffer.poolSize = 8192;
   defineBufferMethod('indexOf', function (value, offset, encoding) {
     return bufferIndexOf(this, value, offset, encoding, true);
@@ -1530,7 +1532,7 @@
     };
   };
 
-  function inspectAdapter(op, item, limit) {
+  function inspectAdapter(op, item, limit, customInspect) {
     const error = item instanceof Error;
     if (op === 0) {
       if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
@@ -1552,7 +1554,8 @@
     }
     const array = Array.isArray(item);
     const typedArray = typedArrayName.call(item);
-    const buffer = typedArray && Buffer.isBuffer(item);
+    const isBuffer = typedArray && Buffer.isBuffer(item);
+    const buffer = isBuffer && customInspect;
     const size = typedArray ? typedArrayLength.call(item) : 0;
     const bytes = buffer ? bufferInspectBytes(item) : undefined;
     const map = item instanceof Map;
@@ -1614,24 +1617,39 @@
     return [() => iterator.next().value,
       () => buffer ? '<Buffer' + (bytes || keys.length === 0 ? ' ' + bytes : '') +
           (bytes && keys.length ? ',' : '') :
-        typedArray ? typedArray + '(' + size + ') [' : array ? '[' :
+        typedArray ? (isBuffer ? 'Buffer(' + size + ') [Uint8Array]' : typedArray + '(' + size + ')') + ' [' : array ? '[' :
         map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
         error ? (item.stack || String(item)) + ' {' : Object.getPrototypeOf(item) === null ? '[Object: null prototype] {' : '{',
       buffer ? 62 : array || typedArray ? 93 : 125, error];
   }
   function inspect(value, options = {}) {
-    const { depth, maxArrayLength, breakLength, compact, colors } = { ...inspectDefaults, ...options };
-    const adapter = colors ? (op, item, limit) => {
-      if (op !== 4) return inspectAdapter(op, item, limit);
-      const style = item === null ? 'null' : typeof item;
-      const color = inspect.colors[inspect.styles[style]];
-      return color ? '\x1b[' + color[0] + 'm' + limit + '\x1b[' + color[1] + 'm' : limit;
-    } : inspectAdapter;
+    return inspectValue(value, options);
+  }
+  function inspectValue(value, options, skipCustom) {
+    const settings = { ...inspectDefaults, ...options };
+    const { depth, maxArrayLength, breakLength, compact, colors, customInspect } = settings;
+    function stylize(text, style) {
+      const color = colors && inspect.colors[inspect.styles[style]];
+      return color ? '\x1b[' + color[0] + 'm' + text + '\x1b[' + color[1] + 'm' : text;
+    }
+    const adapter = (op, item, limit) => {
+      if (op === 2) {
+        if (!customInspect || item === skipCustom) return;
+        const hook = item[inspectCustom];
+        if (typeof hook !== 'function' || hook === inspect || hook === bufferInspect ||
+            Object.getOwnPropertyDescriptor(item, 'constructor')?.value?.prototype === item) return;
+        const output = Reflect.apply(hook, item, [depth === null ? null : limit, { ...settings, stylize }, inspect]);
+        if (output !== item) return [output];
+        return;
+      }
+      if (op === 4) return stylize(limit, item === null ? 'null' : typeof item);
+      return inspectAdapter(op, item, limit, customInspect);
+    };
     return host('util', true, value, adapter, depth === null ? Infinity : depth,
       maxArrayLength === null ? Infinity : Math.max(0, maxArrayLength),
       compact === false ? 0 : breakLength, colors);
   }
-  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false };
+  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false, customInspect: true };
   inspect.custom = inspectCustom;
   Object.defineProperty(inspect, 'defaultOptions', {
     enumerable: true, get: () => inspectDefaults,
