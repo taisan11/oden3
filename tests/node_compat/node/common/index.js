@@ -4,6 +4,43 @@ const assert = require('node:assert/strict');
 const { inspect } = require('node:util');
 const path = require('node:path');
 const calls = [];
+const immutableChecks = [];
+
+function mustNotMutateObjectDeep(original) {
+  if (original === null || (typeof original !== 'object' && typeof original !== 'function')) {
+    return original;
+  }
+  const seen = new Map();
+  function snapshot(value) {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function') || seen.has(value)) {
+      return;
+    }
+    const descriptors = Object.getOwnPropertyDescriptors(value);
+    seen.set(value, descriptors);
+    for (const key of Reflect.ownKeys(descriptors)) {
+      const desc = descriptors[key];
+      if ('value' in desc) snapshot(desc.value);
+    }
+  }
+  snapshot(original);
+  immutableChecks.push(() => {
+    for (const [value, descriptors] of seen) {
+      assert.deepStrictEqual(Object.getOwnPropertyDescriptors(value), descriptors);
+    }
+  });
+  return original;
+}
+
+function escapePOSIXShell(cmd, ...args) {
+  const env = { ...process.env };
+  let result = cmd[0];
+  for (let i = 0; i < args.length; i++) {
+    const key = `ODEN_POSIX_SHELL_ARG_${i}`;
+    env[key] = String(args[i]);
+    result += `$${key}` + cmd[i + 1];
+  }
+  return [result, { env }];
+}
 
 function mustCall(fn = () => {}, expected = 1) {
   if (typeof fn === 'number') [fn, expected] = [() => {}, fn];
@@ -43,6 +80,7 @@ function invalidArgTypeHelper(value) {
 }
 
 function verifyCalls() {
+  for (const check of immutableChecks) check();
   for (const { actual, expected, name } of calls) {
     assert.strictEqual(actual, expected, name + ' called ' + actual + ' times; expected ' + expected);
   }
@@ -50,9 +88,12 @@ function verifyCalls() {
 
 function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
 
-const tmpdir = path.resolve(process.cwd(), 'tmp');
+function platformTimeout(ms) { return ms; }
+
+const tmpdir = path.resolve(process.cwd(), 'tmp', String(process.pid));
 module.exports = {
   mustCall, mustNotCall, mustSucceed, expectsError, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
+  mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout,
   skipIf32Bits() {
     if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');
   },

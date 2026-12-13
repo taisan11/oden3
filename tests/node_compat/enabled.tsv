@@ -254,3 +254,16 @@ node	node/parallel/test-process-external-stdio-close.js
 node	node/parallel/test-process-umask-mask.js
 node	node/parallel/test-timers-immediate-unref-simple.js
 node	node/parallel/test-timers-unrefed-in-callback.js
+node	node/parallel/test-fs-append-file-sync.js
+node	node/parallel/test-fs-read-file-sync.js
+node	node/parallel/test-fs-readfilesync-pipe-large.js
+node	node/parallel/test-fs-syncwritestream.js
+node	node/parallel/test-fs-watch-recursive-sync-write.js
+node	node/parallel/test-fs-write-sync-optional-params.js
+node	node/parallel/test-path-join.js
+node	node/parallel/test-path-normalize.js
+node	node/parallel/test-path-resolve.js
+node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js
+node	node/parallel/test-timers-unrefd-interval-still-fires.js
+bun-esm	bun/path/posix-relative-on-windows.test.js
+bun-esm	bun/url/url-null-char.test.js

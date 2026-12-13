@@ -6,7 +6,7 @@ use crate::{
 use std::{
     collections::HashMap,
     fs::{self, File, Metadata, OpenOptions},
-    io::{self, Read, Seek, SeekFrom, Write},
+    io::{self, Read, Write},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -63,6 +63,15 @@ impl Files {
                 .and_then(|file| file.lock().ok())
                 .is_some_and(|file| file.is_terminal()),
         }
+    }
+
+    pub(crate) fn try_clone(&self, fd: u32) -> io::Result<File> {
+        self.handles
+            .get(&fd)
+            .ok_or_else(|| io::Error::from_raw_os_error(9))?
+            .lock()
+            .map_err(|error| io::Error::other(error.to_string()))?
+            .try_clone()
     }
 
     fn insert(&mut self, file: File) -> u32 {
@@ -145,11 +154,13 @@ struct Error {
 
 type Result = std::result::Result<Output, Error>;
 
+#[cfg(not(unix))]
 fn positioned<T>(
     file: &mut File,
     position: Option<u64>,
     run: impl FnOnce(&mut File) -> io::Result<T>,
 ) -> io::Result<T> {
+    use std::io::{Seek, SeekFrom};
     let Some(position) = position else {
         return run(file);
     };
@@ -654,7 +665,14 @@ pub fn dispatch<'s>(
     };
     let mode = if matches!(
         op.as_str(),
-        "open" | "writeFile" | "appendFile" | "mkdir" | "access" | "chmod" | "copyfile"
+        "open"
+            | "readFile"
+            | "writeFile"
+            | "appendFile"
+            | "mkdir"
+            | "access"
+            | "chmod"
+            | "copyfile"
     ) {
         args.get(5).uint32_value(scope)?
     } else {
@@ -703,15 +721,26 @@ pub fn dispatch<'s>(
                 "open" => target.open(flags, mode).map(Output::Opened),
                 "close" => target.with_file(|_| Ok(Output::Unit)),
                 "read" => target.with_file(|file| {
-                    positioned(file, position, |file| {
-                        let mut buffer = vec![0; count as usize];
-                        let read = file.read(&mut buffer)?;
-                        buffer.truncate(read);
-                        Ok(Output::Bytes(buffer))
-                    })
+                    let mut buffer = vec![0; count as usize];
+                    #[cfg(unix)]
+                    let read = match position {
+                        Some(pos) => std::os::unix::fs::FileExt::read_at(file, &mut buffer, pos)?,
+                        None => file.read(&mut buffer)?,
+                    };
+                    #[cfg(not(unix))]
+                    let read = positioned(file, position, |file| file.read(&mut buffer))?;
+                    buffer.truncate(read);
+                    Ok(Output::Bytes(buffer))
                 }),
                 "write" => target.with_file(|file| {
-                    positioned(file, position, |file| file.write(&data).map(Output::Count))
+                    #[cfg(unix)]
+                    let written = match position {
+                        Some(pos) => std::os::unix::fs::FileExt::write_at(file, &data, pos)?,
+                        None => file.write(&data)?,
+                    };
+                    #[cfg(not(unix))]
+                    let written = positioned(file, position, |file| file.write(&data))?;
+                    Ok(Output::Count(written))
                 }),
                 "readFile" => {
                     let read = |file: &mut File| {

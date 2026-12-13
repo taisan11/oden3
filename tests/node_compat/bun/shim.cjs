@@ -13,6 +13,11 @@ function test(name, fn) {
   }
 }
 
+test.skip = function skip() {};
+test.skipIf = function skipIf(condition) {
+  return condition ? test.skip : test;
+};
+
 function describe(name, fn) {
   test(name, fn);
 }

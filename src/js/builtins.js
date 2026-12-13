@@ -1,19 +1,20 @@
 (function (host, argv, timers, nextTick, execArgv) {
   'use strict';
 
+  const getCwd = () => process.cwd();
   function makePath(windows) {
-    const call = (op, value, extra) => host('path', windows, op, value, extra);
+    const call = (op, value, extra, extra2) => host('path', windows, op, value, extra, extra2);
     const sep = windows ? '\\' : '/';
     return {
       sep, delimiter: windows ? ';' : ':',
       normalize: (value) => call('normalize', value),
-      resolve: (...values) => call('resolve', values),
+      resolve: (...values) => call('resolve', values, getCwd),
       dirname: (value) => call('dirname', value),
       basename: (value, suffix) => call('basename', value, suffix),
       extname: (value) => call('extname', value),
       isAbsolute: (value) => call('isAbsolute', value),
       join: (...values) => call('join', values),
-      relative: (from, to) => call('relative', from, to),
+      relative: (from, to) => call('relative', from, to, getCwd),
       parse: (value) => call('parse', value),
       format(pathObject) {
         if (pathObject === null || typeof pathObject !== 'object') throw invalidArgumentValue('pathObject', 'of type object', pathObject);
@@ -23,7 +24,7 @@
         return windows ? folder + (folder && folder !== root ? sep : '') + file :
           folder ? folder + (folder === root ? '' : sep) + file : file;
       },
-      toNamespacedPath: (value) => windows && typeof value === 'string' && value ? call('namespace', value) : value,
+      toNamespacedPath: (value) => windows && typeof value === 'string' && value ? call('namespace', value, getCwd) : value,
       matchesGlob(value, pattern) {
         if (typeof value !== 'string') throw invalidArgumentValue('path', 'of type string', value);
         if (typeof pattern !== 'string') throw invalidArgumentValue('pattern', 'of type string', pattern);
@@ -737,7 +738,7 @@
   }
   function readBufferRange(buffer, offset = 0, length) {
     if (!ArrayBuffer.isView(buffer)) throw invalidArgumentValue('buffer', 'an instance of Buffer, TypedArray, or DataView', buffer);
-    offset = fileNumber('offset', offset, 0, buffer.byteLength);
+    offset = fileNumber('offset', offset ?? 0, 0, buffer.byteLength);
     length = fileNumber('length', length ?? buffer.byteLength - offset, 0, buffer.byteLength - offset);
     return new Uint8Array(buffer.buffer, buffer.byteOffset + offset, length);
   }
@@ -1018,6 +1019,21 @@
   fs.realpathSync.native = fs.realpathSync;
 
   function installFileStreams({ Readable, Writable }) {
+    function makeStdioWritable(kind, fd) {
+      const writable = new Writable({
+        write(chunk, encoding, callback) {
+          host(kind, fileBytes(chunk, encoding));
+          callback();
+        },
+      });
+      writable.fd = fd;
+      writable.readable = false;
+      if (tty.isatty(fd)) writable.isTTY = true;
+      return writable;
+    }
+    process.stdout = makeStdioWritable('stdout', 1);
+    process.stderr = makeStdioWritable('stderr', 2);
+
     function initialize(stream, name, options, flags) {
       stream.fd = options.fd ?? null;
       stream.path = stream.fd === null ? filePath(name) : name;

@@ -148,7 +148,11 @@ impl Style {
         if !body.is_empty() && path.last().is_some_and(|&c| self.is_separator(c)) {
             body.push(self.separator());
         }
-        if matches!(self, Self::Windows) && root.is_empty() && has_drive(&body) {
+        if matches!(self, Self::Windows)
+            && root.is_empty()
+            && (has_drive(&body)
+                || matches!(body.as_slice(), [a, b, BACKSLASH, ..] if *a == u16::from(b'?') && *b == u16::from(b'?')))
+        {
             root.extend([DOT, BACKSLASH]);
         }
         root.extend(body);
@@ -215,6 +219,9 @@ impl Style {
             device.push(self.separator());
         }
         device.extend(self.normalized_parts(&tail, device.is_empty()));
+        if device.is_empty() {
+            device.push(DOT);
+        }
         Ok(device)
     }
 
@@ -261,15 +268,15 @@ impl Style {
                     .iter()
                     .rposition(|&c| !windows_sep(c))
                     .map_or(0, |i| i + 1);
-                let dir = body[..end]
-                    .iter()
-                    .rposition(|&c| windows_sep(c))
-                    .map_or_else(|| root.clone(), |i| path[..start + i].to_vec());
                 let root = if root.is_empty() || start == 0 {
                     root
                 } else {
                     path[..start].to_vec()
                 };
+                let dir = body[..end]
+                    .iter()
+                    .rposition(|&c| windows_sep(c))
+                    .map_or_else(|| root.clone(), |i| path[..start + i].to_vec());
                 (root, dir)
             }
         };
@@ -351,7 +358,12 @@ fn posix_dirname(path: &[u16]) -> &[u16] {
     }
 }
 
-fn cwd(scope: &mut PinScope<'_, '_>) -> Option<Vec<u16>> {
+fn cwd(scope: &mut PinScope<'_, '_>, getter: Local<Value>) -> Option<Vec<u16>> {
+    if let Ok(function) = Local::<v8::Function>::try_from(getter) {
+        let undefined = v8::undefined(scope).into();
+        let value = function.call(scope, undefined, &[])?;
+        return argument(scope, value);
+    }
     match std::env::current_dir() {
         Ok(cwd) => Some(cwd.to_string_lossy().encode_utf16().collect()),
         Err(error) => {
@@ -385,6 +397,7 @@ pub fn dispatch<'s>(
         }
         let mut index = values.length();
         let mut read_cwd = false;
+        let cwd_getter = args.get(4);
         let reverse = std::iter::from_fn(|| {
             if index > 0 {
                 index -= 1;
@@ -394,7 +407,7 @@ pub fn dispatch<'s>(
                 Some(part.ok_or(()))
             } else if !read_cwd {
                 read_cwd = true;
-                Some(cwd(scope).ok_or(()))
+                Some(cwd(scope, cwd_getter).ok_or(()))
             } else {
                 None
             }
@@ -453,7 +466,7 @@ pub fn dispatch<'s>(
         }
         "relative" => {
             let to = argument(scope, args.get(4))?;
-            let cwd = cwd(scope)?;
+            let cwd = cwd(scope, args.get(5))?;
             js_units(scope, &style.relative(&path, &to, &cwd))
         }
         "glob" => {
@@ -480,7 +493,7 @@ pub fn dispatch<'s>(
         }
         "namespace" => {
             let resolved = style
-                .resolve([Ok::<_, ()>(path.clone()), cwd(scope).ok_or(())].into_iter())
+                .resolve([Ok::<_, ()>(path.clone()), cwd(scope, args.get(4)).ok_or(())].into_iter())
                 .ok()?;
             if matches!(resolved.as_slice(), [BACKSLASH, BACKSLASH, third, ..] if *third != DOT && *third != u16::from(b'?'))
             {

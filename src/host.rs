@@ -354,10 +354,11 @@ fn invoke<'s>(
         }
         "childStart" | "childSync" => {
             let options = child_options(scope, value)?;
-            let mut child = match subprocess::Process::start(&options) {
+            let file = options.file.clone();
+            let mut child = match subprocess::Process::start(options) {
                 Ok(child) => child,
                 Err(err) => {
-                    let error = file_error(scope, &options.file, err);
+                    let error = file_error(scope, &file, err);
                     return Some(scope.throw_exception(error));
                 }
             };
@@ -377,7 +378,7 @@ fn invoke<'s>(
                 match child.collect(input, timeout, max_buffer) {
                     Ok((update, error)) => child_update(scope, update, Some(pid), error)?,
                     Err(err) => {
-                        let error = file_error(scope, &options.file, err);
+                        let error = file_error(scope, &file, err);
                         scope.throw_exception(error)
                     }
                 }
@@ -599,7 +600,40 @@ fn child_options(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<su
     let stdio = Local::<v8::Array>::try_from(array.get_index(scope, 4)?).ok()?;
     let stdio = [0, 1, 2].map(|i| {
         let value = stdio.get_index(scope, i)?;
-        string(scope, value)
+        if value.is_number() {
+            let fd = value.uint32_value(scope)?;
+            if fd == i {
+                return Some(subprocess::StdioConfig::Inherit);
+            }
+            let cloned = if fd <= 2 {
+                #[cfg(unix)]
+                {
+                    use std::os::fd::BorrowedFd;
+                    unsafe { BorrowedFd::borrow_raw(fd as i32) }
+                        .try_clone_to_owned()
+                        .map(std::fs::File::from)
+                }
+                #[cfg(not(unix))]
+                {
+                    Err(std::io::Error::from_raw_os_error(9))
+                }
+            } else {
+                scope.get_slot::<Runtime>()?.files.try_clone(fd)
+            };
+            return match cloned {
+                Ok(file) => Some(subprocess::StdioConfig::File(file)),
+                Err(err) => {
+                    let error = file_error(scope, &file, err);
+                    scope.throw_exception(error);
+                    None
+                }
+            };
+        }
+        match string(scope, value)?.as_str() {
+            "pipe" => Some(subprocess::StdioConfig::Pipe),
+            "inherit" => Some(subprocess::StdioConfig::Inherit),
+            _ => Some(subprocess::StdioConfig::Ignore),
+        }
     });
     let [Some(stdin), Some(stdout), Some(stderr)] = stdio else {
         return None;
