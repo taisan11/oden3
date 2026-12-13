@@ -501,14 +501,18 @@
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
   const objectURLs = new Map();
   const { URL } = builtins.url;
-  const blobSize = Object.getOwnPropertyDescriptor(web.globals.Blob.prototype, 'size').get;
-  const resolveObjectURL = (url) => objectURLs.get(String(url).split('#', 1)[0]);
+  const blobType = Object.getOwnPropertyDescriptor(Blob.prototype, 'type').get;
+  const resolveObjectURL = (url) => {
+    const blob = objectURLs.get(String(url).split('#', 1)[0]);
+    if (blob) return new Blob([blob], { type: blobType.call(blob) });
+  };
   Object.defineProperties(URL, {
     createObjectURL: { configurable: true, writable: true, enumerable: true, value: function createObjectURL(blob) {
-      try { blobSize.call(blob); }
+      let type;
+      try { type = blobType.call(blob); }
       catch { throw invalidArgumentValue('obj', 'an instance of Blob', blob); }
       const id = 'blob:nodedata:' + web.globals.crypto.randomUUID();
-      objectURLs.set(id, blob);
+      objectURLs.set(id, new Blob([blob], { type }));
       return id;
     } },
     revokeObjectURL: { configurable: true, writable: true, enumerable: true, value: function revokeObjectURL(url) {

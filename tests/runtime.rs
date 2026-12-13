@@ -1160,8 +1160,14 @@ if (process.platform !== 'win32') {
 const blob = new Blob(['oden'], { type: 'text/plain' });
 const id = URL.createObjectURL(blob);
 assert.match(id, /^blob:nodedata:/);
-assert.equal(resolveObjectURL(id), blob);
+const resolved = resolveObjectURL(id);
+assert.notEqual(resolved, blob);
+assert.equal(await resolved.text(), 'oden');
+for (const object of [blob, resolved]) {
+  Object.defineProperties(object, { size: { value: 999 }, type: { value: 'text/fake' } });
+}
 const response = await fetch(id);
+assert.equal(response.headers.get('content-length'), '4');
 assert.equal(response.headers.get('content-type'), 'text/plain');
 assert.equal(await response.text(), 'oden');
 URL.revokeObjectURL(id);
