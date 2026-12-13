@@ -365,16 +365,23 @@
       this.#pending = undefined;
     }
     #schedule() {
-      if ((!this.#started && !emitter.listenerCount.call(this, 'message')) ||
-          this.#pending || !this.#endpoint?.queue.length) return;
+      const endpoint = this.#endpoint;
+      if (this.#pending || !endpoint || (!endpoint.closing && (!endpoint.queue.length ||
+          (!this.#started && !emitter.listenerCount.call(this, 'message'))))) return;
       this.#pending = timers.setImmediate(() => {
         this.#pending = undefined;
-        const queue = this.#endpoint?.queue;
-        if (!queue?.length || (!this.#started && !emitter.listenerCount.call(this, 'message'))) return;
-        const { data, ports } = queue.shift();
-        const event = createMessageEvent(data, ports);
+        if (this.#endpoint !== endpoint) return;
+        if (!endpoint.queue.length || (!this.#started && !emitter.listenerCount.call(this, 'message'))) {
+          if (endpoint.closing) {
+            endpoint.queue.length = 0;
+            endpoint.closing = false;
+            this.#notifyClose();
+          }
+          return;
+        }
+        const { data, ports } = endpoint.queue.shift();
         this.#schedule();
-        dispatchTrustedEvent(this, event);
+        dispatchTrustedEvent(this, createMessageEvent(data, ports));
         emitter.emit.call(this, 'message', data);
       });
       if (!this.#referenced) this.#pending.unref();
@@ -424,6 +431,12 @@
         super.addEventListener(name, record.listener);
       }
     }
+    #notifyClose() {
+      if (this.#closeNotified) return;
+      this.#closeNotified = true;
+      dispatchTrustedEvent(this, new Event('close'));
+      emitter.emit.call(this, 'close');
+    }
     close() {
       const endpoint = this.#endpoint;
       if (!endpoint) return;
@@ -431,15 +444,12 @@
       endpoint.peer = null;
       endpoint.queue.length = 0;
       this.#detach();
-      if (peer) peer.peer = null;
-      for (const port of peer ? [this, peer.owner] : [this]) {
-        if (port.#closeNotified) continue;
-        port.#closeNotified = true;
-        timers.setImmediate(() => {
-          dispatchTrustedEvent(port, new Event('close'));
-          emitter.emit.call(port, 'close');
-        });
+      if (peer) {
+        peer.peer = null;
+        peer.closing = true;
+        peer.owner.#schedule();
       }
+      timers.setImmediate(() => this.#notifyClose());
     }
   }
   for (const name of Object.keys(emitter)) {

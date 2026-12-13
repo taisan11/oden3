@@ -619,6 +619,29 @@ const watchdog = setTimeout(() => { throw new Error('message was not delivered')
 }
 
 #[test]
+fn message_port_drains_before_peer_close() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { on } = require('node:events');
+const { port1, port2 } = new MessageChannel();
+const messages = on(port2, 'message', { close: ['close'] });
+port1.postMessage(1);
+port1.postMessage(2);
+port1.postMessage(3);
+port1.close();
+(async () => {
+  const received = [];
+  for await (const [message] of messages) received.push(message);
+  assert.deepEqual(received, [1, 2, 3]);
+  console.log('queued messages precede close');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output), "queued messages precede close\n");
+}
+
+#[test]
 fn structured_clone_preserves_web_objects_and_transfer_failures() {
     let output = Fixture::new().check(
         r#"
