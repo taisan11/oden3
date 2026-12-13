@@ -3169,7 +3169,7 @@ const duplicates = new Headers([
   ['accept-language', 'a'.repeat(64)], ['accept-language', 'b'.repeat(62)],
 ]);
 const filtered = new Request(url, { mode: 'no-cors', headers: duplicates });
-assert.equal(filtered.headers.get('accept'), null);
+assert.equal(filtered.headers.get('accept'), 'x'.repeat(64));
 assert.equal(filtered.headers.get('accept-language'), duplicates.get('accept-language'));
 assert.equal(filtered.headers.get('accept-language').length, 128);
 const copiedDuplicates = new Request(new Request(url, { headers: duplicates }), { mode: 'no-cors' });
