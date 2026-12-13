@@ -3681,6 +3681,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "noflate"
+version = "0.1.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e324f9311c2f6cb4f3cbc6d052926a9d466780b60590209c78404aa089bd1837"
+
+[[package]]
 name = "nom"
 version = "7.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3829,6 +3835,7 @@ dependencies = [
  "scrypt",
  "sha1",
  "sha2",
+ "shiguredo_websocket",
  "simdutf8",
  "socket2 0.6.7",
  "subtle",
@@ -5090,6 +5097,24 @@ dependencies = [
  "digest 0.11.3",
  "keccak 0.2.3",
  "sponge-cursor",
+]
+
+[[package]]
+name = "shiguredo_http11"
+version = "2026.6.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "521929c2893005420ccee04aada685000c967cbcae36cd46117b40bf5495e5ab"
+
+[[package]]
+name = "shiguredo_websocket"
+version = "2026.4.0-canary.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "083fda496ad8af0ffd07002e1213915cb54087b675c1396e9737c9086ba46f7f"
+dependencies = [
+ "aws-lc-rs",
+ "base64ct",
+ "noflate",
+ "shiguredo_http11",
 ]
 
 [[package]]

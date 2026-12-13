@@ -662,6 +662,6 @@
       TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream,
       structuredClone, crypto, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
-    onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
+    onAbort, eventListeners, dispatchTrustedEvent, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })

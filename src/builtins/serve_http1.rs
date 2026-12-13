@@ -25,7 +25,7 @@ impl ReadBuffer {
         }
     }
 
-    fn available(&self) -> &[u8] {
+    pub(super) fn available(&self) -> &[u8] {
         &self.bytes[self.start..]
     }
 
@@ -146,6 +146,7 @@ impl Framing {
 
 pub(super) struct RequestHead {
     pub(super) metadata: Box<[u8]>,
+    pub(super) websocket_head: Option<Vec<u8>>,
     pub(super) is_connect: bool,
     pub(super) is_head: bool,
     pub(super) allows_body: bool,
@@ -349,6 +350,7 @@ impl RequestHead {
         let mut has_expect_continue = false;
         let mut has_conn_close = false;
         let mut has_conn_keep_alive = false;
+        let mut websocket = false;
         let mut host: Option<&[u8]> = None;
         let mut header_bytes = 0usize;
 
@@ -375,6 +377,9 @@ impl RequestHead {
                     if !has_expect_continue && has_token_bytes(value, b"100-continue") {
                         has_expect_continue = true;
                     }
+                }
+                7 if name.eq_ignore_ascii_case(b"upgrade") => {
+                    websocket |= has_token_bytes(value, b"websocket");
                 }
                 10 if name.eq_ignore_ascii_case(b"connection") => {
                     if !has_conn_close && has_token_bytes(value, b"close") {
@@ -462,6 +467,8 @@ impl RequestHead {
             used,
             Self {
                 metadata,
+                websocket_head: (websocket && method_str == "GET" && !http10 && framing.is_empty())
+                    .then(|| data[..used].to_vec()),
                 is_connect,
                 is_head,
                 allows_body,

@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork, openAddon) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork, openAddon, makeWebSocket) {
   'use strict';
 
   const ticks = [];
@@ -539,9 +539,13 @@
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
   const { makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
   Object.assign(globalThis, fetchGlobals);
+  const { globals: websocketGlobals, serve: serveWebSocket } = makeWebSocket(host, web);
+  for (const [name, value] of Object.entries(websocketGlobals)) {
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+  }
   installWasmStreaming(globalThis);
   Object.defineProperty(globalThis, 'Oden', {
-    value: { serve: makeServe(host, web, makeServerRequest, takeServerBody, serverResponseHeaders) }, writable: true, configurable: true,
+    value: { serve: makeServe(host, web, makeServerRequest, takeServerBody, serverResponseHeaders, serveWebSocket) }, writable: true, configurable: true,
   });
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);

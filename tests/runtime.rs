@@ -801,6 +801,138 @@ fn async_hooks_can_cancel_an_immediate_during_init() {
 }
 
 #[test]
+fn websocket_round_trip_and_upgrade() {
+    let output = Fixture::new().check(r#"
+const assert = require('node:assert/strict');
+const deadline = setTimeout(() => { throw Error('WebSocket timed out'); }, 5000);
+const once = (target, type) => new Promise(resolve => target.addEventListener(type, resolve, { once: true }));
+(async () => {
+  assert.throws(() => new WebSocket('ws://localhost/#'), { name: 'SyntaxError' });
+  assert.throws(() => new WebSocket('ws://localhost/', ['chat', 'chat']), { name: 'SyntaxError' });
+  const record = [];
+  const server = Oden.serve({
+    port: 0,
+    async fetch(req, server) {
+      if (new URL(req.url).pathname === '/async') await Promise.resolve();
+      if (server.upgrade(req, { data: req.url })) {
+        assert.equal(server.upgrade(req), false);
+        return;
+      }
+      return new Response('not upgraded', { status: 418 });
+    },
+    websocket: {
+      open(ws) { record.push('open'); assert.equal(ws.readyState, 1); },
+      message(ws, data) {
+        assert.match(ws.data, /\/async$/);
+        const size = typeof data === 'string' ? data.length : data.byteLength;
+        assert.equal(ws.send(data), size >= 64 * 1024 ? -1 : size);
+      },
+      drain(ws) { record.push('drain'); assert.equal(ws.getBufferedAmount(), 0); },
+      close(ws, code, reason) { record.push([code, reason]); assert.equal(ws.readyState, 3); },
+    },
+  });
+  assert.equal(server.upgrade(new Request(server.url)), false);
+  assert.equal((await fetch(server.url)).status, 418);
+  const httpUrl = new URL('/async', server.url);
+  const url = new URL(httpUrl.href.replace(/^http:/, 'ws:'));
+  const ws = new WebSocket(httpUrl);
+  assert.equal(ws.readyState, WebSocket.CONNECTING);
+  assert.equal(ws.binaryType, 'blob');
+  assert.throws(() => ws.send('no'), { name: 'InvalidStateError' });
+  let opened = false;
+  ws.onopen = function(e) { opened = e.isTrusted && this === ws; };
+  await once(ws, 'open');
+  assert.equal(opened, true);
+  assert.equal(ws.readyState, WebSocket.OPEN);
+  assert.equal(ws.url, url.href);
+  assert.throws(() => ws.close(1001), { name: 'InvalidAccessError' });
+  assert.throws(() => ws.close(1000, '🍎'.repeat(31)), { name: 'SyntaxError' });
+  const first = once(ws, 'message');
+  ws.send('test');
+  ws.send(new Blob(['blob']));
+  ws.send(Uint8Array.of(4, 5).buffer);
+  assert.equal(ws.bufferedAmount, 10);
+  const text = await first;
+  assert.ok(text instanceof MessageEvent);
+  assert.equal(text.origin, url.origin);
+  assert.equal(text.data, 'test');
+  const blob = (await once(ws, 'message')).data;
+  assert.ok(blob instanceof Blob);
+  ws.binaryType = 'arraybuffer';
+  const binary = await once(ws, 'message');
+  assert.deepEqual([...new Uint8Array(binary.data)], [4, 5]);
+  assert.equal(await blob.text(), 'blob');
+  assert.equal(ws.bufferedAmount, 0);
+  const drained = once(ws, 'message');
+  const large = 'a'.repeat(65536);
+  ws.send(large);
+  assert.equal((await drained).data, large);
+  const close = once(ws, 'close');
+  ws.close(4000, 'done');
+  assert.equal(ws.readyState, WebSocket.CLOSING);
+  const closed = await close;
+  assert.ok(closed instanceof CloseEvent);
+  assert.equal(closed.wasClean, true);
+  assert.equal(closed.code, 4000);
+  assert.equal(closed.reason, '');
+  assert.equal(ws.readyState, WebSocket.CLOSED);
+  assert.equal(record[0], 'open');
+  assert.ok(record.includes('drain'));
+  assert.deepEqual(record.at(-1), [4000, 'done']);
+  const empty = new WebSocket(url);
+  await once(empty, 'open');
+  const emptyClose = once(empty, 'close');
+  empty.close();
+  assert.equal((await emptyClose).code, 1000);
+  const bad = new WebSocket(url);
+  const events = [];
+  bad.onerror = () => events.push('error');
+  bad.onclose = () => events.push('close');
+  const aborted = once(bad, 'close');
+  bad.close();
+  const failure = await aborted;
+  assert.equal(failure.wasClean, false);
+  assert.equal(failure.code, 1006);
+  assert.deepEqual(events, ['error', 'close']);
+  const stopped = new WebSocket(url);
+  await once(stopped, 'open');
+  const stoppedClose = once(stopped, 'close');
+  await server.stop();
+  assert.equal((await stoppedClose).code, 1006);
+  clearTimeout(deadline);
+  console.log('WebSocket round trip');
+})().catch(error => { console.error(error); process.exit(1); });
+"#);
+    assert_eq!(stdout(&output).trim(), "WebSocket round trip");
+}
+
+#[test]
+fn websocket_wss_rejects_untrusted_certificate() {
+    let output = tls_fixture().check(r#"
+const assert = require('node:assert/strict');
+const tls = require('node:tls');
+const fs = require('node:fs');
+const { once } = require('node:events');
+(async () => {
+  const server = tls.createServer({ key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem') });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const ws = new WebSocket('wss://127.0.0.1:' + server.address().port);
+  const events = [];
+  ws.onopen = () => assert.fail('untrusted certificate accepted');
+  ws.onerror = () => events.push('error');
+  const closed = await new Promise(resolve => { ws.onclose = resolve; });
+  assert.deepEqual(events, ['error']);
+  assert.equal(closed.code, 1006);
+  assert.equal(closed.wasClean, false);
+  server.close();
+  console.log('WebSocket TLS verification');
+})().catch(error => { console.error(error); process.exit(1); });
+"#);
+    assert_eq!(stdout(&output).trim(), "WebSocket TLS verification");
+}
+
+#[test]
 fn oden_serve_round_trip_and_shutdown() {
     let output = Fixture::new().check(r#"
 const assert = require('node:assert/strict');

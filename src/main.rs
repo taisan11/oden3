@@ -142,6 +142,7 @@ pub(crate) struct Runtime {
     files: builtins::fs::Files,
     fetch: builtins::fetch::Fetch,
     servers: builtins::serve::Servers,
+    websockets: builtins::websocket::Sockets,
     web: builtins::web::Web,
     vm: builtins::vm::Vm,
     workers: builtins::worker_threads::Workers,
@@ -252,6 +253,7 @@ pub(crate) fn run_isolate(
         files: Default::default(),
         fetch: Default::default(),
         servers: Default::default(),
+        websockets: Default::default(),
         web: Default::default(),
         vm: Default::default(),
         workers: Default::default(),
@@ -405,6 +407,9 @@ fn run(
     let source = v8::String::new(scope, runtime_js!("serve.js"))?;
     let origin = crate::origin(scope, "oden3:serve", false)?;
     let serve = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let source = v8::String::new(scope, runtime_js!("websocket.js"))?;
+    let origin = crate::origin(scope, "oden3:websocket", false)?;
+    let websocket = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let source = v8::String::new(scope, runtime_js!("node_streams.js"))?;
     let origin = crate::origin(scope, "oden3:node-streams", false)?;
     let node_streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
@@ -452,6 +457,7 @@ fn run(
             serve,
             network,
             addon_loader,
+            websocket,
         ],
     )?)
     .ok()?;

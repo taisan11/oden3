@@ -1,6 +1,7 @@
 use super::{
     serve_http1 as http1,
     socket::{self, TcpTransport},
+    websocket,
 };
 use crate::{
     Runtime,
@@ -126,6 +127,7 @@ impl SocketEvents {
 }
 
 enum ResponseAction {
+    Upgrade(Box<(shiguredo_websocket::WebSocketServerConnection, websocket::Driver)>),
     Written {
         close: bool,
     },
@@ -143,6 +145,7 @@ enum ResponseAction {
 
 struct Exchange {
     metadata: Option<Box<[u8]>>,
+    websocket_head: Option<Vec<u8>>,
     is_head: bool,
     http10: bool,
     keep_alive: bool,
@@ -322,6 +325,13 @@ enum ConnectionInput {
 }
 
 impl ConnectionInput {
+    async fn remaining(&self) -> Vec<u8> {
+        match self {
+            Self::Direct(buf) => buf.available().to_vec(),
+            Self::Shared(buf) => buf.lock().await.available().to_vec(),
+        }
+    }
+
     fn try_head(&mut self, address: SocketAddr) -> io::Result<Option<Option<RequestHead>>> {
         match self {
             Self::Direct(buf) => buf.try_head(address),
@@ -362,6 +372,7 @@ async fn serve_http1(
         };
         let RequestHead {
             metadata,
+            websocket_head,
             is_connect,
             is_head,
             allows_body,
@@ -433,6 +444,7 @@ async fn serve_http1(
         };
         let exchange = Exchange {
             metadata: Some(metadata),
+            websocket_head,
             is_head,
             http10,
             keep_alive,
@@ -472,6 +484,11 @@ async fn serve_http1(
                 upload.expect.lock().await.take();
             }
             match action {
+                ResponseAction::Upgrade(upgrade) => {
+                    let (conn, driver) = *upgrade;
+                    driver.server(conn, stream.clone(), input.remaining().await, stop).await;
+                    Ok(true)
+                }
                 ResponseAction::Written { close } => Ok(close),
                 ResponseAction::Flush { bytes, close } => {
                     write_all_stream(&stream, &bytes).await?;
@@ -969,6 +986,7 @@ enum ServeOp {
     Start,
     Fulfilled,
     Respond,
+    Upgrade,
     Stop,
     Discard,
     Next,
@@ -985,6 +1003,7 @@ fn parse_op(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<ServeOp
     };
     Some(match bytes {
         b"respond" => ServeOp::Respond,
+        b"upgrade" => ServeOp::Upgrade,
         b"next" => ServeOp::Next,
         b"fulfilled" => ServeOp::Fulfilled,
         b"read" => ServeOp::Read,
@@ -1018,6 +1037,21 @@ pub fn dispatch<'s>(
     let id = parse_id(scope, args.get(2))?;
     match op {
         ServeOp::Respond => return respond(scope, args, id),
+        ServeOp::Upgrade => {
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            let exchange = runtime.servers.exchanges.get_mut(&id)?;
+            if exchange.stop.is_cancelled() || exchange.disconnected.is_cancelled() {
+                return Some(v8::undefined(scope).into());
+            }
+            let conn = exchange.websocket_head.take().as_deref().and_then(websocket::upgrade)?;
+            let head = exchange.head.take()?;
+            let (socket_id, driver) = runtime.websockets.register();
+            if head.send(ResponseAction::Upgrade(Box::new((conn, driver)))).is_err() {
+                runtime.websockets.unregister(socket_id);
+                return Some(v8::undefined(scope).into());
+            }
+            return Some(v8::Integer::new_from_unsigned(scope, socket_id).into());
+        }
         ServeOp::Stop => {
             let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
             if let Some(listener) = servers.listeners.get(&id) {

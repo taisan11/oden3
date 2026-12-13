@@ -18,6 +18,7 @@ pub mod url;
 pub mod util;
 pub mod vm;
 pub mod web;
+pub mod websocket;
 pub mod worker_threads;
 pub mod zlib;
 

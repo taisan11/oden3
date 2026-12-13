@@ -35,6 +35,7 @@ for (const name of [
   'http.js',
   'network.js',
   'serve.js',
+  'websocket.js',
 ]) {
   emit(name, read(`src/${name}`));
 }

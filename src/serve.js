@@ -1,4 +1,4 @@
-(function (host, web, makeServerRequest, takeServerBody, serverResponseHeaders) {
+(function (host, web, makeServerRequest, takeServerBody, serverResponseHeaders, serveWebSocket) {
   'use strict';
 
   function upload(id) {
@@ -125,11 +125,16 @@
     }
   }
 
-  function respond(handler, id, metadata, flags, active) {
+  function respond(handler, id, metadata, flags, active, server, requests) {
     const exchange = new Exchange(id, (flags & 2) !== 0);
     try {
       const request = makeServerRequest(metadata, flags & 1 ? upload(id) : null, exchange);
-      const result = handler(request);
+      requests?.set(request, exchange);
+      const result = handler(request, server);
+      if (exchange.closed) {
+        Promise.resolve(result).catch((error) => { void Promise.reject(error); });
+        return;
+      }
       if (result instanceof Response && !('then' in result)) {
         if (!send(exchange, result)) active.set(id, exchange);
         return;
@@ -150,15 +155,15 @@
     }
   }
 
-  async function receive(id, handler) {
+  async function receive(id, handler, server, requests) {
     const active = new Map();
     for (;;) {
       const next = host('serve', 'next', id);
       const events = Array.isArray(next) ? next : await next;
       if (!events) return;
-      const [requests, closed] = events;
-      for (let i = 0; i < requests.length; i += 3) {
-        respond(handler, requests[i], requests[i + 1], requests[i + 2], active);
+      const [incoming, closed] = events;
+      for (let i = 0; i < incoming.length; i += 3) {
+        respond(handler, incoming[i], incoming[i + 1], incoming[i + 2], active, server, requests);
       }
       if (closed) {
         for (const [id, disconnected] of closed) {
@@ -174,12 +179,16 @@
   return function serve(options) {
     if (typeof options === 'function') options = { fetch: options };
     if (options === null || typeof options !== 'object') throw new TypeError('Expected server options or a handler');
-    const { fetch: handler, port = 3000, hostname = '127.0.0.1', onListen, signal } = options;
+    const { fetch: handler, port = 3000, hostname = '127.0.0.1', onListen, signal, websocket } = options;
     if (typeof handler !== 'function') throw new TypeError('Expected a fetch handler');
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid port');
     if (typeof hostname !== 'string' || !hostname) throw new TypeError('Invalid hostname');
     if (onListen !== undefined && typeof onListen !== 'function') throw new TypeError('Expected an onListen callback');
     if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
+    if (websocket !== undefined && (websocket === null || typeof websocket !== 'object' ||
+        ['open', 'message', 'close', 'drain'].some((event) => websocket[event] !== undefined && typeof websocket[event] !== 'function'))) {
+      throw new TypeError('Expected WebSocket handlers');
+    }
 
     const hostName = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
     const urlHost = hostName.includes(':') ? '[' + hostName + ']' : hostName;
@@ -187,14 +196,27 @@
     if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new TypeError('Invalid hostname');
     const [id, boundPort, completion] = host('serve', 'start', hostName, port);
     const url = new URL(origin.origin + ':' + boundPort);
-    const receiving = receive(id, handler);
+    const requests = websocket && new WeakMap();
     const stop = () => {
       host('serve', 'stop', id);
       return finished;
     };
+    const server = { port: boundPort, hostname: hostName, url, stop, shutdown: stop, finished: undefined,
+      upgrade(request, { data } = {}) {
+        const exchange = requests?.get(request);
+        if (!exchange || exchange.closed || exchange.sent) return false;
+        const socket = host('serve', 'upgrade', exchange.id);
+        if (socket === undefined) return false;
+        requests.delete(request);
+        exchange.sent = exchange.closed = true;
+        serveWebSocket(socket, data, websocket);
+        return true;
+      },
+    };
+    const receiving = receive(id, handler, server, requests);
     const removeAbort = signal && !signal.aborted ? web.onAbort(signal, stop) : undefined;
     const finished = Promise.all([completion, receiving]).then(() => {}).finally(() => removeAbort?.());
-    const server = { port: boundPort, hostname: hostName, url, stop, shutdown: stop, finished };
+    server.finished = finished;
     if (signal?.aborted) stop();
     else {
       try { onListen?.({ hostname: hostName, port: boundPort }); }

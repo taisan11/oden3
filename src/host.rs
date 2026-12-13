@@ -66,6 +66,7 @@ fn invoke<'s>(
         "util" => return crate::builtins::util::dispatch(scope, args),
         "vm" => return crate::builtins::vm::dispatch(scope, args),
         "web" => return crate::builtins::web::dispatch(scope, args),
+        "websocket" => return crate::builtins::websocket::dispatch(scope, args),
         "workerThreads" => return crate::builtins::worker_threads::dispatch(scope, args),
         "zlib" => return crate::builtins::zlib::dispatch(scope, args),
         "getAsyncContext" => scope.get_continuation_preserved_embedder_data(),

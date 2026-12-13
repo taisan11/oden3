@@ -170,4 +170,32 @@ before returning its own response.
 See the [Hono benchmark](bench/hono/README.md) to compare `Oden.serve` with
 `Bun.serve` using the same app.
 
+### WebSocket
+
+Use the global `new WebSocket(url, protocols?)` for `ws:` and `wss:` clients.
+The client supports text and binary messages, `binaryType` (`blob` or
+`arraybuffer`), and the standard `open`, `message`, `error`, and `close`
+events. Secure connections use Oden's rustls certificate verification.
+
+```js
+Oden.serve({
+  fetch(request, server) {
+    if (new URL(request.url).pathname === '/echo' &&
+        server.upgrade(request, { data: { path: '/echo' } })) return;
+    return new Response('Not found', { status: 404 });
+  },
+  websocket: {
+    message(socket, message) {
+      socket.send(message); // Incoming binary messages are Uint8Array values.
+    },
+  },
+});
+```
+
+An upgrade is opt-in for each request. Validate the path, origin, and any
+credentials in `fetch` before calling `server.upgrade`. The optional handlers
+are `open(socket)`, `message(socket, message)`, `drain(socket)`, and
+`close(socket, code, reason)`. Context passed to `upgrade` is available as
+`socket.data`. Stopping the server disconnects active WebSockets.
+
 Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.
