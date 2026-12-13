@@ -101,10 +101,10 @@
       for (const [name, value] of Object.entries(init)) append(name, value);
     }
   }
-  function guardedHeaders(init, guard) {
+  function guardedHeaders(init, guard, copyHeaderList = true) {
     const object = new Headers();
     headerState(object).guard = guard;
-    if (hasSlot(init, kHeaders)) {
+    if (copyHeaderList && hasSlot(init, kHeaders)) {
       for (const [name, value] of headerState(init).pairs) mutateHeader(object, name, value, false);
     } else {
       fillHeaders(object, init);
@@ -510,7 +510,10 @@
       const guard = mode === 'no-cors' ? 'request-no-cors' : 'request';
       const headerInit = init.headers;
       const ownHeaders = emptyInit && prior
-        ? cloneHeaders(requestHeaders(prior)) : guardedHeaders(headerInit === undefined && prior ? requestHeaders(prior) : headerInit, guard);
+        ? cloneHeaders(requestHeaders(prior))
+        : headerInit === undefined
+          ? guardedHeaders(prior ? requestHeaders(prior) : undefined, guard)
+          : guardedHeaders(headerInit, guard, false);
       headerState(ownHeaders).guard = guard;
       const keepalive = init.keepalive === undefined ? prior?.keepalive ?? false : Boolean(init.keepalive);
       const duplex = option(init.duplex, undefined, ['half']);

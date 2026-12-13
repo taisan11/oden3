@@ -3164,16 +3164,20 @@ assert.equal(noCors.headers.get('accept'), 'x'.repeat(120));
 assert.equal(noCors.headers.get('content-type'), 'text/plain;charset=UTF-8');
 assert.equal(noCors.headers.has('x-extra'), false);
 assert.equal(noCors.headers.has('range'), false);
-const duplicates = new Headers([
+const duplicateEntries = [
   ['accept', 'x'.repeat(64)], ['accept', 'y'.repeat(63)],
   ['accept-language', 'a'.repeat(64)], ['accept-language', 'b'.repeat(62)],
-]);
+];
+const duplicates = new Headers(duplicateEntries);
 const filtered = new Request(url, { mode: 'no-cors', headers: duplicates });
-assert.equal(filtered.headers.get('accept'), 'x'.repeat(64));
+assert.equal(filtered.headers.get('accept'), null);
 assert.equal(filtered.headers.get('accept-language'), duplicates.get('accept-language'));
 assert.equal(filtered.headers.get('accept-language').length, 128);
-const copiedDuplicates = new Request(new Request(url, { headers: duplicates }), { mode: 'no-cors' });
-assert.deepEqual([...copiedDuplicates.headers], [...filtered.headers]);
+const copiedDuplicates = new Request(new Request(url, { headers: duplicateEntries }), { mode: 'no-cors' });
+assert.equal(copiedDuplicates.headers.get('accept'), 'x'.repeat(64));
+assert.equal(copiedDuplicates.headers.get('accept-language'), duplicates.get('accept-language'));
+duplicates[Symbol.iterator] = function* () { yield ['accept', 'custom']; };
+assert.equal(new Request(url, { mode: 'no-cors', headers: duplicates }).headers.get('accept'), 'custom');
 noCors.clone().headers.append('content-language', 'fr-FR');
 const copied = new Request(request, { mode: 'no-cors' });
 assert.equal(copied.headers.has('x-ok'), false);
