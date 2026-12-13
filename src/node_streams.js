@@ -95,6 +95,10 @@
 
   // --- Chunk queue (native Rust concat/take for multi-chunk byte reads) ---
 
+  function toBuffer(view) {
+    return Buffer.isBuffer(view) ? view : Buffer.from(view.buffer, view.byteOffset, view.byteLength);
+  }
+
   class ChunkQueue {
     constructor() {
       this.items = [];
@@ -138,33 +142,23 @@
     }
     concat(totalBytes) {
       if (this.length === 0) return Buffer.alloc(0);
-      if (this.length === 1) {
-        const only = this.items[this.head];
-        return Buffer.isBuffer(only) ? only : Buffer.from(only.buffer, only.byteOffset, only.byteLength);
-      }
-      const raw = host('stream', 'concat', this.items, this.head, this.length, totalBytes);
-      return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+      if (this.length === 1) return toBuffer(this.items[this.head]);
+      return toBuffer(host('stream', 'take', this.items, this.head, totalBytes));
     }
     concatBytes(totalBytes) {
-      if (this.length === 0) return Buffer.alloc(0);
-      if (this.length === 1) {
-        const only = this.shift();
-        return Buffer.isBuffer(only) ? only : Buffer.from(only.buffer, only.byteOffset, only.byteLength);
-      }
-      const raw = host('stream', 'concat', this.items, this.head, this.length, totalBytes);
+      const out = this.concat(totalBytes);
       this.clear();
-      return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+      return out;
     }
     takeBytes(n) {
       const first = this.items[this.head];
       if (n === first.byteLength) {
         this.shift();
-        return Buffer.isBuffer(first) ? first : Buffer.from(first.buffer, first.byteOffset, first.byteLength);
+        return toBuffer(first);
       }
       if (n < first.byteLength) {
-        const out = first.subarray(0, n);
         this.items[this.head] = first.subarray(n);
-        return Buffer.isBuffer(out) ? out : Buffer.from(out.buffer, out.byteOffset, out.byteLength);
+        return toBuffer(first.subarray(0, n));
       }
       const raw = host('stream', 'take', this.items, this.head, n);
       let rem = n;
@@ -178,7 +172,7 @@
           rem = 0;
         }
       }
-      return Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+      return toBuffer(raw);
     }
     concatStrings() {
       if (this.length === 0) return '';
@@ -358,26 +352,24 @@
     if (r) r.constructed = false;
     if (w) w.constructed = false;
     let called = false;
+    const constructed = () => {
+      if (r) r.constructed = true;
+      if (w) w.constructed = true;
+      const run = stream._pendingDestroy;
+      stream._pendingDestroy = null;
+      return run;
+    };
     process.nextTick(() => {
       if (stream.destroyed) {
-        if (r) r.constructed = true;
-        if (w) w.constructed = true;
-        if (stream._pendingDestroy) {
-          const run = stream._pendingDestroy;
-          stream._pendingDestroy = null;
-          run(null);
-        }
+        constructed()?.(null);
         return;
       }
       try {
         stream._construct((err) => {
           if (called) return;
           called = true;
-          if (r) r.constructed = true;
-          if (w) w.constructed = true;
-          if (stream._pendingDestroy) {
-            const run = stream._pendingDestroy;
-            stream._pendingDestroy = null;
+          const run = constructed();
+          if (run) {
             run(err || null);
             return;
           }
@@ -399,15 +391,9 @@
       } catch (err) {
         if (!called) {
           called = true;
-          if (r) r.constructed = true;
-          if (w) w.constructed = true;
-          if (stream._pendingDestroy) {
-            const run = stream._pendingDestroy;
-            stream._pendingDestroy = null;
-            run(err);
-          } else {
-            stream.destroy(err);
-          }
+          const run = constructed();
+          if (run) run(err);
+          else stream.destroy(err);
         }
       }
     });

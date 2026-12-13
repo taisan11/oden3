@@ -385,46 +385,28 @@ fn run(
     engine: &mut deno_core::JsRuntime,
 ) -> Option<u8> {
     let entry = argv.get(1).map(String::as_str).unwrap_or("[eval]");
-    let source = v8::String::new(scope, runtime_js!("bootstrap.js"))?;
-    let origin = origin(scope, "oden3:bootstrap", false)?;
-    let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let init = run_script(scope, runtime_js!("bootstrap.js"), "oden3:bootstrap")?;
     let init = Local::<v8::Function>::try_from(init).ok()?;
-    let source = v8::String::new(scope, runtime_js!("builtins.js"))?;
-    let origin = crate::origin(scope, "oden3:builtins", false)?;
-    let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("test_builtin.js"))?;
-    let origin = crate::origin(scope, "node:internal/test_runner/oden3", false)?;
-    let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("child_process.js"))?;
-    let origin = crate::origin(scope, "oden3:child_process", false)?;
-    let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("web.js"))?;
-    let origin = crate::origin(scope, "oden3:web", false)?;
-    let web = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("web_streams.js"))?;
-    let origin = crate::origin(scope, "oden3:streams", false)?;
-    let streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("fetch.js"))?;
-    let origin = crate::origin(scope, "oden3:fetch", false)?;
-    let fetch = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("serve.js"))?;
-    let origin = crate::origin(scope, "oden3:serve", false)?;
-    let serve = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("node_streams.js"))?;
-    let origin = crate::origin(scope, "oden3:node-streams", false)?;
-    let node_streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("compression_crypto.js"))?;
-    let origin = crate::origin(scope, "oden3:compression-crypto", false)?;
-    let compression_crypto = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("async_hooks.js"))?;
-    let origin = crate::origin(scope, "oden3:async_hooks", false)?;
-    let async_hooks = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("network.js"))?;
-    let origin = crate::origin(scope, "oden3:network", false)?;
-    let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("http.js"))?;
-    let origin = crate::origin(scope, "oden3:http", false)?;
-    let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let builtins = run_script(scope, runtime_js!("builtins.js"), "oden3:builtins")?;
+    let test_builtin = run_script(
+        scope,
+        runtime_js!("test_builtin.js"),
+        "node:internal/test_runner/oden3",
+    )?;
+    let child_process = run_script(scope, runtime_js!("child_process.js"), "oden3:child_process")?;
+    let web = run_script(scope, runtime_js!("web.js"), "oden3:web")?;
+    let streams = run_script(scope, runtime_js!("web_streams.js"), "oden3:streams")?;
+    let fetch = run_script(scope, runtime_js!("fetch.js"), "oden3:fetch")?;
+    let serve = run_script(scope, runtime_js!("serve.js"), "oden3:serve")?;
+    let node_streams = run_script(scope, runtime_js!("node_streams.js"), "oden3:node-streams")?;
+    let compression_crypto = run_script(
+        scope,
+        runtime_js!("compression_crypto.js"),
+        "oden3:compression-crypto",
+    )?;
+    let async_hooks = run_script(scope, runtime_js!("async_hooks.js"), "oden3:async_hooks")?;
+    let network = run_script(scope, runtime_js!("network.js"), "oden3:network")?;
+    let http = run_script(scope, runtime_js!("http.js"), "oden3:http")?;
     let host = v8::Function::new(scope, host::dispatch)?;
     let addon_loader = Local::new(
         scope,
@@ -677,6 +659,16 @@ pub fn origin<'s>(
         is_module,
         None,
     ))
+}
+
+fn run_script<'s>(
+    scope: &mut PinScope<'s, '_>,
+    source: &str,
+    filename: &str,
+) -> Option<Local<'s, Value>> {
+    let source = v8::String::new(scope, source)?;
+    let origin = origin(scope, filename, false)?;
+    v8::Script::compile(scope, source, Some(&origin))?.run(scope)
 }
 
 fn format_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> String {

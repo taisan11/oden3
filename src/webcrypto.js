@@ -631,23 +631,19 @@
       return exportKeyData(format, extracted(key));
     }
     async encrypt(algorithmId, key, data) {
-      this.#check();
-      required(arguments, 3);
-      recordOf(key);
-      bufferView(data);
-      const params = cipherAlgorithm(algorithmId, false);
-      const input = bytes(data);
-      const output = await crypt('encrypt', params, keyFor(key, params.name, 'encrypt'), input);
-      return call(typedBuffer, takeMaterial(output));
+      return this.#crypt('encrypt', arguments, algorithmId, key, data);
     }
     async decrypt(algorithmId, key, data) {
+      return this.#crypt('decrypt', arguments, algorithmId, key, data);
+    }
+    async #crypt(operation, args, algorithmId, key, data) {
       this.#check();
-      required(arguments, 3);
+      required(args, 3);
       recordOf(key);
       bufferView(data);
       const params = cipherAlgorithm(algorithmId, false);
       const input = bytes(data);
-      const output = await crypt('decrypt', params, keyFor(key, params.name, 'decrypt'), input);
+      const output = await crypt(operation, params, keyFor(key, params.name, operation), input);
       return call(typedBuffer, takeMaterial(output));
     }
     async sign(algorithmId, key, data) {
