@@ -54,8 +54,13 @@
     get(name) {
       if (arguments.length === 0) throw new TypeError('Name is required');
       const key = headerName(name);
-      const values = headers.get(this).pairs.filter(([entry]) => entry === key).map(([, value]) => value);
-      return values.length ? values.join(', ') : null;
+      const pairs = headers.get(this).pairs;
+      let result = null;
+      for (let i = 0; i < pairs.length; i++) {
+        const pair = pairs[i];
+        if (pair[0] === key) result = result === null ? pair[1] : result + ', ' + pair[1];
+      }
+      return result;
     }
     getSetCookie() { return headers.get(this).pairs.filter(([name]) => name === 'set-cookie').map(([, value]) => value); }
     has(name) {
@@ -71,7 +76,14 @@
       headers.get(this).pairs = pairs;
     }
     *entries() {
-      const names = [...new Set(headers.get(this).pairs.map(([name]) => name))].sort();
+      const pairs = headers.get(this).pairs;
+      if (pairs.length === 0) return;
+      if (pairs.length === 1 && pairs[0][0] !== 'set-cookie') {
+        const name = pairs[0][0];
+        yield [name, this.get(name)];
+        return;
+      }
+      const names = [...new Set(pairs.map(([name]) => name))].sort();
       for (const name of names) {
         if (name === 'set-cookie') for (const value of this.getSetCookie()) yield [name, value];
         else yield [name, this.get(name)];
@@ -179,6 +191,10 @@
     });
   }
   const emptyBytes = new Uint8Array();
+  const emptyBody = { source: null, stream: null, transferred: false, buffered: undefined };
+  function bodyState(object) {
+    return bodies.get(object) ?? (requests.get(object)?.serverAbort ? emptyBody : undefined);
+  }
   function bodyStream(state) {
     if (state.buffered !== undefined) {
       const buffered = state.buffered;
@@ -198,7 +214,7 @@
   const bodyUsed = (state) => state.transferred || isDisturbed(state.stream);
   const bodyUnusable = (state) => state.stream?.locked || bodyUsed(state);
   function cloneBody(from, to) {
-    const state = bodies.get(from);
+    const state = bodyState(from);
     if (bodyUnusable(state)) throw new TypeError('Body is unusable');
     bodyStream(state);
     if (!state.source) return attach(to, null);
@@ -207,7 +223,7 @@
     attach(to, right, true, state.signal);
   }
   async function consume(object) {
-    const state = bodies.get(object);
+    const state = bodyState(object);
     if (bodyUnusable(state)) throw new TypeError('Body is unusable');
     const stream = bodyStream(state);
     if (!stream) return new Uint8Array();
@@ -260,8 +276,8 @@
     }
   }
   class Body {
-    get body() { return bodyStream(bodies.get(this)); }
-    get bodyUsed() { return bodyUsed(bodies.get(this)); }
+    get body() { return bodyStream(bodyState(this)); }
+    get bodyUsed() { return bodyUsed(bodyState(this)); }
     async arrayBuffer() { return (await consume(this)).buffer; }
     async bytes() { return consume(this); }
     async text() { return decode(await consume(this)); }
@@ -322,7 +338,7 @@
         attach(this, body);
         if (type && !ownHeaders.has('content-type')) ownHeaders.set('content-type', type);
       } else if (prior) {
-        const state = bodies.get(input);
+        const state = bodyState(input);
         if (bodyUnusable(state)) throw new TypeError('Body is unusable');
         attach(this, state.source, true);
         if (state.source) {
@@ -368,7 +384,7 @@
     requests.set(request, { url, method, headers: null, pairs, serverAbort,
       redirect: 'follow', credentials: 'same-origin', mode: 'cors', cache: 'default', keepalive: false,
       referrer: 'about:client', referrerPolicy: '', integrity: '' });
-    attach(request, stream, true, stream ? serverAbort.signal : null);
+    if (stream) attach(request, stream, true, serverAbort.signal);
     return request;
   }
 

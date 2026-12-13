@@ -547,6 +547,12 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
     async fetch(request) {
       assert.ok(request instanceof Request);
       assert.ok(request.headers instanceof Headers);
+      if (request.method === 'GET') {
+        assert.equal(request.body, null);
+        assert.equal(request.bodyUsed, false);
+        assert.equal((await request.clone().bytes()).length, 0);
+        assert.equal((await new Request(request).text()), '');
+      }
       const url = new URL(request.url);
       if (url.pathname === '/headers') {
         savedRequest = request;
