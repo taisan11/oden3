@@ -4207,6 +4207,25 @@ fn console_assert_formats_failed_checks() {
 }
 
 #[test]
+fn console_trace_handles_custom_stack_formatters() {
+    let output = Fixture::new().check(r#"
+      Error.prepareStackTrace = (_, frames) => frames;
+      function caller() { console.trace('custom %d', 42); }
+      caller();
+      Error.prepareStackTrace = () => Object.create(null);
+      console.trace('non-coercible');
+      Error.prepareStackTrace = () => { throw new Error('formatter error'); };
+      console.trace('failed formatter');
+    "#);
+    let error = stderr(&output);
+    assert!(error.starts_with("Trace: custom 42\ncaller ("), "{error}");
+    assert!(
+        error.ends_with("Trace: non-coercible\nTrace: failed formatter\n"),
+        "{error}"
+    );
+}
+
+#[test]
 fn package_script_listing_and_missing_script() {
     let f = Fixture::new();
     f.write("package.json", r#"{"scripts":{"b":"exit 4","a":"exit 0"}}"#);

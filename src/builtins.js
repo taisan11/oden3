@@ -2002,8 +2002,14 @@
     trace(...args) {
       const trace = new Error(format(...args));
       trace.name = 'Trace';
-      Error.captureStackTrace(trace, console.trace);
-      print(process.stderr, trace.stack);
+      let text = Error.prototype.toString.call(trace);
+      try {
+        Error.captureStackTrace(trace, console.trace);
+        const stack = trace.stack;
+        if (typeof stack === 'string') text = stack;
+        else if (stack != null) text += '\n' + String(stack);
+      } catch {}
+      print(process.stderr, text);
     },
     dir(value, options) { print(process.stdout, inspect(value, options)); },
     count(label = 'default') {
