@@ -1,36 +1,33 @@
 use super::socket::{self, TcpTransport};
+#[path = "serve_http1.rs"]
+mod http1;
 use crate::{
     Runtime,
     host::{byte_array, bytes, string},
     js_string, throw_error,
 };
-use http_body_util::BodyExt;
-use hyper::{
-    HeaderMap, Method, Request, Response, StatusCode,
-    body::{Body, Bytes, Frame, Incoming, SizeHint},
-    header::{CONTENT_LENGTH, HOST, HeaderName, HeaderValue},
-    server::conn::http1,
-    service::service_fn,
+use http::{
+    HeaderMap, Method, Response, StatusCode,
+    header::{HeaderName, HeaderValue},
 };
-use hyper_util::rt::{TokioIo, TokioTimer};
+use http1::{BodyReader, ReadBuffer, RequestHead};
 use std::{
     collections::{HashMap, VecDeque},
-    convert::Infallible,
     io,
     net::{SocketAddr, TcpListener},
-    pin::Pin,
     sync::{Arc, Mutex as SyncMutex},
-    task::{Context, Poll},
 };
 use tokio::{
+    io::AsyncWriteExt,
+    net::tcp::OwnedWriteHalf,
     sync::{Mutex, mpsc, oneshot},
     task::JoinSet,
 };
-use tokio_util::sync::{CancellationToken, DropGuard};
+use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
 type Settled<'s> = Option<Result<Local<'s, Value>, Local<'s, Value>>>;
-type Chunk = Result<Frame<Bytes>, io::Error>;
+type Chunk = io::Result<Vec<u8>>;
 const REQUEST_BATCH_SIZE: usize = 32;
 
 #[derive(Default)]
@@ -119,7 +116,6 @@ enum CloseState {
 struct CloseGuard {
     state: Arc<SyncMutex<CloseState>>,
     closed: mpsc::UnboundedSender<u64>,
-    _upload: Option<DropGuard>,
 }
 
 impl Drop for CloseGuard {
@@ -133,42 +129,36 @@ impl Drop for CloseGuard {
 
 struct Upload {
     body: Mutex<UploadBody>,
+    input: Option<Arc<Mutex<ReadBuffer>>>,
+    expect: Mutex<Option<Arc<Mutex<OwnedWriteHalf>>>>,
     discard: CancellationToken,
     disconnected: CancellationToken,
 }
 
-#[derive(Default)]
 struct UploadBody {
-    incoming: Option<Incoming>,
-    buffered: VecDeque<Bytes>,
+    decoder: BodyReader,
+    buffered: VecDeque<Vec<u8>>,
     error: Option<String>,
 }
 
 impl Upload {
-    async fn frame(&self, body: &mut UploadBody) -> io::Result<Option<Bytes>> {
-        while let Some(incoming) = body.incoming.as_mut() {
-            let frame = tokio::select! {
-                biased;
-                _ = self.discard.cancelled() => None,
-                frame = incoming.frame() => frame,
-            };
-            match frame {
-                Some(Ok(frame)) => {
-                    if let Ok(data) = frame.into_data()
-                        && !data.is_empty()
-                    {
-                        return Ok(Some(data));
-                    }
-                }
-                Some(Err(error)) => {
-                    body.incoming = None;
-                    body.error = Some(error.to_string());
-                    return Err(io::Error::other(error));
-                }
-                None => body.incoming = None,
+    async fn frame(&self, body: &mut UploadBody) -> io::Result<Option<Vec<u8>>> {
+        if body.decoder.is_done() {
+            return Ok(None);
+        }
+        let mut input = self.input.as_ref().unwrap().lock().await;
+        match tokio::select! {
+            biased;
+            _ = self.discard.cancelled() => return Ok(None),
+            chunk = body.decoder.read(&mut input) => chunk,
+        } {
+            Ok(chunk) => Ok(chunk),
+            Err(error) => {
+                body.error = Some(error.to_string());
+                self.disconnected.cancel();
+                Err(error)
             }
         }
-        Ok(None)
     }
 
     async fn read(&self) -> io::Result<Option<Vec<u8>>> {
@@ -176,175 +166,260 @@ impl Upload {
         if let Some(error) = &body.error {
             return Err(io::Error::other(error.clone()));
         }
-        let chunk = match body.buffered.pop_front() {
-            Some(chunk) => Some(chunk),
-            None => self.frame(&mut body).await?,
-        };
         if self.discard.is_cancelled() || self.disconnected.is_cancelled() {
             return Err(io::Error::other("Request body is closed"));
         }
-        Ok(chunk.map(|chunk| chunk.to_vec()))
+        {
+            let mut expect = self.expect.lock().await;
+            if let Some(writer) = expect.take() {
+                writer
+                    .lock()
+                    .await
+                    .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+                    .await?;
+            }
+        }
+        match body.buffered.pop_front() {
+            Some(chunk) => Ok(Some(chunk)),
+            None => self.frame(&mut body).await,
+        }
     }
 
-    async fn complete_at_eof(&self) -> bool {
+    async fn complete_at_eof(&self) {
         let mut body = self.body.lock().await;
-        // Only bytes already in the socket or Hyper can remain after TCP EOF.
         while let Ok(Some(chunk)) = self.frame(&mut body).await {
             body.buffered.push_back(chunk);
         }
-        body.error.is_none()
+    }
+
+    fn is_complete(&self) -> bool {
+        self.body
+            .try_lock()
+            .is_ok_and(|body| body.decoder.is_done() && body.error.is_none())
     }
 
     fn discard(&self) {
         self.discard.cancel();
         if let Ok(mut body) = self.body.try_lock() {
-            body.incoming = None;
             body.buffered.clear();
         }
     }
 }
 
+#[derive(Default)]
 struct Download {
-    buffered: Option<Bytes>,
-    exact: bool,
+    buffered: Option<Vec<u8>>,
     chunks: Option<mpsc::Receiver<Chunk>>,
-    _closed: Option<CloseGuard>,
-}
-
-impl Body for Download {
-    type Data = Bytes;
-    type Error = io::Error;
-
-    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Chunk>> {
-        if let Some(data) = self.buffered.take() {
-            return Poll::Ready((!data.is_empty()).then(|| Ok(Frame::data(data))));
-        }
-        match &mut self.chunks {
-            Some(chunks) => chunks.poll_recv(cx),
-            None => Poll::Ready(None),
-        }
-    }
-
-    fn is_end_stream(&self) -> bool {
-        self.buffered.is_none() && self.chunks.is_none()
-    }
-
-    fn size_hint(&self) -> SizeHint {
-        if let Some(data) = &self.buffered
-            && self.exact
-        {
-            SizeHint::with_exact(data.len() as u64)
-        } else if self.is_end_stream() {
-            SizeHint::with_exact(0)
-        } else {
-            SizeHint::default()
-        }
-    }
 }
 
 fn empty(status: StatusCode) -> Response<Download> {
-    let mut response = Response::new(Download {
-        buffered: None,
-        exact: false,
-        chunks: None,
-        _closed: None,
-    });
+    let mut response = Response::new(Download::default());
     *response.status_mut() = status;
     response
 }
 
-fn request_url(parts: &hyper::http::request::Parts, address: SocketAddr) -> Option<String> {
-    let header = parts.headers.get(HOST).and_then(|value| {
-        hyper::http::uri::Authority::from_maybe_shared(Bytes::copy_from_slice(value.as_bytes()))
-            .ok()
+async fn write_response(
+    writer: &mut OwnedWriteHalf,
+    output: &mut Vec<u8>,
+    mut response: Response<Download>,
+    head_only: bool,
+    http10: bool,
+    close: bool,
+) -> io::Result<bool> {
+    let known_length = response.body().chunks.is_none().then(|| {
+        response
+            .body()
+            .buffered
+            .as_ref()
+            .map_or(0, |body| body.len() as u64)
     });
-    let authority = parts.uri.authority().or(header.as_ref());
-    let path = parts
-        .uri
-        .path_and_query()
-        .map_or("/", |value| value.as_str());
-    let path = if path == "*" { "/" } else { path };
-    Some(match authority {
-        Some(authority) if !authority.as_str().contains('@') => format!("http://{authority}{path}"),
-        Some(_) => return None,
-        None => format!("http://{address}{path}"),
-    })
+    let framing = http1::encode_head(output, &response, head_only, http10, close, known_length)?;
+    if !framing.body {
+        writer.write_all(output).await?;
+        return Ok(framing.close);
+    }
+    if let Some(mut chunks) = response.body_mut().chunks.take() {
+        writer.write_all(output).await?;
+        let mut remaining = framing.length;
+        while let Some(chunk) = chunks.recv().await {
+            let chunk = chunk?;
+            if chunk.is_empty() {
+                continue;
+            }
+            if let Some(bytes) = &mut remaining {
+                *bytes = bytes
+                    .checked_sub(chunk.len() as u64)
+                    .ok_or_else(|| io::Error::other("Response exceeds content-length"))?;
+            }
+            output.clear();
+            http1::encode_chunk(output, framing.chunked, &chunk)?;
+            writer.write_all(output).await?;
+        }
+        if remaining.is_some_and(|bytes| bytes != 0) {
+            return Err(io::Error::other("Response did not reach content-length"));
+        }
+        if framing.chunked {
+            writer.write_all(b"0\r\n\r\n").await?;
+        }
+    } else {
+        let body = response.body_mut().buffered.take().unwrap_or_default();
+        if framing
+            .length
+            .is_some_and(|length| length != body.len() as u64)
+        {
+            return Err(io::Error::other(
+                "Response body does not match content-length",
+            ));
+        }
+        if !body.is_empty() {
+            http1::encode_chunk(output, framing.chunked, &body)?;
+        }
+        if framing.chunked {
+            output.extend_from_slice(b"0\r\n\r\n");
+        }
+        writer.write_all(output).await?;
+    }
+    Ok(framing.close)
 }
 
-async fn exchange(
-    request: Request<Incoming>,
+async fn serve_http1(
+    read: tokio::net::tcp::OwnedReadHalf,
+    write: OwnedWriteHalf,
     address: SocketAddr,
-    feed: SocketFeed,
-    disconnected: CancellationToken,
-    read_eof: CancellationToken,
-) -> Result<Response<Download>, Infallible> {
-    let (parts, body) = request.into_parts();
-    if parts.method == Method::CONNECT {
-        return Ok(empty(StatusCode::NOT_IMPLEMENTED));
-    }
-    let Some(url) = request_url(&parts, address) else {
-        return Ok(empty(StatusCode::BAD_REQUEST));
-    };
-    let Ok(url) = url::Url::parse(&url) else {
-        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
-    };
-    if !url.username().is_empty() || url.password().is_some_and(|password| !password.is_empty()) {
-        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
-    }
-    let upload = (!matches!(parts.method, Method::GET | Method::HEAD) && !body.is_end_stream())
-        .then(|| {
-            Arc::new(Upload {
-                body: Mutex::new(UploadBody {
-                    incoming: Some(body),
-                    ..UploadBody::default()
-                }),
-                discard: CancellationToken::new(),
-                disconnected: disconnected.clone(),
-            })
-        });
-    let (send, recv) = oneshot::channel();
-    let closed = Arc::new(SyncMutex::new(CloseState::Pending));
-    let upload_guard = upload.as_ref().map(|upload| {
-        let upload = upload.clone();
-        let closed = CancellationToken::new();
-        let guard = closed.clone().drop_guard();
-        let disconnected = disconnected.clone();
-        let closed = closed.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = closed.cancelled() => {}
-                _ = read_eof.cancelled() => {
-                    if !upload.complete_at_eof().await {
-                        disconnected.cancel();
-                    }
-                }
+    stop: &CancellationToken,
+    feed: &SocketFeed,
+    disconnected: &CancellationToken,
+    read_eof: &CancellationToken,
+) -> io::Result<()> {
+    let input = Arc::new(Mutex::new(ReadBuffer::new(read)));
+    let writer = Arc::new(Mutex::new(write));
+    let mut output = Vec::with_capacity(1024);
+    loop {
+        let request = async { input.lock().await.head(address).await };
+        let request = tokio::select! {
+            biased;
+            _ = stop.cancelled() => return Ok(()),
+            result = tokio::time::timeout(std::time::Duration::from_secs(30), request) => result,
+        };
+        let RequestHead {
+            method,
+            url,
+            headers,
+            framing,
+            expect_continue,
+            keep_alive,
+            http10,
+        } = match request {
+            Ok(Ok(Some(request))) => request,
+            Ok(Ok(None)) => return Ok(()),
+            Ok(Err(error))
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                write_response(
+                    &mut *writer.lock().await,
+                    &mut output,
+                    empty(StatusCode::BAD_REQUEST),
+                    false,
+                    false,
+                    true,
+                )
+                .await?;
+                return Ok(());
             }
-        });
-        guard
-    });
-    let guard = CloseGuard {
-        state: closed.clone(),
-        closed: feed.closed,
-        _upload: upload_guard,
-    };
-    let exchange = Exchange {
-        url: url.into(),
-        method: parts.method,
-        headers: parts.headers,
-        upload,
-        head: Some(send),
-        download: None,
-        closed,
-        disconnected,
-    };
-    if feed.incoming.send(exchange).await.is_err() {
-        return Ok(empty(StatusCode::SERVICE_UNAVAILABLE));
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Ok(()),
+        };
+        if method == Method::CONNECT {
+            write_response(
+                &mut *writer.lock().await,
+                &mut output,
+                empty(StatusCode::NOT_IMPLEMENTED),
+                false,
+                http10,
+                true,
+            )
+            .await?;
+            return Ok(());
+        }
+        let head_only = method == Method::HEAD;
+        let upload =
+            (!matches!(method, Method::GET | Method::HEAD) && !framing.is_empty()).then(|| {
+                Arc::new(Upload {
+                    body: Mutex::new(UploadBody {
+                        decoder: BodyReader::new(framing),
+                        buffered: VecDeque::new(),
+                        error: None,
+                    }),
+                    input: Some(input.clone()),
+                    expect: Mutex::new(expect_continue.then(|| writer.clone())),
+                    discard: CancellationToken::new(),
+                    disconnected: disconnected.clone(),
+                })
+            });
+        let (head, response) = oneshot::channel();
+        let closed = Arc::new(SyncMutex::new(CloseState::Pending));
+        let guard = CloseGuard {
+            state: closed.clone(),
+            closed: feed.closed.clone(),
+        };
+        let exchange = Exchange {
+            url,
+            method,
+            headers,
+            upload: upload.clone(),
+            head: Some(head),
+            download: None,
+            closed,
+            disconnected: disconnected.clone(),
+        };
+        let serve = async {
+            if feed.incoming.send(exchange).await.is_err() {
+                return Ok(true);
+            }
+            let response = response
+                .await
+                .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR));
+            if let Some(upload) = &upload {
+                upload.expect.lock().await.take();
+            }
+            let unconsumed =
+                !framing.is_empty() && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+            write_response(
+                &mut *writer.lock().await,
+                &mut output,
+                response,
+                head_only,
+                http10,
+                !keep_alive || stop.is_cancelled() || unconsumed,
+            )
+            .await
+        };
+        let watch_upload = async {
+            if let Some(upload) = &upload {
+                read_eof.cancelled().await;
+                upload.complete_at_eof().await;
+            }
+            std::future::pending::<io::Result<bool>>().await
+        };
+        let result = tokio::select! { result = serve => result, result = watch_upload => result };
+        if result.is_err() {
+            disconnected.cancel();
+        }
+        if let Some(upload) = upload {
+            upload.discard();
+        }
+        drop(guard);
+        if result? {
+            return Ok(());
+        }
+        // Keep capacity for ordinary responses, not the largest response on this connection.
+        if output.capacity() > 64 * 1024 {
+            output = Vec::with_capacity(1024);
+        }
     }
-    let Ok(mut response) = recv.await else {
-        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
-    };
-    response.body_mut()._closed = Some(guard);
-    Ok(response)
 }
 
 async fn serve_connection(
@@ -354,50 +429,22 @@ async fn serve_connection(
     feed: SocketFeed,
 ) -> io::Result<()> {
     let (stream, peer) = TcpTransport::with_peer_monitor(stream)?;
+    let (read, write) = stream.into_split();
     let disconnected = CancellationToken::new();
-    let peer_state = disconnected.clone();
     let read_eof = CancellationToken::new();
-    let request_eof = read_eof.clone();
-    let service = service_fn(move |request| {
-        exchange(
-            request,
-            address,
-            feed.clone(),
-            peer_state.clone(),
-            request_eof.clone(),
-        )
-    });
-    let mut builder = http1::Builder::new();
-    builder.half_close(true).timer(TokioTimer::new());
-    let connection = builder.serve_connection(TokioIo::new(stream), service);
-    tokio::pin!(connection);
-    let serve = async {
-        tokio::select! {
-            _ = stop.cancelled() => {
-                connection.as_mut().graceful_shutdown();
-                connection.await
-            }
-            result = &mut connection => result,
-        }
-    };
+    let serve = serve_http1(read, write, address, &stop, &feed, &disconnected, &read_eof);
     let watch = async {
-        if peer.wait_for_error(read_eof).await.is_err() {
+        if peer.wait_for_error(read_eof.clone()).await.is_err() {
             std::future::pending::<()>().await;
         }
-    };
-    // Hyper can stop polling reads when the application hasn't pulled the request body.
-    let result = tokio::select! {
-        result = serve => result.map_err(io::Error::other),
-        _ = watch => {
-            disconnected.cancel();
-            Ok(())
-        }
-        _ = disconnected.cancelled() => Ok(()),
-    };
-    if result.is_err() {
         disconnected.cancel();
+    };
+    tokio::select! {
+        biased;
+        _ = disconnected.cancelled() => Ok(()),
+        _ = watch => Ok(()),
+        result = serve => result,
     }
-    result
 }
 
 async fn listen(
@@ -605,10 +652,7 @@ fn respond<'s>(
     }
     let body = args.get(5);
     if body.is_uint8_array() || body.is_string() {
-        let exact = !response.headers().contains_key(CONTENT_LENGTH);
-        let download = response.body_mut();
-        download.buffered = Some(bytes(scope, body)?.into());
-        download.exact = exact;
+        response.body_mut().buffered = Some(bytes(scope, body)?);
     }
     let runtime = scope.get_slot_mut::<Runtime>()?;
     let mut sent = false;
@@ -707,7 +751,7 @@ pub fn dispatch<'s>(
                 resolver,
                 async move {
                     match download {
-                        Some(sender) => sender.send(Ok(Frame::data(data.into()))).await.is_ok(),
+                        Some(sender) => sender.send(Ok(data)).await.is_ok(),
                         None => false,
                     }
                 },
@@ -736,8 +780,8 @@ pub fn dispatch<'s>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, CancellationToken, Listener, Mutex, Servers, SocketEvents, TcpTransport, Upload,
-        UploadBody, mpsc,
+        Arc, BodyReader, CancellationToken, Listener, Mutex, Servers, SocketEvents, TcpTransport,
+        Upload, UploadBody, mpsc,
     };
 
     #[tokio::test]
@@ -755,9 +799,12 @@ mod tests {
     async fn upload_read_rejects_after_eof_watcher_observes_failure() {
         let upload = Upload {
             body: Mutex::new(UploadBody {
+                decoder: BodyReader::Done,
+                buffered: Default::default(),
                 error: Some("unexpected EOF".into()),
-                ..UploadBody::default()
             }),
+            input: None,
+            expect: Mutex::new(None),
             discard: CancellationToken::new(),
             disconnected: CancellationToken::new(),
         };

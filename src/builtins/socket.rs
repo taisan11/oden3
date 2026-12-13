@@ -1,16 +1,15 @@
 use std::{
-    io::{self, IoSlice},
+    io,
     net::{SocketAddr, ToSocketAddrs},
-    pin::Pin,
-    task::{Context, Poll},
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, Interest, ReadBuf},
-    net::{TcpListener, TcpStream},
+    io::Interest,
+    net::{
+        TcpListener, TcpStream,
+        tcp::{OwnedReadHalf, OwnedWriteHalf},
+    },
 };
 use tokio_util::sync::CancellationToken;
-
-const COALESCE_LIMIT: usize = 4096;
 
 pub fn bind(address: impl ToSocketAddrs) -> io::Result<(std::net::TcpListener, SocketAddr)> {
     let listener = std::net::TcpListener::bind(address)?;
@@ -25,7 +24,6 @@ pub fn register(listener: std::net::TcpListener) -> io::Result<TcpListener> {
 
 pub struct TcpTransport {
     stream: TcpStream,
-    write_buffer: Vec<u8>,
 }
 
 impl TcpTransport {
@@ -36,68 +34,18 @@ impl TcpTransport {
         Ok((
             Self {
                 stream: TcpStream::from_std(socket)?,
-                write_buffer: Vec::new(),
             },
             PeerMonitor(peer),
         ))
     }
 
+    pub fn into_split(self) -> (OwnedReadHalf, OwnedWriteHalf) {
+        self.stream.into_split()
+    }
+
     #[cfg(test)]
     pub fn nodelay(&self) -> io::Result<bool> {
         self.stream.nodelay()
-    }
-}
-
-impl AsyncRead for TcpTransport {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buffer: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_read(cx, buffer)
-    }
-}
-
-impl AsyncWrite for TcpTransport {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        Pin::new(&mut self.stream).poll_write(cx, data)
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        true
-    }
-
-    fn poll_write_vectored(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        data: &[IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        let this = self.get_mut();
-        if let [single] = data {
-            return Pin::new(&mut this.stream).poll_write(cx, single);
-        }
-        let size: usize = data.iter().map(|slice| slice.len()).sum();
-        if size > COALESCE_LIMIT {
-            return Pin::new(&mut this.stream).poll_write_vectored(cx, data);
-        }
-        this.write_buffer.clear();
-        this.write_buffer.reserve(size);
-        for slice in data {
-            this.write_buffer.extend_from_slice(slice);
-        }
-        Pin::new(&mut this.stream).poll_write(cx, &this.write_buffer)
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_flush(cx)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(cx)
     }
 }
 
