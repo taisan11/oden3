@@ -407,7 +407,7 @@ impl RequestHead {
             })
     }
 
-    fn metadata(&self) -> Box<[u8]> {
+    fn metadata(&self) -> Vec<u8> {
         let mut bytes = Vec::new();
         for field in [self.method.as_str(), &self.url] {
             bytes.extend_from_slice(field.as_bytes());
@@ -433,7 +433,7 @@ impl RequestHead {
             }
             bytes.push(0);
         }
-        bytes.into_boxed_slice()
+        bytes
     }
 }
 

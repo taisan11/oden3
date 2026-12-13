@@ -194,7 +194,7 @@ impl RequestUpload {
 impl Exchange {
     fn http3(
         feed: &SocketFeed,
-        metadata: Box<[u8]>,
+        metadata: Vec<u8>,
         is_head: bool,
         upload: Option<RequestUpload>,
         disconnected: CancellationToken,
@@ -211,7 +211,7 @@ impl Exchange {
         };
         (
             Self {
-                metadata: Some(metadata),
+                metadata: Some(Arc::new(metadata)),
                 is_head,
                 upload,
                 protocol: ExchangeProtocol::Http3(Some(head)),
