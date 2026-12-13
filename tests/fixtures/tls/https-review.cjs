@@ -57,7 +57,7 @@ const { once } = require('node:events');
     class Agent extends https.Agent {
       createConnection(options, callback) {
         calls++;
-        const socket = tls.connect(options);
+        const socket = super.createConnection(options);
         socket.once('error', callback);
         socket.once('secureConnect', () => {
           socket.removeListener('error', callback);

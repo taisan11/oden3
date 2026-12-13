@@ -87,6 +87,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_honors_request_and_agent_connection_factories() {
+    check_https_review("factory");
+}
+
+#[test]
 fn https_uses_agent_tls_options() {
     check_https_review("agent");
 }

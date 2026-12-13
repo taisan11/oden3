@@ -598,6 +598,7 @@
       super(options, 'https:');
       this.options = { ...options };
     }
+    createConnection(options) { return tls.connect(options); }
   }
   const httpsAgent = new HttpsAgent();
   function setGlobalProxyFromEnv(env = process.env) {
@@ -643,7 +644,10 @@
     const agent = options.agent === false ? new Agent({ proxyEnv: null }, protocol) : options.agent ?? defaultAgent;
     if (!(agent instanceof Agent)) throw error('ERR_INVALID_ARG_TYPE', 'agent must be an Agent', TypeError);
     if (agent.protocol !== protocol) throw error('ERR_INVALID_PROTOCOL', 'Unsupported Agent protocol', TypeError);
-    const proxy = selectProxy(agent === httpAgent || agent === httpsAgent ? globalConfig : agent.config, protocol, hostname, port);
+    const createConnection = protocol === 'https:' && options.agent == null && typeof options.createConnection === 'function'
+      ? options.createConnection : undefined;
+    const proxy = createConnection ? null :
+      selectProxy(agent === httpAgent || agent === httpsAgent ? globalConfig : agent.config, protocol, hostname, port);
     const headers = new Headers(options.headers, !!proxy);
     const method = String(options.method ?? 'GET').toUpperCase();
     if (!token.test(method)) throw error('ERR_INVALID_HTTP_TOKEN', 'Invalid HTTP method', TypeError);
@@ -670,7 +674,7 @@
     if (options.auth && !headers.has('authorization')) {
       headers.set('authorization', 'Basic ' + Buffer.from(options.auth).toString('base64'));
     }
-    return { options, callback, hostname, port, proxy, agent, protocol, method, path, headers };
+    return { options, callback, hostname, port, proxy, agent, protocol, method, path, headers, createConnection };
   }
 
   class ClientRequest extends OutgoingMessage {
@@ -704,7 +708,7 @@
       callback(reason);
     }
     #connect(resolve) {
-      const { options, hostname, port, proxy, agent, protocol } = this.#config;
+      const { options, hostname, port, proxy, agent, protocol, createConnection } = this.#config;
       if (this.destroyed) { resolve(null); return; }
       const secure = protocol === 'https:';
       if (proxy && (secure || proxy.protocol !== 'http:')) {
@@ -715,28 +719,23 @@
       const connectTo = proxy ? unbracket(proxy.hostname) : hostname;
       const connectPort = proxy ? +(proxy.port || 80) : port;
       const name = agent.getName({ hostname, port }) + (proxy ? ' via ' + proxy.href : '');
-      agent.enqueue(name, () => {
-        if (this.destroyed) { agent.done(name); resolve(null); return; }
-        const reused = !secure && !options.lookup && agent.take(name);
-        const connectOptions = {
-          host: connectTo, port: connectPort, lookup: proxy ? undefined : options.lookup,
-          allowHalfOpen: true, noDelay: true,
-        };
-        let socket;
-        try {
-          let tlsOptions;
-          if (secure) {
-            tlsOptions = { ...options, ...agent.options, ...connectOptions, socket: undefined };
-            tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
-            tlsOptions.ALPNProtocols = ['http/1.1'];
-          }
-          socket = this.#socket = reused || (secure ? tls.connect(tlsOptions) : net.connect(connectOptions));
-        } catch (reason) {
+      const failed = (reason) => {
+        agent.done(name);
+        this.destroy(reason);
+        resolve(null);
+      };
+      const attach = (socket, reused, custom) => {
+        if (!socket || typeof socket.on !== 'function' || typeof socket.write !== 'function') {
+          failed(error('ERR_INVALID_ARG_TYPE', 'createConnection must provide a socket', TypeError));
+          return;
+        }
+        if (this.destroyed) {
+          socket.destroy();
           agent.done(name);
-          this.destroy(reason);
           resolve(null);
           return;
         }
+        this.#socket = socket;
         this.reusedSocket = !!reused;
         if (!reused) agent.track(socket);
         this.socket = this.connection = socket;
@@ -749,7 +748,7 @@
         socket.once('close', onClose);
         this.emit('socket', socket);
         const timeout = options.timeout ?? agent.timeout;
-        if (timeout) socket.setTimeout(timeout, onTimeout);
+        if (timeout) socket.setTimeout?.(timeout, onTimeout);
         receive(socket, false, (version, status, text, headers, _head, rawHeaders) => {
           const response = Object.assign(new IncomingMessage(socket, headers, rawHeaders), {
             httpVersion: version, statusCode: status, statusMessage: text,
@@ -760,7 +759,7 @@
             this.#removeAbort?.();
             this.#socket = null;
             socket.removeListener('timeout', onTimeout);
-            socket.setTimeout(0);
+            socket.setTimeout?.(0);
             if (!secure && agent.keepAlive && !options.lookup && !leftover.length && !socket.readableEnded &&
                 this.method !== 'CONNECT' && status !== 101 &&
                 (this.method === 'HEAD' || status === 204 || status === 304 ||
@@ -771,8 +770,8 @@
               agent.done(name);
             } else if (secure) {
               socket.once('error', () => socket.destroy());
-              socket.setTimeout(4000, () => socket.destroy());
-              socket.unref();
+              socket.setTimeout?.(4000, () => socket.destroy());
+              socket.unref?.();
               socket.resume();
               socket.end();
             } else socket.destroy();
@@ -790,8 +789,44 @@
           }
           this.destroy(reason);
         }, { emptyBody: this.method === 'HEAD' });
-        if (reused) resolve(socket);
-        else socket.once(secure ? 'secureConnect' : 'connect', () => resolve(socket));
+        if (reused || (custom && !socket.connecting && !socket._tlsPending)) resolve(socket);
+        else socket.once(secure && (!custom || socket.encrypted) ? 'secureConnect' : 'connect', () => resolve(socket));
+      };
+      agent.enqueue(name, () => {
+        if (this.destroyed) { agent.done(name); resolve(null); return; }
+        const reused = !secure && !options.lookup && agent.take(name);
+        const connectOptions = {
+          host: connectTo, port: connectPort, lookup: proxy ? undefined : options.lookup,
+          allowHalfOpen: true, noDelay: true,
+        };
+        const factory = secure && (createConnection || agent.createConnection);
+        let socket;
+        let settled = false;
+        const connected = (reason, socket) => {
+          if (settled) return;
+          settled = true;
+          if (factory) {
+            if (reason) process.nextTick(failed, reason);
+            else process.nextTick(attach, socket, reused, true);
+          } else if (reason) failed(reason);
+          else attach(socket, reused, false);
+        };
+        try {
+          if (!secure) socket = reused || net.connect(connectOptions);
+          else {
+            const tlsOptions = {
+              ...options, ...(createConnection ? undefined : agent.options), ...connectOptions, socket: undefined,
+            };
+            tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
+            tlsOptions.ALPNProtocols = ['http/1.1'];
+            tlsOptions.path = tlsOptions.socketPath;
+            socket = factory ? factory.call(createConnection ? options : agent, tlsOptions, connected) : tls.connect(tlsOptions);
+          }
+        } catch (reason) {
+          connected(reason);
+          return;
+        }
+        if (socket || !factory) connected(null, socket);
       });
     }
     _send(data, final, callback) {
