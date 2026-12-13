@@ -218,6 +218,10 @@ fn decode_head(
     io::Error,
 > {
     let data = &data[..data.len().min(HEAD_LIMIT)];
+    let response_prefix = b"HTTP/";
+    if !request && !response_prefix.starts_with(&data[..data.len().min(response_prefix.len())]) {
+        return Err(io::Error::other("Invalid HTTP response prefix"));
+    }
     let end = memchr::memmem::find(data, b"\r\n\r\n").map(|start| start + 4);
     let Some(used) = end else {
         return if data.len() == HEAD_LIMIT {
@@ -433,6 +437,15 @@ pub fn dispatch<'s>(
 mod tests {
     use super::{decode_chunk_prefix, decode_head, encode_request_head, head_error_code};
     use shiguredo_http11::HeaderName;
+
+    #[test]
+    fn invalid_response_prefix_fails_before_headers_are_complete() {
+        for partial in [&b""[..], &b"H"[..], &b"HTTP/1.1 200 OK\r\n"[..]] {
+            assert!(decode_head(partial, false).unwrap().is_none());
+        }
+        let error = decode_head(b"HTP", false).unwrap_err();
+        assert_eq!(head_error_code(&error), "HPE_INVALID_CONSTANT");
+    }
 
     #[test]
     fn request_target_can_contain_absolute_urls_in_its_query() {
