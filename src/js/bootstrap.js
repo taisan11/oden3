@@ -1016,7 +1016,7 @@
         const compiled = moduleBuiltin.wrap === wrap && moduleBuiltin.wrapper === wrapper &&
           wrapper[0] === wrapperHeader && wrapper[1] === wrapperFooter
           ? host('compile', id, body)
-          : host('compile', id, 'return ' + moduleBuiltin.wrap(body))();
+          : host('compile', id, 'return ' + moduleBuiltin.wrap(body).trimStart())();
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;

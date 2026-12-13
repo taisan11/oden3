@@ -5828,6 +5828,20 @@ fn process_timing_resources_and_uncaught_callbacks() {
 }
 
 #[test]
+fn commonjs_wrapper_can_start_with_a_newline() {
+    let f = Fixture::new();
+    f.write("dep.cjs", "module.exports = value;");
+    f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const Module = require('node:module');
+        Module.wrapper[0] = '\n' + Module.wrapper[0] + 'const value = 42;';
+        assert.strictEqual(require('./dep.cjs'), 42);
+        "#,
+    );
+}
+
+#[test]
 fn module_builtin_create_require() {
     let f = Fixture::new();
     f.write("peer/value.js", "module.exports = { id: 42 };");
