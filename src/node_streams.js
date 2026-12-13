@@ -1865,10 +1865,13 @@
       }
     };
 
+    const cleanups = [];
     const done = (err) => {
       if (settled) return;
       settled = true;
       if (abortDisp) abortDisp[Symbol.dispose]();
+      for (const c of cleanups) c();
+      cleanups.length = 0;
       callback(err || null);
     };
 
@@ -1899,21 +1902,26 @@
     }
 
     const total = streams.length;
+    const expectedFinished = options.end === false ? total - 1 : total;
     streams.forEach((s, idx) => {
-      eos(s, {
+      const isLastUnended = options.end === false && idx === total - 1;
+      cleanups.push(eos(s, {
         readable: idx < total - 1,
         writable: idx > 0,
       }, (err) => {
         if (err) {
           error = error || err;
           destroyAll(error);
+          done(error);
+          return;
         }
-        finishedCount++;
-        if (finishedCount === total || (err && !settled)) {
-          if (err) done(error);
-          else if (finishedCount === total) done(error);
+        if (!isLastUnended) {
+          finishedCount++;
+          if (finishedCount === expectedFinished) {
+            done(error);
+          }
         }
-      });
+      }));
     });
 
     return streams[streams.length - 1];
