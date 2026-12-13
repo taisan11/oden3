@@ -12,7 +12,7 @@ fn hex(unit: u16) -> Option<u8> {
     char::from_u32(unit.into())?.to_digit(16).map(|n| n as u8)
 }
 
-fn unescape_bytes(input: &[u16], decode_spaces: bool) -> Vec<u8> {
+fn unescape_buffer(input: &[u16], decode_spaces: bool) -> Vec<u8> {
     let mut bytes = Vec::with_capacity(input.len());
     let mut cursor = 0;
     while cursor < input.len() {
@@ -25,17 +25,11 @@ fn unescape_bytes(input: &[u16], decode_spaces: bool) -> Vec<u8> {
                 bytes.push(b' ');
                 cursor += 1;
             }
-            _ => {
-                let start = cursor;
+            [unit, ..] => {
+                bytes.push(unit as u8);
                 cursor += 1;
-                while cursor < input.len()
-                    && input[cursor] != PERCENT
-                    && !(decode_spaces && input[cursor] == u16::from(b'+'))
-                {
-                    cursor += 1;
-                }
-                bytes.extend(String::from_utf16_lossy(&input[start..cursor]).into_bytes());
             }
+            [] => break,
         }
     }
     bytes
@@ -45,9 +39,24 @@ fn unescape(input: &[u16]) -> Vec<u16> {
     if let Some(decoded) = unescape_strict(input) {
         return decoded;
     }
-    String::from_utf8_lossy(&unescape_bytes(input, false))
-        .encode_utf16()
-        .collect()
+    let mut bytes = Vec::with_capacity(input.len());
+    let mut cursor = 0;
+    while cursor < input.len() {
+        if let [PERCENT, a, b, ..] = input[cursor..]
+            && let (Some(a), Some(b)) = (hex(a), hex(b))
+        {
+            bytes.push((a << 4) | b);
+            cursor += 3;
+        } else {
+            let start = cursor;
+            cursor += 1;
+            while cursor < input.len() && input[cursor] != PERCENT {
+                cursor += 1;
+            }
+            bytes.extend(String::from_utf16_lossy(&input[start..cursor]).into_bytes());
+        }
+    }
+    String::from_utf8_lossy(&bytes).encode_utf16().collect()
 }
 
 pub(super) fn unescape_strict(mut input: &[u16]) -> Option<Vec<u16>> {
@@ -155,7 +164,7 @@ pub fn dispatch<'s>(
     }
     if op == 3 {
         let decode_spaces = args.get(3).is_true();
-        return crate::host::byte_array(scope, unescape_bytes(&input, decode_spaces));
+        return crate::host::byte_array(scope, unescape_buffer(&input, decode_spaces));
     }
     let separator = units(scope, args.get(3))?;
     let equals = units(scope, args.get(4))?;
