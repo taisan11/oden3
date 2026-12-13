@@ -631,10 +631,10 @@
       return exportKeyData(format, extracted(key));
     }
     async encrypt(algorithmId, key, data) {
-      return this.#crypt('encrypt', arguments, algorithmId, key, data);
+      return await this.#crypt('encrypt', arguments, algorithmId, key, data);
     }
     async decrypt(algorithmId, key, data) {
-      return this.#crypt('decrypt', arguments, algorithmId, key, data);
+      return await this.#crypt('decrypt', arguments, algorithmId, key, data);
     }
     async #crypt(operation, args, algorithmId, key, data) {
       this.#check();
