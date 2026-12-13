@@ -6115,6 +6115,25 @@ fn dgram_send_then_close_delivers_datagram_and_calls_back_first() {
           assert(sent);
           const [data] = await packet;
           assert.equal(data.toString(), 'queued');
+          const sync = createSocket({
+            type: 'udp4',
+            lookup: (host, family, callback) => callback(null, '127.0.0.1', 4),
+          });
+          const listening = once(sync, 'listening');
+          sync.bind(0, '127.0.0.1');
+          await listening;
+          const resolved = once(server, 'message');
+          const syncClosed = once(sync, 'close');
+          sent = false;
+          sync.send('resolved', server.address().port, 'lookup.test', (err, size) => {
+            assert.ifError(err);
+            assert.equal(size, 8);
+            sent = true;
+          });
+          sync.close();
+          await syncClosed;
+          assert(sent);
+          assert.equal((await resolved)[0].toString(), 'resolved');
           server.close();
           clearTimeout(timer);
           console.log('UDP send before close');

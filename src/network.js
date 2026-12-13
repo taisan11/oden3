@@ -1518,11 +1518,27 @@
           const target = address || (this._family === 6 ? '::1' : '127.0.0.1');
           if (isIP(target)) submit(target);
           else {
-            new Promise((resolve, reject) => {
-              this._lookup(target, { family: this._family }, (err, ip) => err ? reject(err) : resolve(ip));
-            }).then(submit).catch((err) => {
-              if (!this._closed) complete(err);
-            });
+            let settled = false;
+            const onLookup = (err, ip) => {
+              if (settled || this._closed) return;
+              settled = true;
+              if (!err) {
+                try {
+                  submit(ip);
+                  return;
+                } catch (reason) {
+                  err = reason;
+                }
+              }
+              process.nextTick(() => {
+                if (!this._closed) complete(err);
+              });
+            };
+            try {
+              this._lookup(target, { family: this._family }, onLookup);
+            } catch (err) {
+              onLookup(err);
+            }
           }
         }
       } catch (err) {
