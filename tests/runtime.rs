@@ -5461,6 +5461,25 @@ fn abort_on_uncaught_bypasses_exception_listener() {
 }
 
 #[test]
+fn global_error_listener_can_prevent_abort_on_uncaught() {
+    let f = Fixture::new();
+    let out = f.run(&[
+        "--abort-on-uncaught-exception",
+        "-e",
+        r#"
+      addEventListener('error', event => {
+        console.log(event.error.message);
+        event.preventDefault();
+      });
+      process.on('uncaughtException', () => console.log('unexpected listener'));
+      setTimeout(() => { throw Error('handled timer'); }, 1);
+    "#,
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "handled timer\n");
+}
+
+#[test]
 fn process_redirects_warnings_with_an_event_listener() {
     let f = Fixture::new();
     let out = f.run(&[

@@ -985,7 +985,10 @@
       if (!process._fatalException(error)) throw error;
       return;
     }
-    if (!captureCallback && host('abortOnUncaught')) throw error;
+    if (!captureCallback && host('abortOnUncaught')) {
+      if (!fireGlobal(errorEvent(error))) throw error;
+      return;
+    }
     if (typeof process._fatalException !== 'function') {
       host('stderr', (error?.stack ?? String(error)) + '\n');
       process.reallyExit(6);
