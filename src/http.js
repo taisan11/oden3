@@ -1308,8 +1308,8 @@
               stream._finishTrailers?.[0]();
               stream.end();
             } else {
-              if (!stream._ended) {
-                stream._cancelledRead = value === 8;
+              stream._cancelledRead = value === 8 && !stream._ended;
+              if (!stream._ended || (this._server && value !== 0 && !stream.writableEnded)) {
                 stream.emit('aborted');
               }
               stream.destroy(value && value !== 8 ? h2Error('Stream reset with code ' + value) : undefined);
@@ -1389,13 +1389,13 @@
       stream.on('end', () => { this.complete = true; this.push(null); });
       stream.on('trailers', (trailers, _, raw) => { this.trailers = trailers; this.rawTrailers = raw; });
       const abort = () => {
-        if (this.complete || this.aborted) return;
+        if (this.aborted) return;
         this.aborted = true;
         this.emit('aborted');
-        this.destroy(error('ERR_STREAM_PREMATURE_CLOSE', 'Premature close'));
+        if (!this.complete) this.destroy(error('ERR_STREAM_PREMATURE_CLOSE', 'Premature close'));
       };
       stream.on('aborted', abort);
-      stream.on('close', abort);
+      stream.on('close', () => { if (!this.complete) abort(); });
     }
 
     _pull() {

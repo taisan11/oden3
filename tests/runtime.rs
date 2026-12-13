@@ -183,7 +183,26 @@ const { once } = require('node:events');
 const h2 = require('node:http2');
 const timeout = setTimeout(() => { throw new Error('HTTP/2 compatibility timed out'); }, 5000);
 const body = Buffer.alloc(256 * 1024, 97);
+let finishedAbort;
+const abortHandled = new Promise(resolve => { finishedAbort = resolve; });
 const server = h2.createServer(async (req, res) => {
+  if (req.url === '/abort-response') {
+    let streamAborted = 0;
+    let requestAborted = 0;
+    req.stream.on('aborted', () => { streamAborted++; });
+    req.on('aborted', () => { requestAborted++; });
+    const closed = once(req.stream, 'close');
+    assert.equal(String(await read(req)), 'upload');
+    assert.equal(req.complete, true);
+    res.write('partial response');
+    await closed;
+    assert.equal(streamAborted, 1);
+    assert.equal(requestAborted, 1);
+    assert.equal(req.aborted, true);
+    assert.equal(req.complete, true);
+    finishedAbort();
+    return;
+  }
   if (req.url === '/destroy') return res.destroy();
   if (req.url === '/discard') return res.end('ignored');
   if (req.url === '/flush') return;
@@ -250,6 +269,10 @@ async function read(stream) {
   assert.equal(received, false);
   assert.equal(destroyed.rstCode, h2.constants.NGHTTP2_CANCEL);
   assert.deepStrictEqual(await read(client.request({ ':path': '/flush' })), body);
+  const aborted = client.request({ ':path': '/abort-response', ':method': 'POST' });
+  aborted.once('data', () => aborted.close(h2.constants.NGHTTP2_CANCEL));
+  aborted.end('upload');
+  await abortHandled;
   const close = once(client, 'close');
   client.close();
   await close;
