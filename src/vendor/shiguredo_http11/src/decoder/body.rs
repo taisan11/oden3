@@ -1,0 +1,1534 @@
+//! ボディデコーダーの定義
+//!
+//! # RFC 非準拠
+//!
+//! - RFC 9112 Section 2.2: HTTP/1.1 メッセージはオクテット列として解析しなければならない (MUST) だが、
+//!   本実装ではチャンクサイズ行やトレーラーを UTF-8 として強制的に解析している。
+//!   非 UTF-8 バイト列を含む場合はエラーとして拒否される。
+
+use crate::error::Error;
+use crate::header_name::HeaderName;
+use crate::host::Host;
+use crate::limits::DecoderLimits;
+use crate::request_target::{RequestTargetForm, detect_scheme};
+use crate::trailer::is_prohibited_trailer_field;
+use crate::validate::{
+    is_pchar_or_slash, is_query_char, is_sub_delim_byte, is_token_char, is_unreserved_byte,
+    is_valid_field_value, is_valid_header_name, is_valid_token, trim_ows,
+};
+use alloc::string::{String, ToString};
+use alloc::vec::Vec;
+
+use super::phase::DecodePhase;
+
+/// ボディの種類
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    /// Content-Length で指定された固定長
+    ContentLength(u64),
+    /// Transfer-Encoding: chunked
+    Chunked,
+    /// 接続が閉じるまでがボディ (close-delimited)
+    ///
+    /// RFC 9112: レスポンスで Transfer-Encoding も Content-Length もない場合、
+    /// 接続が閉じられるまでをボディとして扱う
+    CloseDelimited,
+    /// ボディなし
+    None,
+    /// トンネルモード (CONNECT 2xx レスポンス用)
+    ///
+    /// RFC 9112 Section 6.3: CONNECT メソッドへの 2xx レスポンスは
+    /// トンネルモードに切り替わり、Transfer-Encoding と Content-Length は無視される
+    Tunnel,
+}
+
+/// ボディデコードの進捗
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyProgress {
+    /// 現在のバッファでさらに処理を試行できる。
+    /// 直後に peek_body() / progress() / consume_body() を続けて呼ぶこと。
+    ///
+    /// # 多段階遷移の注意
+    ///
+    /// 単一の consume_body() / progress() 呼出で複数のデコードフェーズを跨ぐ
+    /// ケースがある (例: chunked データ末尾の CRLF 消費 → 次チャンクサイズ行
+    /// パース、トレーラー開始 → 全トレーラー消費 → Complete)。この場合も戻り値は
+    /// `Advanced` であり、実際のフェーズ変化は `self.phase` (内部状態) を直接
+    /// 確認しなければ把握できない。ボディ受信完了判定には `BodyProgress` だけでなく
+    /// `DecodePhase` を併用すること (ストリーミング API の実装例を参照)。
+    Advanced,
+    /// バッファに処理可能なデータがなく、追加の feed() が必要。
+    /// 呼び出し側はループを抜けてネットワーク I/O に戻る。
+    NeedData,
+    /// 完了（トレーラーがある場合は含む）
+    Complete {
+        /// 受信したトレーラーフィールド
+        trailers: Vec<(HeaderName, String)>,
+    },
+}
+
+/// ボディデコーダー (内部用)
+///
+/// RequestDecoder と ResponseDecoder で共有されるボディデコードロジック
+#[derive(Debug)]
+pub(crate) struct BodyDecoder {
+    /// トレーラーヘッダー
+    trailers: Vec<(HeaderName, String)>,
+    /// ボディ内での消費済みバイト数
+    body_consumed: u64,
+    /// トレーラー数
+    trailer_count: usize,
+    /// 行探索の再開位置 (絶対オフセット)
+    ///
+    /// 断片 feed ごとにバッファ先頭から CRLF を再走査すると O(N²) になる。
+    /// 前回走査した末尾位置を保持し、次回はその位置から再開する。
+    line_scan_offset: usize,
+    /// `Trailer:` ヘッダーで sender が事前申告した trailer フィールド名 (ASCII 小文字化済み)
+    ///
+    /// RFC 9110 Section 6.5.1 のホワイトリスト方式で利用する。本リストに含まれない
+    /// 名前の trailer フィールドは reject される。decode_headers の完了時に
+    /// `set_declared_trailers` で設定される (`Trailer:` ヘッダーがない場合は空)。
+    declared_trailers: Vec<String>,
+    allow_undeclared_trailers: bool,
+    latin1_trailer_input: bool,
+}
+
+impl Default for BodyDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl BodyDecoder {
+    /// 新しいボディデコーダーを作成
+    pub fn new() -> Self {
+        Self {
+            trailers: Vec::new(),
+            body_consumed: 0,
+            trailer_count: 0,
+            line_scan_offset: 0,
+            declared_trailers: Vec::new(),
+            allow_undeclared_trailers: false,
+            latin1_trailer_input: false,
+        }
+    }
+
+    /// リセット
+    pub fn reset(&mut self) {
+        self.trailers.clear();
+        self.body_consumed = 0;
+        self.trailer_count = 0;
+        self.line_scan_offset = 0;
+        self.declared_trailers.clear();
+    }
+
+    /// `Trailer:` ヘッダーで申告された trailer フィールド名リストを設定する
+    ///
+    /// `decode_headers` 完了直後に呼び出される。ホワイトリスト判定で参照する。
+    /// 名前は ASCII 小文字化されたもののみを保持する。
+    pub fn set_declared_trailers(&mut self, declared: Vec<String>) {
+        self.declared_trailers = declared;
+    }
+
+    /// 利用可能なボディデータを覗く（ゼロコピー）
+    pub fn peek_body<'a>(&self, buf: &'a [u8], phase: &DecodePhase) -> Option<&'a [u8]> {
+        match phase {
+            DecodePhase::BodyContentLength { remaining } => {
+                if buf.is_empty() {
+                    return None;
+                }
+                let available = if *remaining >= buf.len() as u64 {
+                    buf.len()
+                } else {
+                    *remaining as usize
+                };
+                if available > 0 {
+                    Some(&buf[..available])
+                } else {
+                    None
+                }
+            }
+            DecodePhase::BodyChunkedSize => None,
+            DecodePhase::BodyChunkedData { remaining } => {
+                if buf.is_empty() {
+                    return None;
+                }
+                let available = (buf.len() as u64).min(*remaining) as usize;
+                if available > 0 {
+                    Some(&buf[..available])
+                } else {
+                    None
+                }
+            }
+            DecodePhase::BodyCloseDelimited => {
+                if buf.is_empty() {
+                    return None;
+                }
+                Some(buf)
+            }
+            DecodePhase::BodyChunkedDataCrlf
+            | DecodePhase::ChunkedTrailer
+            | DecodePhase::Complete
+            | DecodePhase::StartLine
+            | DecodePhase::Headers
+            | DecodePhase::Tunnel => None,
+        }
+    }
+
+    /// ボディデータを消費
+    pub fn consume_body(
+        &mut self,
+        buf: &mut Vec<u8>,
+        phase: &mut DecodePhase,
+        len: usize,
+        limits: &DecoderLimits,
+    ) -> Result<BodyProgress, Error> {
+        match phase {
+            DecodePhase::BodyContentLength { remaining } => {
+                if (len as u64) > *remaining {
+                    return Err(Error::InvalidData(
+                        "consume_body: len exceeds remaining".to_string(),
+                    ));
+                }
+                if len > buf.len() {
+                    return Err(Error::InvalidData(
+                        "consume_body: len exceeds buffer".to_string(),
+                    ));
+                }
+
+                buf.drain(..len);
+                *remaining -= len as u64;
+                self.body_consumed =
+                    self.body_consumed
+                        .checked_add(len as u64)
+                        .ok_or(Error::BodyTooLarge {
+                            size: u64::MAX,
+                            limit: limits.max_body_size,
+                        })?;
+
+                if *remaining == 0 {
+                    *phase = DecodePhase::Complete;
+                    return Ok(BodyProgress::Complete {
+                        trailers: Vec::new(),
+                    });
+                }
+
+                // len > 0: データを消費 → Advanced
+                // len == 0: progress() 経路で何も消費していない → NeedData
+                if len > 0 {
+                    Ok(BodyProgress::Advanced)
+                } else {
+                    Ok(BodyProgress::NeedData)
+                }
+            }
+            DecodePhase::BodyChunkedSize => {
+                debug_assert_eq!(
+                    len, 0,
+                    "BodyChunkedSize では consume_body ではなく progress を使うこと"
+                );
+                let initial_phase = *phase;
+                self.process_chunked_size(buf, phase, limits)?;
+
+                match phase {
+                    DecodePhase::Complete => Ok(BodyProgress::Complete {
+                        trailers: core::mem::take(&mut self.trailers),
+                    }),
+                    // チャンクサイズ行を発見できず phase が変化しなかった
+                    p if *p == initial_phase => Ok(BodyProgress::NeedData),
+                    _ => Ok(BodyProgress::Advanced),
+                }
+            }
+            DecodePhase::BodyChunkedData { remaining } => {
+                if (len as u64) > *remaining {
+                    return Err(Error::InvalidData(
+                        "consume_body: len exceeds chunk remaining".to_string(),
+                    ));
+                }
+                if len > buf.len() {
+                    return Err(Error::InvalidData(
+                        "consume_body: len exceeds buffer".to_string(),
+                    ));
+                }
+
+                if len == 0 {
+                    // progress() 経路: このフェーズでは何も進まない
+                    return Ok(BodyProgress::NeedData);
+                }
+
+                buf.drain(..len);
+                *remaining -= len as u64;
+                self.body_consumed =
+                    self.body_consumed
+                        .checked_add(len as u64)
+                        .ok_or(Error::BodyTooLarge {
+                            size: u64::MAX,
+                            limit: limits.max_body_size,
+                        })?;
+
+                if *remaining == 0 {
+                    // チャンクデータ終了、CRLF 待ちへ遷移
+                    *phase = DecodePhase::BodyChunkedDataCrlf;
+                    // CRLF が既にバッファにあれば即座に処理
+                    if buf.len() >= 2 {
+                        if buf[..2] != *b"\r\n" {
+                            return Err(Error::InvalidData(
+                                "invalid chunked encoding: expected CRLF after chunk data"
+                                    .to_string(),
+                            ));
+                        }
+                        buf.drain(..2);
+                        *phase = DecodePhase::BodyChunkedSize;
+                    }
+                }
+
+                // 多段遷移後の最終 phase で判定:
+                // - BodyChunkedDataCrlf: CRLF 不足で追加データ必要 → NeedData
+                // - BodyChunkedSize / BodyChunkedData (remaining > 0): 続行可能 → Advanced
+                if matches!(*phase, DecodePhase::BodyChunkedDataCrlf) {
+                    Ok(BodyProgress::NeedData)
+                } else {
+                    Ok(BodyProgress::Advanced)
+                }
+            }
+            DecodePhase::BodyChunkedDataCrlf => {
+                debug_assert_eq!(
+                    len, 0,
+                    "BodyChunkedDataCrlf では consume_body ではなく progress を使うこと"
+                );
+                // CRLF 待ち状態: バッファに CRLF があれば処理
+                if buf.len() >= 2 {
+                    if buf[..2] != *b"\r\n" {
+                        return Err(Error::InvalidData(
+                            "invalid chunked encoding: expected CRLF after chunk data".to_string(),
+                        ));
+                    }
+                    buf.drain(..2);
+                    *phase = DecodePhase::BodyChunkedSize;
+                    Ok(BodyProgress::Advanced)
+                } else {
+                    Ok(BodyProgress::NeedData)
+                }
+            }
+            DecodePhase::ChunkedTrailer => {
+                debug_assert_eq!(
+                    len, 0,
+                    "ChunkedTrailer では consume_body ではなく progress を使うこと"
+                );
+                let advanced = self.process_trailers(buf, phase, limits)?;
+
+                match phase {
+                    DecodePhase::Complete => Ok(BodyProgress::Complete {
+                        trailers: core::mem::take(&mut self.trailers),
+                    }),
+                    _ if advanced => Ok(BodyProgress::Advanced),
+                    _ => Ok(BodyProgress::NeedData),
+                }
+            }
+            DecodePhase::BodyCloseDelimited => {
+                // close-delimited: バッファにあるデータをすべて消費可能
+                // Complete への遷移は mark_eof() で行う
+                if len > buf.len() {
+                    return Err(Error::InvalidData(
+                        "consume_body: len exceeds buffer".to_string(),
+                    ));
+                }
+
+                if len == 0 {
+                    // progress() 経路: このフェーズでは何も進まない
+                    // Complete への遷移は mark_eof() でのみ発生する
+                    return Ok(BodyProgress::NeedData);
+                }
+
+                // max_body_size チェック (加算前にオーバーフロー検出)
+                let new_size =
+                    self.body_consumed
+                        .checked_add(len as u64)
+                        .ok_or(Error::BodyTooLarge {
+                            size: u64::MAX,
+                            limit: limits.max_body_size,
+                        })?;
+                if new_size > limits.max_body_size {
+                    return Err(Error::BodyTooLarge {
+                        size: new_size,
+                        limit: limits.max_body_size,
+                    });
+                }
+
+                buf.drain(..len);
+                self.body_consumed = new_size;
+
+                // close-delimited は mark_eof() が呼ばれるまで Advanced/NeedData を返す
+                Ok(BodyProgress::Advanced)
+            }
+            DecodePhase::Complete => Ok(BodyProgress::Complete {
+                trailers: core::mem::take(&mut self.trailers),
+            }),
+            DecodePhase::StartLine | DecodePhase::Headers => Err(Error::InvalidData(
+                "consume_body called before decode_headers".to_string(),
+            )),
+            DecodePhase::Tunnel => Err(Error::InvalidData(
+                "consume_body cannot be used in tunnel mode, use take_remaining instead"
+                    .to_string(),
+            )),
+        }
+    }
+
+    /// chunked のチャンクサイズ行を処理
+    fn process_chunked_size(
+        &mut self,
+        buf: &mut Vec<u8>,
+        phase: &mut DecodePhase,
+        limits: &DecoderLimits,
+    ) -> Result<(), Error> {
+        if !matches!(phase, DecodePhase::BodyChunkedSize) {
+            return Ok(());
+        }
+
+        if let Some(pos) = find_line_from(buf, &mut self.line_scan_offset) {
+            // チャンクサイズ行の長さ制限チェック
+            if pos > limits.max_chunk_line_size {
+                return Err(Error::ChunkLineTooLong {
+                    size: pos,
+                    limit: limits.max_chunk_line_size,
+                });
+            }
+
+            // RFC 9112 Section 7.1.1: chunk extension の処理
+            // 注: chunk extension は一般的に使われていない (RFC 9112 が "specialized service" 向けと明記)。
+            // RFC 準拠のために処理しているが、内容は破棄する。
+            // chunk-ext の quoted-string は obs-text を含む可能性があるため
+            // UTF-8 変換せずバイト列として処理する。セミコロンまでを chunk-size として解釈。
+            let line_bytes = &buf[..pos];
+
+            // セミコロンの位置を探す (chunk-ext の開始)
+            let semi_pos = line_bytes.iter().position(|&b| b == b';');
+            let size_end = semi_pos.unwrap_or(pos);
+            let size_bytes = &line_bytes[..size_end];
+
+            // chunk-size = 1*HEXDIG (RFC 9112 Section 7.1)
+            // HEXDIG の末尾位置を探す
+            let hex_end = size_bytes
+                .iter()
+                .position(|b| !b.is_ascii_hexdigit())
+                .unwrap_or(size_bytes.len());
+
+            // chunk-size は 1 文字以上の HEXDIG で始まらなければならない
+            if hex_end == 0 {
+                let display = String::from_utf8_lossy(size_bytes);
+                return Err(Error::InvalidData(alloc::format!(
+                    "invalid chunk size: {}",
+                    display
+                )));
+            }
+
+            // HEXDIG の後にバイトがある場合の検証
+            let trailing = &size_bytes[hex_end..];
+            if !trailing.is_empty() {
+                if semi_pos.is_some() {
+                    // chunk-ext がある場合: HEXDIG と ";" の間は BWS (SP / HTAB) のみ許容
+                    // RFC 9112 Section 7.1.1: chunk-ext = *( BWS ";" ... )
+                    if !trailing.iter().all(|&b| b == b' ' || b == b'\t') {
+                        let display = String::from_utf8_lossy(size_bytes);
+                        return Err(Error::InvalidData(alloc::format!(
+                            "invalid chunk size: {}",
+                            display
+                        )));
+                    }
+                } else {
+                    // chunk-ext がない場合: chunk-size の後は CRLF のみ (BWS は不可)
+                    let display = String::from_utf8_lossy(size_bytes);
+                    return Err(Error::InvalidData(alloc::format!(
+                        "invalid chunk size: {}",
+                        display
+                    )));
+                }
+            }
+
+            // HEXDIG 部分のみを chunk-size として解釈
+            let hex_bytes = &size_bytes[..hex_end];
+            let size_str = core::str::from_utf8(hex_bytes)
+                .map_err(|_| Error::InvalidData("invalid chunk size: not ASCII".to_string()))?;
+            let chunk_size = u64::from_str_radix(size_str, 16).map_err(|_| {
+                Error::InvalidData(alloc::format!("invalid chunk size: {}", size_str))
+            })?;
+
+            // chunk-ext の ABNF 検証 (RFC 9112 Section 7.1.1)
+            if let Some(sp) = semi_pos {
+                validate_chunk_ext(&line_bytes[sp..])?;
+            }
+
+            buf.drain(..pos + 2);
+            self.line_scan_offset = 0;
+
+            if chunk_size == 0 {
+                *phase = DecodePhase::ChunkedTrailer;
+                let _ = self.process_trailers(buf, phase, limits)?;
+                return Ok(());
+            } else {
+                let new_size =
+                    self.body_consumed
+                        .checked_add(chunk_size)
+                        .ok_or(Error::BodyTooLarge {
+                            size: u64::MAX,
+                            limit: limits.max_body_size,
+                        })?;
+                if new_size > limits.max_body_size {
+                    return Err(Error::BodyTooLarge {
+                        size: new_size,
+                        limit: limits.max_body_size,
+                    });
+                }
+                *phase = DecodePhase::BodyChunkedData {
+                    remaining: chunk_size,
+                };
+            }
+        }
+        Ok(())
+    }
+
+    /// トレーラーヘッダーを処理
+    ///
+    /// 戻り値の `bool` は「1 行以上のトレーラ行を処理したか (終端の空行を含む)」。
+    /// `consume_body()` の `ChunkedTrailer` 分岐で `Advanced` / `NeedData` を判定するために使う。
+    fn process_trailers(
+        &mut self,
+        buf: &mut Vec<u8>,
+        phase: &mut DecodePhase,
+        limits: &DecoderLimits,
+    ) -> Result<bool, Error> {
+        let mut advanced = false;
+        while matches!(phase, DecodePhase::ChunkedTrailer) {
+            if let Some(pos) = find_line_from(buf, &mut self.line_scan_offset) {
+                if pos == 0 {
+                    buf.drain(..2);
+                    self.line_scan_offset = 0;
+                    *phase = DecodePhase::Complete;
+                    return Ok(true);
+                } else {
+                    // 行長制限チェック
+                    if pos > limits.max_header_line_size {
+                        return Err(Error::HeaderLineTooLong {
+                            size: pos,
+                            limit: limits.max_header_line_size,
+                        });
+                    }
+
+                    // 数制限チェック
+                    if self.trailer_count >= limits.max_headers_count {
+                        return Err(Error::TooManyHeaders {
+                            count: self.trailer_count + 1,
+                            limit: limits.max_headers_count,
+                        });
+                    }
+
+                    let line = if self.latin1_trailer_input && !buf[..pos].is_ascii() {
+                        buf[..pos].iter().copied().map(char::from).collect()
+                    } else {
+                        String::from_utf8(buf[..pos].to_vec())
+                            .map_err(|e| Error::InvalidData(alloc::format!("invalid UTF-8: {e}")))?
+                    };
+                    buf.drain(..pos + 2);
+                    self.line_scan_offset = 0;
+
+                    // 不正なトレーラー行はエラーにする
+                    let (name, value) = parse_header_line(&line)?;
+
+                    // RFC 9110 Section 6.5.1: framing / routing / authentication /
+                    // request modifiers / response controls / content format /
+                    // connection management のカテゴリに該当するフィールドは
+                    // trailer に置けない (`Trailer:` ヘッダーで申告されていても拒否)。
+                    if is_prohibited_trailer_field(&name) {
+                        return Err(Error::InvalidData(alloc::format!(
+                            "prohibited trailer field: {}",
+                            name
+                        )));
+                    }
+
+                    // RFC 9110 Section 6.5.1 ホワイトリスト方式:
+                    // sender は `Trailer:` ヘッダーで事前申告したフィールド名のみ
+                    // trailer-section に置ける (MUST NOT generate a trailer field
+                    // unless ... the sender knows the recipient will accept it)。
+                    // 受信側は申告外のフィールドを reject し、認証ヘッダー等の
+                    // 後付け注入による smuggling 経路を遮断する。
+                    let name_lower = name.to_ascii_lowercase();
+                    if !self.allow_undeclared_trailers
+                        && !self.declared_trailers.iter().any(|d| d == &name_lower)
+                    {
+                        return Err(Error::InvalidData(alloc::format!(
+                            "undeclared trailer field: {}",
+                            name
+                        )));
+                    }
+
+                    self.trailers
+                        .push((HeaderName::from_validated_bytes(name.into_bytes()), value));
+                    self.trailer_count += 1;
+                    advanced = true;
+                }
+            } else {
+                return Ok(advanced);
+            }
+        }
+        Ok(advanced)
+    }
+}
+
+/// Parse a chunk prefix (and the trailer section of the final chunk).
+pub fn decode_chunk_prefix(
+    data: &[u8],
+    after_data: bool,
+    limit: usize,
+    allow_undeclared_trailers: bool,
+) -> Result<Option<(usize, u64, Vec<(HeaderName, String)>)>, Error> {
+    let mut buffer = data[..data.len().min(limit)].to_vec();
+    let length = buffer.len();
+    let mut decoder = BodyDecoder::new();
+    decoder.allow_undeclared_trailers = allow_undeclared_trailers;
+    decoder.latin1_trailer_input = true;
+    let mut phase = DecodePhase::BodyChunkedSize;
+    let limits = DecoderLimits {
+        max_header_line_size: limit,
+        max_chunk_line_size: limit,
+        max_body_size: u64::MAX,
+        ..DecoderLimits::default()
+    };
+    if after_data {
+        phase = DecodePhase::BodyChunkedDataCrlf;
+        decoder.consume_body(&mut buffer, &mut phase, 0, &limits)?;
+        if phase == DecodePhase::BodyChunkedDataCrlf {
+            return Ok(None);
+        }
+    }
+    let progress = decoder.consume_body(&mut buffer, &mut phase, 0, &limits)?;
+    let used = length - buffer.len();
+    match (phase, progress) {
+        (DecodePhase::BodyChunkedData { remaining }, _) => Ok(Some((used, remaining, Vec::new()))),
+        (DecodePhase::Complete, BodyProgress::Complete { trailers }) => {
+            Ok(Some((used, 0, trailers)))
+        }
+        _ if data.len() < limit => Ok(None),
+        _ => Err(Error::InvalidData("chunk framing is too large".into())),
+    }
+}
+
+/// ヘッダーから `Trailer:` フィールドで申告された名前リストを抽出する
+///
+/// RFC 9110 Section 6.5.1 のホワイトリスト方式 trailer 受理判定で利用する。
+/// 申告された名前は ASCII 小文字化して返す (受信した trailer 名との比較は
+/// case-insensitive 比較のため)。
+///
+/// `Trailer:` ヘッダーは複数行あり得る。各行はカンマ区切りトークンリスト。
+/// 空要素は RFC 9110 Section 5.6.1.2 に従い無視する。
+pub(crate) fn collect_declared_trailers(headers: &[(HeaderName, String)]) -> Vec<String> {
+    let mut declared = Vec::new();
+    for (name, value) in headers {
+        if name != "Trailer" {
+            continue;
+        }
+        for token in value.split(',') {
+            // RFC 9110 Section 5.6.3 OWS = *( SP / HTAB ) に準拠して SP / HTAB のみ除去する。
+            // str::trim() は Unicode 空白 (NBSP / U+2028 等) を除去してしまい、前段プロキシ
+            // との解釈不一致による HTTP Request Smuggling (CWE-444) の足場となる。
+            let token = trim_ows(token);
+            if token.is_empty() {
+                continue;
+            }
+            declared.push(token.to_ascii_lowercase());
+        }
+    }
+    declared
+}
+
+/// chunk-ext の ABNF を検証する (RFC 9112 Section 7.1.1)
+///
+/// chunk-ext      = *( BWS ";" BWS chunk-ext-name [ BWS "=" BWS chunk-ext-val ] )
+/// chunk-ext-name = token
+/// chunk-ext-val  = token / quoted-string
+/// quoted-string  = DQUOTE *( qdtext / quoted-pair ) DQUOTE
+/// qdtext         = HTAB / SP / %x21 / %x23-5B / %x5D-7E / obs-text
+/// quoted-pair    = "\" ( HTAB / SP / VCHAR / obs-text )
+/// obs-text       = %x80-FF
+///
+/// 入力は ";" で始まるバイト列 (セミコロン以降のチャンク行)
+fn validate_chunk_ext(ext: &[u8]) -> Result<(), Error> {
+    let mut i = 0;
+
+    while i < ext.len() {
+        // BWS をスキップ
+        i = skip_bws(ext, i);
+        if i >= ext.len() {
+            break;
+        }
+
+        // ";" を期待
+        if ext[i] != b';' {
+            return Err(Error::InvalidData(
+                "invalid chunk-ext: expected ';'".to_string(),
+            ));
+        }
+        i += 1;
+
+        // BWS をスキップ
+        i = skip_bws(ext, i);
+
+        // chunk-ext-name = token (1*tchar)
+        let name_start = i;
+        while i < ext.len() && is_token_char(ext[i]) {
+            i += 1;
+        }
+        if i == name_start {
+            return Err(Error::InvalidData(
+                "invalid chunk-ext: empty or invalid name".to_string(),
+            ));
+        }
+
+        // BWS をスキップ
+        i = skip_bws(ext, i);
+
+        // "=" があれば chunk-ext-val を解析
+        if i < ext.len() && ext[i] == b'=' {
+            i += 1;
+
+            // BWS をスキップ
+            i = skip_bws(ext, i);
+
+            if i >= ext.len() {
+                return Err(Error::InvalidData(
+                    "invalid chunk-ext: missing value after '='".to_string(),
+                ));
+            }
+
+            if ext[i] == b'"' {
+                // quoted-string
+                i = parse_quoted_string(ext, i)?;
+            } else {
+                // token
+                let val_start = i;
+                while i < ext.len() && is_token_char(ext[i]) {
+                    i += 1;
+                }
+                if i == val_start {
+                    return Err(Error::InvalidData(
+                        "invalid chunk-ext: empty or invalid value".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// BWS (Bad WhiteSpace) をスキップ (RFC 9110 Section 5.6.3)
+///
+/// BWS = OWS = *( SP / HTAB )
+fn skip_bws(data: &[u8], mut pos: usize) -> usize {
+    while pos < data.len() && (data[pos] == b' ' || data[pos] == b'\t') {
+        pos += 1;
+    }
+    pos
+}
+
+/// quoted-string をパースして終了位置を返す (RFC 9110 Section 5.6.4)
+///
+/// quoted-string = DQUOTE *( qdtext / quoted-pair ) DQUOTE
+/// qdtext        = HTAB / SP / %x21 / %x23-5B / %x5D-7E / obs-text
+/// quoted-pair   = "\" ( HTAB / SP / VCHAR / obs-text )
+fn parse_quoted_string(data: &[u8], start: usize) -> Result<usize, Error> {
+    debug_assert_eq!(data[start], b'"');
+    let mut i = start + 1;
+
+    while i < data.len() {
+        let b = data[i];
+        if b == b'"' {
+            return Ok(i + 1);
+        }
+        if b == b'\\' {
+            // quoted-pair
+            i += 1;
+            if i >= data.len() {
+                return Err(Error::InvalidData(
+                    "invalid chunk-ext: incomplete quoted-pair".to_string(),
+                ));
+            }
+            let escaped = data[i];
+            // HTAB / SP / VCHAR / obs-text
+            if escaped == b'\t'
+                || escaped == b' '
+                || (0x21..=0x7E).contains(&escaped)
+                || escaped >= 0x80
+            {
+                i += 1;
+            } else {
+                return Err(Error::InvalidData(
+                    "invalid chunk-ext: invalid quoted-pair character".to_string(),
+                ));
+            }
+        } else if is_qdtext(b) {
+            i += 1;
+        } else {
+            return Err(Error::InvalidData(
+                "invalid chunk-ext: invalid character in quoted-string".to_string(),
+            ));
+        }
+    }
+
+    Err(Error::InvalidData(
+        "invalid chunk-ext: unterminated quoted-string".to_string(),
+    ))
+}
+
+/// qdtext か確認 (RFC 9110 Section 5.6.4)
+///
+/// qdtext = HTAB / SP / %x21 / %x23-5B / %x5D-7E / obs-text
+fn is_qdtext(b: u8) -> bool {
+    b == b'\t'
+        || b == b' '
+        || b == 0x21
+        || (0x23..=0x5B).contains(&b)
+        || (0x5D..=0x7E).contains(&b)
+        || b >= 0x80
+}
+
+/// CRLF で終わる行を探す
+/// CRLF を前回の走査位置から探す。
+///
+/// `offset` は次回の走査開始位置 (絶対オフセット) を保持する。
+/// 見つかった場合は `offset` を 0 に戻す (呼び出し側が先頭行を drain するため)。
+/// 見つからなかった場合は、次回の部分一致に備えてバッファ末尾の 1 バイトを
+/// 含む位置まで進める。
+pub(crate) fn find_line_from(buf: &[u8], offset: &mut usize) -> Option<usize> {
+    let start = (*offset).min(buf.len());
+    if start >= buf.len() {
+        *offset = buf.len().saturating_sub(1);
+        return None;
+    }
+    let found = buf[start..]
+        .windows(2)
+        .position(|w| w == b"\r\n")
+        .map(|p| start + p);
+    if found.is_some() {
+        *offset = 0;
+    } else {
+        *offset = buf.len().saturating_sub(1);
+    }
+    found
+}
+
+/// ヘッダー行をパース
+///
+/// # RFC 非準拠
+///
+/// 現在の実装ではヘッダー行を UTF-8 として解釈しており、obs-text (0x80-0xFF) を
+/// バイト列として扱っていない。RFC 9110 Section 5.5 では obs-text は任意のバイト列
+/// として定義されているが、本実装では UTF-8 として解釈するため、不正な UTF-8
+/// シーケンスを含むヘッダー行は拒否される。現時点ではこの制限を維持する。
+pub(crate) fn parse_header_line(line: &str) -> Result<(String, String), Error> {
+    if line.starts_with(' ') || line.starts_with('\t') {
+        return Err(Error::InvalidData(
+            "invalid header line: obs-fold".to_string(),
+        ));
+    }
+    if line.contains('\r') || line.contains('\n') {
+        return Err(Error::InvalidData(
+            "invalid header line: contains CR/LF".to_string(),
+        ));
+    }
+
+    let (name, value) = line
+        .split_once(':')
+        .ok_or_else(|| Error::InvalidData("invalid header line: missing colon".to_string()))?;
+    if name.is_empty() {
+        return Err(Error::InvalidData(
+            "invalid header line: empty name".to_string(),
+        ));
+    }
+    if name != name.trim() || name.bytes().any(|b| b == b' ' || b == b'\t') {
+        return Err(Error::InvalidData(
+            "invalid header line: invalid name whitespace".to_string(),
+        ));
+    }
+    if !is_valid_header_name(name) {
+        return Err(Error::InvalidData(
+            "invalid header line: invalid name".to_string(),
+        ));
+    }
+
+    // ヘッダー値の OWS を除去 (RFC 9110 Section 5.5: OWS = *( SP / HTAB ))
+    let trimmed_value = trim_ows(value);
+    if !is_valid_field_value(trimmed_value) {
+        return Err(Error::InvalidData(
+            "invalid header line: invalid value (contains control characters)".to_string(),
+        ));
+    }
+
+    Ok((name.to_string(), trimmed_value.to_string()))
+}
+
+/// request-target の形式を判定
+///
+/// RFC 9112 Section 3.2:
+/// - origin-form: "/" で始まる (absolute-path [ "?" query ])
+/// - absolute-form: スキーム付き URI
+/// - authority-form: host:port (CONNECT 用)
+/// - asterisk-form: "*"
+pub(crate) fn parse_request_target_form(target: &str) -> Result<RequestTargetForm, Error> {
+    if target.is_empty() {
+        return Err(Error::InvalidData(
+            "invalid request-target: empty".to_string(),
+        ));
+    }
+
+    // asterisk-form: "*"
+    if target == "*" {
+        return Ok(RequestTargetForm::Asterisk);
+    }
+
+    // origin-form: "/" で始まる
+    if target.starts_with('/') {
+        return validate_origin_form(target).map(|()| RequestTargetForm::Origin);
+    }
+
+    // absolute-form: "://" を含む場合は明確に absolute-form
+    if target.contains("://") {
+        return validate_absolute_form(target);
+    }
+
+    // authority-form: host:port (CONNECT 用)
+    // authority-form を先に試す (host:port は scheme:hier-part と文法的に曖昧なため)
+    if validate_authority_form(target).is_ok() {
+        return Ok(RequestTargetForm::Authority);
+    }
+
+    // absolute-form: "://" を含まない absolute-URI (例: urn:isbn:0451450523)
+    if let Some(_scheme_len) = detect_scheme(target) {
+        return validate_absolute_form(target);
+    }
+
+    Err(Error::InvalidData(
+        "invalid request-target: unrecognized form".to_string(),
+    ))
+}
+
+/// absolute-form の検証
+///
+/// RFC 3986: absolute-URI = scheme ":" hier-part [ "?" query ]
+fn validate_absolute_form(target: &str) -> Result<RequestTargetForm, Error> {
+    let scheme_len = detect_scheme(target)
+        .ok_or_else(|| Error::InvalidData("invalid request-target: invalid scheme".to_string()))?;
+    let scheme = &target[..scheme_len];
+    // スキームの検証
+    if !scheme
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic())
+    {
+        return Err(Error::InvalidData(
+            "invalid request-target: invalid scheme".to_string(),
+        ));
+    }
+    for c in scheme.chars().skip(1) {
+        if !c.is_ascii_alphanumeric() && c != '+' && c != '-' && c != '.' {
+            return Err(Error::InvalidData(
+                "invalid request-target: invalid scheme".to_string(),
+            ));
+        }
+    }
+    // absolute-URI にフラグメントは含まれない (RFC 3986)
+    if target.contains('#') {
+        return Err(Error::InvalidData(
+            "invalid request-target: fragment not allowed".to_string(),
+        ));
+    }
+    // IPv6 リテラルの括弧対応を検証 (RFC 3986 Section 3.2.2)
+    validate_ipv6_brackets(target)?;
+    // scheme ":" 以降の URI 文字検証 (RFC 3986)
+    let rest = &target[scheme_len + 1..];
+    validate_absolute_uri_parts(rest)?;
+
+    // RFC 9110 Section 4.2.1/4.2.2: http/https URI の検証
+    // http-URI  = "http"  "://" authority path-abempty [ "?" query ]
+    // https-URI = "https" "://" authority path-abempty [ "?" query ]
+    let scheme_lower = scheme.to_ascii_lowercase();
+    if scheme_lower == "http" || scheme_lower == "https" {
+        let Some(after_slashes) = rest.strip_prefix("//") else {
+            return Err(Error::InvalidData(
+                "http/https URI must contain \"://\" (RFC 9110 Section 4.2)".to_string(),
+            ));
+        };
+        let authority_end = after_slashes
+            .find(['/', '?'])
+            .unwrap_or(after_slashes.len());
+        let authority = &after_slashes[..authority_end];
+
+        // RFC 9110 Section 4.2.4: http/https URI の userinfo を拒否する (SHOULD)
+        if authority.contains('@') {
+            return Err(Error::InvalidData(
+                "userinfo not allowed in http/https URI (RFC 9110 Section 4.2.4)".to_string(),
+            ));
+        }
+
+        // RFC 9110 Section 4.2.1/4.2.2: 空 host を拒否する (MUST)
+        if authority.is_empty() || authority.starts_with(':') {
+            return Err(Error::InvalidData(
+                "empty host identifier in http/https URI (RFC 9110 Section 4.2)".to_string(),
+            ));
+        }
+
+        // RFC 3986 Section 3.2.2 の authority 構文を検証する。
+        // 文字種検証だけでは port の数字性、複数コロン、入れ子の角括弧を
+        // 検出できないため、Host::parse で host:port を厳格に検証する。
+        // userinfo は上で拒否済みなので、authority は host:port のみ。
+        Host::parse(authority)
+            .map_err(|_| Error::InvalidData("invalid authority in http/https URI".to_string()))?;
+    }
+
+    Ok(RequestTargetForm::Absolute)
+}
+
+/// IPv6 リテラルの括弧対応を検証
+///
+/// RFC 3986 Section 3.2.2:
+/// IP-literal = "[" ( IPv6address / IPvFuture ) "]"
+///
+/// "[" があれば対応する "]" が必要
+fn validate_ipv6_brackets(target: &str) -> Result<(), Error> {
+    let open_count = target.chars().filter(|&c| c == '[').count();
+    let close_count = target.chars().filter(|&c| c == ']').count();
+
+    if open_count != close_count {
+        return Err(Error::InvalidData(
+            "invalid request-target: unmatched IPv6 brackets".to_string(),
+        ));
+    }
+
+    // "[" の後に "]" があることを確認 (順序チェック)
+    let mut depth = 0i32;
+    for c in target.chars() {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth < 0 {
+                    return Err(Error::InvalidData(
+                        "invalid request-target: unmatched IPv6 brackets".to_string(),
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    Ok(())
+}
+
+/// absolute-URI の hier-part と query の文字を検証する
+///
+/// RFC 3986: absolute-URI = scheme ":" hier-part [ "?" query ]
+/// hier-part = "//" authority path-abempty / path-absolute / path-rootless / path-empty
+///
+/// authority 部分では "[" / "]" を IPv6 リテラル用に許可する
+/// path/query 部分では pchar + "/" + "?" のみを許可する
+fn validate_absolute_uri_parts(rest: &str) -> Result<(), Error> {
+    // "//" で始まる場合は authority + path-abempty
+    let path_start = if let Some(after_slashes) = rest.strip_prefix("//") {
+        let authority_len = after_slashes
+            .find(['/', '?'])
+            .unwrap_or(after_slashes.len());
+        validate_authority_chars(&after_slashes[..authority_len])?;
+        authority_len + 2
+    } else {
+        0
+    };
+
+    let rest = &rest[path_start..];
+
+    // "?" でパスとクエリを分割
+    let (path, query) = if let Some(pos) = rest.find('?') {
+        (&rest[..pos], Some(&rest[pos + 1..]))
+    } else {
+        (rest, None)
+    };
+
+    if !path.is_empty() {
+        validate_path_chars(path)?;
+    }
+    if let Some(q) = query {
+        validate_query_chars(q)?;
+    }
+
+    Ok(())
+}
+
+/// authority 部分の文字検証 (RFC 3986 Section 3.2)
+///
+/// authority = [ userinfo "@" ] host [ ":" port ]
+/// "[" / "]" は IP-literal 用に許可する
+fn validate_authority_chars(authority: &str) -> Result<(), Error> {
+    let bytes = authority.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return Err(Error::InvalidData(
+                    "invalid authority: invalid percent-encoding".to_string(),
+                ));
+            }
+            i += 3;
+        } else if is_unreserved_byte(b)
+            || is_sub_delim_byte(b)
+            || b == b':'
+            || b == b'@'
+            || b == b'['
+            || b == b']'
+        {
+            i += 1;
+        } else {
+            return Err(Error::InvalidData(alloc::format!(
+                "invalid authority: illegal character 0x{:02X}",
+                b
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// origin-form の検証
+///
+/// RFC 9112 Section 3.2.1:
+/// origin-form = absolute-path [ "?" query ]
+fn validate_origin_form(target: &str) -> Result<(), Error> {
+    if !target.starts_with('/') {
+        return Err(Error::InvalidData(
+            "invalid origin-form: must start with '/'".to_string(),
+        ));
+    }
+
+    // フラグメントは request-target に含まれない
+    if target.contains('#') {
+        return Err(Error::InvalidData(
+            "invalid request-target: fragment not allowed".to_string(),
+        ));
+    }
+
+    // "?" でパスとクエリを分割
+    let (path, query) = if let Some(pos) = target.find('?') {
+        (&target[..pos], Some(&target[pos + 1..]))
+    } else {
+        (target, None)
+    };
+
+    // パスの検証 (RFC 3986 pchar + "/")
+    validate_path_chars(path)?;
+
+    // クエリの検証 (RFC 3986 query)
+    if let Some(q) = query {
+        validate_query_chars(q)?;
+    }
+
+    Ok(())
+}
+
+/// パス文字の検証 (RFC 3986 Section 3.3)
+fn validate_path_chars(path: &str) -> Result<(), Error> {
+    let bytes = path.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            // パーセントエンコーディング検証
+            if i + 2 >= bytes.len() {
+                return Err(Error::InvalidData(
+                    "invalid path: incomplete percent-encoding".to_string(),
+                ));
+            }
+            if !bytes[i + 1].is_ascii_hexdigit() || !bytes[i + 2].is_ascii_hexdigit() {
+                return Err(Error::InvalidData(
+                    "invalid path: invalid percent-encoding".to_string(),
+                ));
+            }
+            i += 3;
+        } else if is_pchar_or_slash(b) {
+            i += 1;
+        } else {
+            return Err(Error::InvalidData(alloc::format!(
+                "invalid path: illegal character 0x{:02X}",
+                b
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// クエリ文字の検証 (RFC 3986 Section 3.4)
+fn validate_query_chars(query: &str) -> Result<(), Error> {
+    let bytes = query.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%' {
+            // パーセントエンコーディング検証
+            if i + 2 >= bytes.len() {
+                return Err(Error::InvalidData(
+                    "invalid query: incomplete percent-encoding".to_string(),
+                ));
+            }
+            if !bytes[i + 1].is_ascii_hexdigit() || !bytes[i + 2].is_ascii_hexdigit() {
+                return Err(Error::InvalidData(
+                    "invalid query: invalid percent-encoding".to_string(),
+                ));
+            }
+            i += 3;
+        } else if is_query_char(b) {
+            i += 1;
+        } else {
+            return Err(Error::InvalidData(alloc::format!(
+                "invalid query: illegal character 0x{:02X}",
+                b
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// authority-form の検証
+///
+/// RFC 9112 Section 3.2.3:
+/// authority-form = uri-host ":" port
+/// CONNECT メソッドでのみ使用
+fn validate_authority_form(target: &str) -> Result<(), Error> {
+    // ポートは必須
+    let colon_pos = target
+        .rfind(':')
+        .ok_or_else(|| Error::InvalidData("invalid authority-form: missing port".to_string()))?;
+
+    let host = &target[..colon_pos];
+    let port_str = &target[colon_pos + 1..];
+
+    // ホストが空でないこと
+    if host.is_empty() {
+        return Err(Error::InvalidData(
+            "invalid authority-form: empty host".to_string(),
+        ));
+    }
+
+    // ポートの検証
+    if port_str.is_empty() {
+        return Err(Error::InvalidData(
+            "invalid authority-form: empty port".to_string(),
+        ));
+    }
+    if !port_str.chars().all(|c| c.is_ascii_digit()) {
+        return Err(Error::InvalidData(
+            "invalid authority-form: port must be numeric".to_string(),
+        ));
+    }
+    let _port: u16 = port_str
+        .parse()
+        .map_err(|_| Error::InvalidData("invalid authority-form: port out of range".to_string()))?;
+
+    // Host パーサで host を検証
+    crate::host::Host::parse(host)
+        .map_err(|_| Error::InvalidData("invalid authority-form: invalid host".to_string()))?;
+
+    Ok(())
+}
+
+/// メソッドと request-target 形式の組み合わせ検証
+///
+/// RFC 9112 Section 3.2:
+/// - CONNECT: authority-form のみ
+/// - OPTIONS: asterisk-form または origin-form/absolute-form
+/// - その他: origin-form または absolute-form
+pub(crate) fn validate_request_target_for_method(
+    method: &str,
+    form: &RequestTargetForm,
+) -> Result<(), Error> {
+    match method {
+        "CONNECT" => {
+            if *form != RequestTargetForm::Authority {
+                return Err(Error::InvalidData(
+                    "CONNECT method requires authority-form request-target".to_string(),
+                ));
+            }
+        }
+        "OPTIONS" => {
+            // OPTIONS は asterisk-form, origin-form, absolute-form を許可
+            if *form == RequestTargetForm::Authority {
+                return Err(Error::InvalidData(
+                    "OPTIONS method does not allow authority-form request-target".to_string(),
+                ));
+            }
+        }
+        _ => {
+            // その他のメソッドは origin-form または absolute-form のみ
+            match form {
+                RequestTargetForm::Origin | RequestTargetForm::Absolute => {}
+                RequestTargetForm::Authority => {
+                    return Err(Error::InvalidData(alloc::format!(
+                        "{} method does not allow authority-form request-target",
+                        method
+                    )));
+                }
+                RequestTargetForm::Asterisk => {
+                    return Err(Error::InvalidData(alloc::format!(
+                        "{} method does not allow asterisk-form request-target",
+                        method
+                    )));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Transfer-Encoding 解析結果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TransferEncodingResult {
+    /// Transfer-Encoding なし
+    None,
+    /// chunked が最後 (chunked フレーミング)
+    Chunked,
+    /// chunked がないか最後でない (レスポンス: close-delimited)
+    Other,
+}
+
+/// Transfer-Encoding ヘッダーを解析 (リクエスト用)
+///
+/// RFC 9112 Section 6.3 item 4: リクエストでは chunked 以外のエンコーディングを
+/// サーバーがサポートしているか不明なため、chunked のみ許可する
+///
+/// - chunked のみ → Ok(true)
+/// - chunked 以外がある → Err (RFC: 400 Bad Request)
+/// - Transfer-Encoding なし → Ok(false)
+pub(crate) fn parse_transfer_encoding_for_request(
+    headers: &[(HeaderName, String)],
+) -> Result<bool, Error> {
+    let mut chunked_count = 0;
+
+    for (name, value) in headers {
+        if name == "Transfer-Encoding" {
+            for token in value.split(',') {
+                // RFC 9110 Section 5.6.3 OWS = *( SP / HTAB ) に準拠して SP / HTAB のみ除去する。
+                // str::trim() は Unicode 空白 (NBSP / U+2028 等) を除去してしまい、前段プロキシ
+                // との解釈不一致による HTTP Request Smuggling (CWE-444) の足場となる。
+                let token = trim_ows(token);
+                // RFC 9110 Section 5.6.1.2: 受信者は空リスト要素を無視する (MUST)
+                if token.is_empty() {
+                    continue;
+                }
+
+                // RFC 9112 Section 7.1: chunked のパラメータは定義されていない
+                let base_coding = trim_ows(token.split(';').next().unwrap_or(token));
+                // RFC 9110 Section 10.1.4: transfer-coding = token
+                if !is_valid_token(base_coding) {
+                    return Err(Error::InvalidData(
+                        "invalid Transfer-Encoding: not a valid token".to_string(),
+                    ));
+                }
+                if base_coding.eq_ignore_ascii_case("chunked") {
+                    if token.contains(';') {
+                        return Err(Error::InvalidData(
+                            "invalid Transfer-Encoding: chunked does not accept parameters (RFC 9112 Section 7.1)".to_string(),
+                        ));
+                    }
+                    chunked_count += 1;
+                    if chunked_count > 1 {
+                        return Err(Error::InvalidData(
+                            "invalid Transfer-Encoding: duplicate chunked".to_string(),
+                        ));
+                    }
+                } else {
+                    // リクエストでは chunked 以外のエンコーディングはサポートしない
+                    return Err(Error::InvalidData(
+                        "invalid Transfer-Encoding: unsupported coding".to_string(),
+                    ));
+                }
+            }
+        }
+    }
+
+    Ok(chunked_count == 1)
+}
+
+/// Transfer-Encoding ヘッダーを解析 (レスポンス用)
+///
+/// RFC 9112 Section 6.1:
+/// - chunked が最後のエンコーディング → Chunked (chunked フレーミング)
+/// - chunked がないか最後でない → Other (close-delimited)
+/// - Transfer-Encoding なし → None
+pub(crate) fn parse_transfer_encoding_for_response(
+    headers: &[(HeaderName, String)],
+) -> Result<TransferEncodingResult, Error> {
+    // すべての Transfer-Encoding ヘッダーを連結してトークンリストを作成
+    let mut all_tokens: Vec<String> = Vec::new();
+    let mut chunked_count = 0;
+
+    for (name, value) in headers {
+        if name == "Transfer-Encoding" {
+            for token in value.split(',') {
+                // RFC 9110 Section 5.6.3 OWS = *( SP / HTAB ) に準拠して SP / HTAB のみ除去する。
+                // str::trim() は Unicode 空白 (NBSP / U+2028 等) を除去してしまい、前段プロキシ
+                // との解釈不一致による HTTP Request Smuggling (CWE-444) の足場となる。
+                let token = trim_ows(token);
+                // RFC 9110 Section 5.6.1.2: 受信者は空リスト要素を無視する (MUST)
+                if token.is_empty() {
+                    continue;
+                }
+
+                // RFC 9112 Section 7.1: chunked のパラメータは定義されていない
+                let base_coding = trim_ows(token.split(';').next().unwrap_or(token));
+                // RFC 9110 Section 10.1.4: transfer-coding = token
+                if !is_valid_token(base_coding) {
+                    return Err(Error::InvalidData(
+                        "invalid Transfer-Encoding: not a valid token".to_string(),
+                    ));
+                }
+                if base_coding.eq_ignore_ascii_case("chunked") {
+                    if token.contains(';') {
+                        return Err(Error::InvalidData(
+                            "invalid Transfer-Encoding: chunked does not accept parameters (RFC 9112 Section 7.1)".to_string(),
+                        ));
+                    }
+                    chunked_count += 1;
+                    if chunked_count > 1 {
+                        return Err(Error::InvalidData(
+                            "invalid Transfer-Encoding: duplicate chunked".to_string(),
+                        ));
+                    }
+                }
+                all_tokens.push(base_coding.to_ascii_lowercase());
+            }
+        }
+    }
+
+    if all_tokens.is_empty() {
+        return Ok(TransferEncodingResult::None);
+    }
+
+    // RFC 9112 Section 6.3: chunked が最後の場合のみ chunked フレーミング
+    if all_tokens.last().map(|s| s.as_str()) == Some("chunked") {
+        Ok(TransferEncodingResult::Chunked)
+    } else {
+        // chunked がないか最後でない場合は close-delimited
+        Ok(TransferEncodingResult::Other)
+    }
+}
+
+/// Content-Length ヘッダーを解析
+pub(crate) fn parse_content_length(headers: &[(HeaderName, String)]) -> Result<Option<u64>, Error> {
+    let mut value: Option<u64> = None;
+    for (name, raw_value) in headers {
+        if name == "Content-Length" {
+            let parsed = parse_content_length_value(raw_value)?;
+            if let Some(prev) = value {
+                if prev != parsed {
+                    return Err(Error::InvalidData(
+                        "invalid Content-Length: mismatched values".to_string(),
+                    ));
+                }
+            } else {
+                value = Some(parsed);
+            }
+        }
+    }
+    Ok(value)
+}
+
+/// Content-Length 値をパース
+///
+/// RFC 9110 Section 8.6: Content-Length はカンマ区切りで複数値を持てる
+/// すべての値が同一でなければならない
+fn parse_content_length_value(input: &str) -> Result<u64, Error> {
+    let mut result: Option<u64> = None;
+
+    for part in input.split(',') {
+        let part = trim_ows(part);
+        if part.is_empty() {
+            // RFC 9110 Section 5.6.1.2: empty list element MUST be ignored
+            continue;
+        }
+        if !part.chars().all(|c| c.is_ascii_digit()) {
+            return Err(Error::InvalidData(
+                "invalid Content-Length: not a number".to_string(),
+            ));
+        }
+        let value = part
+            .parse::<u64>()
+            .map_err(|_| Error::InvalidData("invalid Content-Length: overflow".to_string()))?;
+
+        match result {
+            None => result = Some(value),
+            Some(prev) if prev != value => {
+                return Err(Error::InvalidData(
+                    "invalid Content-Length: mismatched values in list".to_string(),
+                ));
+            }
+            Some(_) => {} // 同じ値なので OK
+        }
+    }
+
+    result.ok_or_else(|| Error::InvalidData("invalid Content-Length: empty".to_string()))
+}
+
+/// リクエスト用: ボディヘッダー解決
+///
+/// RFC 9112 Section 6.3:
+/// - Transfer-Encoding と Content-Length の両方がある場合はエラー
+/// - リクエストでは chunked 以外の Transfer-Encoding は拒否
+pub(crate) fn resolve_body_headers_for_request(
+    headers: &[(HeaderName, String)],
+) -> Result<(bool, Option<u64>), Error> {
+    let transfer_encoding_chunked = parse_transfer_encoding_for_request(headers)?;
+    let content_length = parse_content_length(headers)?;
+
+    if transfer_encoding_chunked && content_length.is_some() {
+        return Err(Error::InvalidData(
+            "invalid message: both Transfer-Encoding and Content-Length".to_string(),
+        ));
+    }
+
+    Ok((transfer_encoding_chunked, content_length))
+}
+
+/// レスポンス用: ボディヘッダー解決
+///
+/// RFC 9112 Section 6.3 (3):
+/// > If a message is received with both a Transfer-Encoding and a
+/// > Content-Length header field, the Transfer-Encoding overrides the
+/// > Content-Length. Such a message might indicate an attempt to perform
+/// > request smuggling (Section 11.2) or response splitting (Section 11.1)
+/// > and ought to be handled as an error.
+///
+/// RFC 9112 Section 6.1:
+/// > the server MUST close the connection after responding to such a request
+/// > to avoid the potential attacks.
+///
+/// 両方が含まれるレスポンスは smuggling / response splitting (CWE-444 /
+/// CWE-113) の兆候として `Error::InvalidData` を返す。リクエスト経路
+/// (`resolve_body_headers_for_request`) と同じ扱いとし、呼出側に接続クローズ
+/// 判断の余地を渡す。
+///
+/// chunked が最後でない場合は close-delimited として扱う (TE のみ存在時)。
+pub(crate) fn resolve_body_headers_for_response(
+    headers: &[(HeaderName, String)],
+) -> Result<(TransferEncodingResult, Option<u64>), Error> {
+    let te_result = parse_transfer_encoding_for_response(headers)?;
+    let content_length = parse_content_length(headers)?;
+
+    if te_result != TransferEncodingResult::None && content_length.is_some() {
+        return Err(Error::InvalidData(
+            "invalid message: both Transfer-Encoding and Content-Length".to_string(),
+        ));
+    }
+
+    if te_result != TransferEncodingResult::None {
+        return Ok((te_result, None));
+    }
+
+    Ok((TransferEncodingResult::None, content_length))
+}
