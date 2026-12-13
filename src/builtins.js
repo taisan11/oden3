@@ -1568,11 +1568,14 @@
       for (const type of [Number, String, Boolean, BigInt, Symbol]) {
         if (a instanceof type && !Object.is(type.prototype.valueOf.call(a), type.prototype.valueOf.call(b))) return false;
       }
-      const keys = (object) => Reflect.ownKeys(object).filter((key) => Object.prototype.propertyIsEnumerable.call(object, key));
+      const elements = ArrayBuffer.isView(a);
+      const keys = (object) => Reflect.ownKeys(object).filter((key) =>
+        Object.prototype.propertyIsEnumerable.call(object, key) &&
+        !(elements && typeof key === 'string' && String(key >>> 0) === key && key >>> 0 < object.length));
       const left = keys(a);
-      const right = keys(b);
-      return left.length === right.length &&
-        left.every((key) => right.includes(key) && deepStrict(a[key], b[key], active));
+      const right = new Set(keys(b));
+      return left.length === right.size &&
+        left.every((key) => right.has(key) && deepStrict(a[key], b[key], active));
     } finally {
       active.delete(a);
     }

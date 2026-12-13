@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{
     Runtime,
-    host::{byte_array, bytes, string},
+    host::{byte_array, bytes, coded_error, string},
     js_string,
 };
 use std::{
@@ -96,9 +96,14 @@ struct PendingHandshake {
 }
 
 impl Net {
-    fn add_socket(&mut self, transport: TcpTransport) -> u32 {
+    fn allocate_id(&mut self) -> u32 {
         let id = self.next_id;
         self.next_id = id.wrapping_add(1);
+        id
+    }
+
+    fn add_socket(&mut self, transport: TcpTransport) -> u32 {
+        let id = self.allocate_id();
         self.sockets.insert(
             id,
             TcpHandle {
@@ -159,7 +164,7 @@ pub(crate) fn io_error_code(err: &io::Error) -> &'static str {
     }
 }
 
-fn net_error<'s>(
+pub(super) fn net_error<'s>(
     scope: &mut PinScope<'s, '_>,
     syscall: &str,
     err: &io::Error,
@@ -172,32 +177,51 @@ fn net_error<'s>(
         (Some(a), None) => format!("{syscall} {code} {a}"),
         _ => format!("{syscall} {code}"),
     };
-    let msg = js_string(scope, &message).try_into().ok()?;
-    let exception = v8::Exception::error(scope, msg);
-    let obj: Local<v8::Object> = exception.try_into().ok()?;
-    let ck = js_string(scope, "code");
-    let cv = js_string(scope, code);
-    obj.set(scope, ck, cv)?;
-    let ek = js_string(scope, "errno");
-    obj.set(scope, ek, cv)?;
-    let sk = js_string(scope, "syscall");
-    let sv = js_string(scope, syscall);
-    obj.set(scope, sk, sv)?;
-    if let Some(a) = address {
-        let ak = js_string(scope, "address");
-        let av = js_string(scope, a);
-        obj.set(scope, ak, av)?;
+    let mut properties = vec![("code", code), ("errno", code), ("syscall", syscall)];
+    if let Some(address) = address {
+        properties.push(("address", address));
     }
-    if let Some(p) = port {
-        let pk = js_string(scope, "port");
-        let pv = v8::Integer::new(scope, p as i32).into();
-        obj.set(scope, pk, pv)?;
+    let error = coded_error(scope, &message, &properties)?;
+    if let Some(port) = port {
+        let object = Local::<v8::Object>::try_from(error).ok()?;
+        let key = js_string(scope, "port");
+        let value = v8::Integer::new(scope, port.into()).into();
+        object.set(scope, key, value)?;
     }
-    Some(exception)
+    Some(error)
+}
+
+pub(super) fn throw_net_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    syscall: &str,
+    err: &io::Error,
+    address: Option<&str>,
+    port: Option<u16>,
+) -> Option<Local<'s, Value>> {
+    let error = net_error(scope, syscall, err, address, port)?;
+    scope.throw_exception(error);
+    None
 }
 
 fn family_str(addr: &SocketAddr) -> &'static str {
     if addr.is_ipv6() { "IPv6" } else { "IPv4" }
+}
+
+pub(super) fn address_info<'s>(
+    scope: &mut PinScope<'s, '_>,
+    addr: SocketAddr,
+) -> Option<Local<'s, v8::Object>> {
+    let object = v8::Object::new(scope);
+    let key = js_string(scope, "address");
+    let value = js_string(scope, &addr.ip().to_string());
+    object.set(scope, key, value)?;
+    let key = js_string(scope, "family");
+    let value = js_string(scope, family_str(&addr));
+    object.set(scope, key, value)?;
+    let key = js_string(scope, "port");
+    let value = v8::Integer::new_from_unsigned(scope, addr.port().into()).into();
+    object.set(scope, key, value)?;
+    Some(object)
 }
 
 fn make_conn_info<'s>(
@@ -260,9 +284,7 @@ pub fn dispatch<'s>(
                 Ok(ip) => ip,
                 Err(_) => {
                     let err = io::Error::new(io::ErrorKind::InvalidInput, "invalid ip");
-                    let exc = net_error(scope, "connect", &err, Some(&address), Some(port))?;
-                    scope.throw_exception(exc);
-                    return None;
+                    return throw_net_error(scope, "connect", &err, Some(&address), Some(port));
                 }
             };
             let target = SocketAddr::new(ip, port);
@@ -271,8 +293,7 @@ pub fn dispatch<'s>(
             let cancel = CancellationToken::new();
             let cancel_clone = cancel.clone();
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            let attempt_id = runtime.net.next_id;
-            runtime.net.next_id = attempt_id.wrapping_add(1);
+            let attempt_id = runtime.net.allocate_id();
             runtime.net.pending_connects.insert(attempt_id, cancel);
 
             let addr_copy = address.clone();
@@ -571,9 +592,7 @@ pub fn dispatch<'s>(
                 if op == "setKeepAlive" {
                     let _ = transport.set_keepalive(enabled, delay);
                 } else if let Err(err) = transport.set_nodelay(enabled) {
-                    let exc = net_error(scope, &op, &err, None, None)?;
-                    scope.throw_exception(exc);
-                    return None;
+                    return throw_net_error(scope, &op, &err, None, None);
                 }
             }
             Some(v8::undefined(scope).into())
@@ -622,9 +641,7 @@ pub fn dispatch<'s>(
                             io::ErrorKind::AddrNotAvailable,
                             "invalid listen address",
                         );
-                        let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
-                        scope.throw_exception(exc);
-                        return None;
+                        return throw_net_error(scope, "listen", &e, Some(&host), Some(port));
                     }
                 }
             };
@@ -641,9 +658,7 @@ pub fn dispatch<'s>(
             let (std_listener, local) = match bind {
                 Ok(l) => l,
                 Err(e) => {
-                    let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
-                    scope.throw_exception(exc);
-                    return None;
+                    return throw_net_error(scope, "listen", &e, Some(&host), Some(port));
                 }
             };
             let runtime = scope.get_slot_mut::<Runtime>()?;
@@ -652,13 +667,10 @@ pub fn dispatch<'s>(
             let listener = match socket::register(std_listener) {
                 Ok(l) => l,
                 Err(e) => {
-                    let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
-                    scope.throw_exception(exc);
-                    return None;
+                    return throw_net_error(scope, "listen", &e, Some(&host), Some(port));
                 }
             };
-            let id = runtime.net.next_id;
-            runtime.net.next_id = id.wrapping_add(1);
+            let id = runtime.net.allocate_id();
             runtime.net.servers.insert(
                 id,
                 TcpServerHandle {
@@ -669,20 +681,11 @@ pub fn dispatch<'s>(
                     tls,
                 },
             );
-            let obj = v8::Object::new(scope);
-            let k = js_string(scope, "id");
-            let v = v8::Integer::new_from_unsigned(scope, id).into();
-            obj.set(scope, k, v)?;
-            let ak = js_string(scope, "address");
-            let av = js_string(scope, &local.ip().to_string());
-            obj.set(scope, ak, av)?;
-            let fk = js_string(scope, "family");
-            let fv = js_string(scope, family_str(&local));
-            obj.set(scope, fk, fv)?;
-            let pk = js_string(scope, "port");
-            let pv = v8::Integer::new_from_unsigned(scope, local.port() as u32).into();
-            obj.set(scope, pk, pv)?;
-            Some(obj.into())
+            let info = address_info(scope, local)?;
+            let key = js_string(scope, "id");
+            let value = v8::Integer::new_from_unsigned(scope, id).into();
+            info.set(scope, key, value)?;
+            Some(info.into())
         }
         "accept" => {
             let server_id = args.get(2).uint32_value(scope)?;

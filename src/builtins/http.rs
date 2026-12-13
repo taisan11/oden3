@@ -67,7 +67,7 @@ pub fn dispatch<'s>(
             let data = bytes(scope, args.get(2))?;
             let mut trailers = [httparse::EMPTY_HEADER; 100];
             match parse_chunk(&data, args.get(3).is_true(), HEAD_LIMIT, &mut trailers) {
-                Ok(Some((used, size, trailers))) if size <= (1 << 53) - 1 => {
+                Ok(Some((used, size, trailers))) if size < (1 << 53) => {
                     let used = v8::Integer::new_from_unsigned(scope, used as u32).into();
                     let size = v8::Number::new(scope, size as f64).into();
                     let trailers = headers(scope, trailers)?;

@@ -1,6 +1,9 @@
 use crate::{
     Runtime,
-    builtins::{net::io_error_code, socket::UdpTransport},
+    builtins::{
+        net::{address_info, net_error, throw_net_error},
+        socket::UdpTransport,
+    },
     host::{byte_array, bytes, string},
     js_string,
 };
@@ -66,41 +69,6 @@ impl UdpHandle {
     }
 }
 
-fn dgram_error<'s>(
-    scope: &mut PinScope<'s, '_>,
-    syscall: &str,
-    err: &io::Error,
-) -> Option<Local<'s, Value>> {
-    let code = io_error_code(err);
-    let message = format!("{syscall} {code}");
-    let msg = js_string(scope, &message).try_into().ok()?;
-    let exception = v8::Exception::error(scope, msg);
-    let obj: Local<v8::Object> = exception.try_into().ok()?;
-    let ck = js_string(scope, "code");
-    let cv = js_string(scope, code);
-    obj.set(scope, ck, cv)?;
-    let ek = js_string(scope, "errno");
-    obj.set(scope, ek, cv)?;
-    let sk = js_string(scope, "syscall");
-    let sv = js_string(scope, syscall);
-    obj.set(scope, sk, sv)?;
-    Some(exception)
-}
-
-fn addr_to_v8<'s>(scope: &mut PinScope<'s, '_>, addr: SocketAddr) -> Option<Local<'s, Value>> {
-    let obj = v8::Object::new(scope);
-    let ak = js_string(scope, "address");
-    let av = js_string(scope, &addr.ip().to_string());
-    obj.set(scope, ak, av)?;
-    let fk = js_string(scope, "family");
-    let fv = js_string(scope, if addr.is_ipv6() { "IPv6" } else { "IPv4" });
-    obj.set(scope, fk, fv)?;
-    let pk = js_string(scope, "port");
-    let pv = v8::Integer::new_from_unsigned(scope, addr.port() as u32).into();
-    obj.set(scope, pk, pv)?;
-    Some(obj.into())
-}
-
 #[cfg(unix)]
 fn find_ipv6_scope_id(addr: Ipv6Addr) -> u32 {
     let mut ifap: *mut libc::ifaddrs = std::ptr::null_mut();
@@ -127,7 +95,7 @@ fn find_ipv6_scope_id(addr: Ipv6Addr) -> u32 {
 
 fn parse_ipv6_iface_index(iface: Option<&str>, fallback_addr: Option<Ipv6Addr>) -> u32 {
     if let Some(s) = iface {
-        let name = s.split('%').last().unwrap_or(s);
+        let name = s.split('%').next_back().unwrap_or(s);
         if let Ok(index) = name.parse::<u32>() {
             return index;
         }
@@ -204,12 +172,10 @@ fn option_result<'s>(
     op: &str,
     result: io::Result<()>,
 ) -> Option<Local<'s, Value>> {
-    if let Err(err) = result {
-        let exc = dgram_error(scope, op, &err)?;
-        scope.throw_exception(exc);
-        return None;
+    match result {
+        Ok(()) => Some(v8::undefined(scope).into()),
+        Err(err) => throw_net_error(scope, op, &err, None, None),
     }
-    Some(v8::undefined(scope).into())
 }
 
 fn ensure_bound(
@@ -359,11 +325,7 @@ pub fn dispatch<'s>(
             let reuse_addr = args.get(3).is_true();
             let sock = match UdpTransport::open(family == 6, reuse_addr, args.get(4).is_true()) {
                 Ok(s) => s,
-                Err(e) => {
-                    let exc = dgram_error(scope, "socket", &e)?;
-                    scope.throw_exception(exc);
-                    return None;
-                }
+                Err(e) => return throw_net_error(scope, "socket", &e, None, None),
             };
             let runtime = scope.get_slot_mut::<Runtime>()?;
             let id = runtime.dgram.next_id;
@@ -396,9 +358,7 @@ pub fn dispatch<'s>(
                     Ok(ip) => ip,
                     Err(_) => {
                         let err = io::Error::new(io::ErrorKind::InvalidInput, "invalid address");
-                        let exc = dgram_error(scope, "bind", &err)?;
-                        scope.throw_exception(exc);
-                        return None;
+                        return throw_net_error(scope, "bind", &err, None, None);
                     }
                 },
                 _ => {
@@ -412,12 +372,8 @@ pub fn dispatch<'s>(
             match ensure_bound(runtime, id, Some(SocketAddr::new(ip, port)))
                 .and_then(|sock| sock.socket().local_addr())
             {
-                Ok(local) => addr_to_v8(scope, local),
-                Err(e) => {
-                    let exc = dgram_error(scope, "bind", &e)?;
-                    scope.throw_exception(exc);
-                    None
-                }
+                Ok(local) => Some(address_info(scope, local)?.into()),
+                Err(e) => throw_net_error(scope, "bind", &e, None, None),
             }
         }
         "connect" => {
@@ -428,9 +384,7 @@ pub fn dispatch<'s>(
                 Ok(ip) => ip,
                 Err(_) => {
                     let err = io::Error::new(io::ErrorKind::InvalidInput, "invalid address");
-                    let exc = dgram_error(scope, "connect", &err)?;
-                    scope.throw_exception(exc);
-                    return None;
+                    return throw_net_error(scope, "connect", &err, None, None);
                 }
             };
             let peer = SocketAddr::new(ip, port);
@@ -438,12 +392,8 @@ pub fn dispatch<'s>(
             let result = ensure_bound(runtime, id, None)
                 .and_then(|sock| SockRef::from(sock.socket()).connect(&peer.into()));
             match result {
-                Ok(()) => addr_to_v8(scope, peer),
-                Err(e) => {
-                    let exc = dgram_error(scope, "connect", &e)?;
-                    scope.throw_exception(exc);
-                    None
-                }
+                Ok(()) => Some(address_info(scope, peer)?.into()),
+                Err(e) => throw_net_error(scope, "connect", &e, None, None),
             }
         }
         "recv" => {
@@ -451,12 +401,12 @@ pub fn dispatch<'s>(
             let resolver = v8::PromiseResolver::new(scope)?;
             let global = Global::new(scope, resolver);
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            let Some(handle) = runtime.dgram.sockets.get(&id) else {
-                let null_val = v8::null(scope).into();
-                resolver.resolve(scope, null_val)?;
-                return Some(resolver.get_promise(scope).into());
-            };
-            let Some(UdpState::Bound(sock)) = handle.state.as_ref() else {
+            let Some((handle, Some(UdpState::Bound(sock)))) = runtime
+                .dgram
+                .sockets
+                .get(&id)
+                .map(|handle| (handle, handle.state.as_ref()))
+            else {
                 let null_val = v8::null(scope).into();
                 resolver.resolve(scope, null_val)?;
                 return Some(resolver.get_promise(scope).into());
@@ -478,8 +428,7 @@ pub fn dispatch<'s>(
                     Ok(Some(packets)) => {
                         let array = v8::Array::new(scope, packets.len() as i32);
                         for (index, (data, peer)) in packets.into_iter().enumerate() {
-                            let obj =
-                                Local::<v8::Object>::try_from(addr_to_v8(scope, peer)?).ok()?;
+                            let obj = address_info(scope, peer)?;
                             let size = data.len() as u32;
                             let dk = js_string(scope, "data");
                             let dv = byte_array(scope, data)?;
@@ -492,7 +441,7 @@ pub fn dispatch<'s>(
                         Some(Ok(array.into()))
                     }
                     Ok(None) => Some(Ok(v8::null(scope).into())),
-                    Err(e) => Some(Err(dgram_error(scope, "recv", &e)?)),
+                    Err(e) => Some(Err(net_error(scope, "recv", &e, None, None)?)),
                 },
             );
             if let Some(handle) = scope.get_slot_mut::<Runtime>()?.dgram.sockets.get_mut(&id) {
@@ -511,7 +460,7 @@ pub fn dispatch<'s>(
             let sock = match ensure_bound(runtime, id, None) {
                 Ok(v) => v,
                 Err(e) => {
-                    let exc = dgram_error(scope, "send", &e)?;
+                    let exc = net_error(scope, "send", &e, None, None)?;
                     resolver.reject(scope, exc)?;
                     return Some(resolver.get_promise(scope).into());
                 }
@@ -521,7 +470,7 @@ pub fn dispatch<'s>(
                     Ok(ip) => Some(SocketAddr::new(ip, port)),
                     Err(_) => {
                         let err = io::Error::new(io::ErrorKind::InvalidInput, "invalid address");
-                        let exc = dgram_error(scope, "send", &err)?;
+                        let exc = net_error(scope, "send", &err, None, None)?;
                         resolver.reject(scope, exc)?;
                         return Some(resolver.get_promise(scope).into());
                     }
@@ -540,7 +489,7 @@ pub fn dispatch<'s>(
                 },
                 |scope, result| match result {
                     Ok(n) => Some(Ok(v8::Integer::new_from_unsigned(scope, n as u32).into())),
-                    Err(e) => Some(Err(dgram_error(scope, "send", &e)?)),
+                    Err(e) => Some(Err(net_error(scope, "send", &e, None, None)?)),
                 },
             );
             Some(resolver.get_promise(scope).into())
@@ -550,17 +499,11 @@ pub fn dispatch<'s>(
             let runtime = scope.get_slot::<Runtime>()?;
             let Some(handle) = runtime.dgram.sockets.get(&id) else {
                 let err = io::Error::new(io::ErrorKind::NotConnected, "closed");
-                let exc = dgram_error(scope, "getsockname", &err)?;
-                scope.throw_exception(exc);
-                return None;
+                return throw_net_error(scope, "getsockname", &err, None, None);
             };
             match handle.local_addr() {
-                Ok(addr) => addr_to_v8(scope, addr),
-                Err(e) => {
-                    let exc = dgram_error(scope, "getsockname", &e)?;
-                    scope.throw_exception(exc);
-                    None
-                }
+                Ok(addr) => Some(address_info(scope, addr)?.into()),
+                Err(e) => throw_net_error(scope, "getsockname", &e, None, None),
             }
         }
         "close" => {
@@ -635,9 +578,7 @@ pub fn dispatch<'s>(
                 if let Err(e) =
                     set_ssm_membership(fd, handle.family, add, &source, &group, iface.as_deref())
                 {
-                    let exc = dgram_error(scope, &op, &e)?;
-                    scope.throw_exception(exc);
-                    return None;
+                    return throw_net_error(scope, &op, &e, None, None);
                 }
             }
             Some(v8::undefined(scope).into())

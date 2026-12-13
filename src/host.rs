@@ -613,6 +613,22 @@ pub(crate) fn byte_array<'s>(
     Some(v8::Uint8Array::new(scope, buffer, 0, len)?.into())
 }
 
+pub(crate) fn coded_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    message: &str,
+    properties: &[(&str, &str)],
+) -> Option<Local<'s, Value>> {
+    let message = v8::String::new(scope, message)?;
+    let error = v8::Exception::error(scope, message);
+    let object = Local::<v8::Object>::try_from(error).ok()?;
+    for &(key, value) in properties {
+        let key = js_string(scope, key);
+        let value = js_string(scope, value);
+        object.set(scope, key, value)?;
+    }
+    Some(error)
+}
+
 pub(crate) fn file_error<'s>(
     scope: &mut PinScope<'s, '_>,
     path: &str,

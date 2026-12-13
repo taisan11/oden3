@@ -66,13 +66,11 @@ where
     let _ = done_tx.send(());
     if timed_out {
         scope.cancel_terminate_execution();
-        let msg = v8::String::new(scope, &format!("Script execution timed out after {ms}ms"))?;
-        let err = v8::Exception::error(scope, msg);
-        if let Ok(obj) = Local::<v8::Object>::try_from(err) {
-            let code_key = js_string(scope, "code");
-            let code_val = js_string(scope, "ERR_SCRIPT_EXECUTION_TIMEOUT");
-            obj.set(scope, code_key, code_val);
-        }
+        let err = crate::host::coded_error(
+            scope,
+            &format!("Script execution timed out after {ms}ms"),
+            &[("code", "ERR_SCRIPT_EXECUTION_TIMEOUT")],
+        )?;
         scope.throw_exception(err);
         return None;
     }
