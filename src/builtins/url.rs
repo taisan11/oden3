@@ -1,6 +1,8 @@
 use super::{code_units, js_units, querystring};
 use crate::js_string;
 use ada_url::Url as WebUrl;
+use deno_core::cppgc::{GarbageCollected, make_cppgc_object, try_unwrap_cppgc_object};
+use std::cell::RefCell;
 use url::{Host, Url};
 use urlpattern::{
     RegexSyntax, UrlPatternOptions,
@@ -49,9 +51,17 @@ fn parse_url(input: &str, base: Option<&str>) -> Option<WebUrl> {
         .or_else(|| parse_idna_fallback(input, base))
 }
 
-fn parts<'s>(scope: &mut PinScope<'s, '_>, url: &WebUrl) -> Local<'s, Value> {
+struct UrlRecord(RefCell<WebUrl>);
+
+unsafe impl GarbageCollected for UrlRecord {}
+
+fn parts<'s>(
+    scope: &mut PinScope<'s, '_>,
+    url: &WebUrl,
+    record: Local<'s, Value>,
+) -> Local<'s, Value> {
     let origin = url.origin();
-    let fields = [
+    let mut fields = [
         url.href(),
         &origin,
         url.protocol(),
@@ -63,8 +73,54 @@ fn parts<'s>(scope: &mut PinScope<'s, '_>, url: &WebUrl) -> Local<'s, Value> {
         url.search(),
         url.hash(),
     ]
-    .map(|part| js_string(scope, part));
+    .map(|part| js_string(scope, part))
+    .to_vec();
+    fields.push(record);
     v8::Array::new_with_elements(scope, &fields).into()
+}
+
+fn set_url<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<Local<'s, Value>> {
+    let record = args.get(2);
+    let field = args.get(3).uint32_value(scope)?;
+    let value = args.get(4).to_string(scope)?.to_rust_string_lossy(scope);
+    let native = try_unwrap_cppgc_object::<UrlRecord>(scope, record)?;
+    // The local handle roots the URL record throughout the mutation.
+    let mut url = unsafe { native.as_ref() }.0.borrow_mut();
+    let result = match field {
+        0 => {
+            url.set_search(Some(&value));
+            Ok(())
+        }
+        1 => {
+            url.set_hash(Some(&value));
+            Ok(())
+        }
+        2 => url.set_pathname(Some(&value)),
+        3 => url.set_protocol(&value),
+        4 => url.set_username(Some(&value)),
+        5 => url.set_password(Some(&value)),
+        6 => url.set_hostname(Some(&value)),
+        7 => url.set_port(Some(&value)),
+        8 => url.set_host(Some(&value)),
+        _ => return None,
+    };
+    if result.is_err() && matches!(field, 6 | 8) && has_idna_input(&value) {
+        let fallback = Url::parse(url.href()).ok().and_then(|mut parsed| {
+            if field == 6 {
+                url::quirks::set_hostname(&mut parsed, &value).ok()?;
+            } else {
+                url::quirks::set_host(&mut parsed, &value).ok()?;
+            }
+            parse_idna_url(&parsed)
+        });
+        if let Some(fallback) = fallback {
+            *url = fallback;
+        }
+    }
+    Some(parts(scope, &url, record))
 }
 
 struct PatternRegexp {
@@ -271,6 +327,9 @@ pub fn dispatch<'s>(
     if op == 8 || op == 9 {
         return pattern(scope, args, op == 8);
     }
+    if op == 6 {
+        return set_url(scope, args);
+    }
     let input = args.get(2).to_string(scope)?;
     let extra = args.get(3);
     if op == 1 {
@@ -368,43 +427,6 @@ pub fn dispatch<'s>(
         }
         return Some(js_string(scope, url.as_str()));
     }
-    if op == 6 {
-        let mut url = WebUrl::parse(&input, None).ok()?;
-        let field = extra.uint32_value(scope)?;
-        let value = args.get(4).to_string(scope)?.to_rust_string_lossy(scope);
-        let result = match field {
-            0 => {
-                url.set_search(Some(&value));
-                Ok(())
-            }
-            1 => {
-                url.set_hash(Some(&value));
-                Ok(())
-            }
-            2 => url.set_pathname(Some(&value)),
-            3 => url.set_protocol(&value),
-            4 => url.set_username(Some(&value)),
-            5 => url.set_password(Some(&value)),
-            6 => url.set_hostname(Some(&value)),
-            7 => url.set_port(Some(&value)),
-            8 => url.set_host(Some(&value)),
-            _ => return None,
-        };
-        if result.is_err() && matches!(field, 6 | 8) && has_idna_input(&value) {
-            let fallback = Url::parse(&input).ok().and_then(|mut parsed| {
-                if field == 6 {
-                    url::quirks::set_hostname(&mut parsed, &value).ok()?;
-                } else {
-                    url::quirks::set_host(&mut parsed, &value).ok()?;
-                }
-                parse_idna_url(&parsed)
-            });
-            if let Some(fallback) = fallback {
-                url = fallback;
-            }
-        }
-        return Some(parts(scope, &url));
-    }
     let base = if extra.is_undefined() {
         None
     } else {
@@ -421,7 +443,10 @@ pub fn dispatch<'s>(
         );
     }
     Some(match parse_url(&input, base.as_deref()) {
-        Some(url) => parts(scope, &url),
+        Some(url) => {
+            let record = make_cppgc_object(scope, UrlRecord(RefCell::new(url.clone()))).into();
+            parts(scope, &url, record)
+        }
         None => v8::null(scope).into(),
     })
 }

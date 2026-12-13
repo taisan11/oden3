@@ -107,7 +107,7 @@
     }
     #set(field, value) {
       const input = urlString(value);
-      this.#parts = host('url', 6, this.#parts[0], field, input);
+      this.#parts = host('url', 6, this.#parts[10], field, input);
     }
     get href() { return this.#parts[0]; }
     set href(input) { this.#setHref(input); }

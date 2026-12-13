@@ -3553,6 +3553,12 @@ fn wintertc_url_interfaces() {
       params.toString = () => 'wrong';
       params.append('z', 'a b');
       assert.strictEqual(url.search, '?%EF%BB%BFx=2&z=a+b');
+      const localFile = new URL('http://localhost/');
+      localFile.protocol = 'file:';
+      localFile.search = '?a';
+      localFile.hash = '#b';
+      localFile.searchParams.append('c', 'd');
+      assert.strictEqual(localFile.href, 'file://localhost/?a=&c=d#b');
       const pattern = new URLPattern({ pathname: '/docs/:id([\\w&&[^a-z]]+)/:tab?' });
       assert.strictEqual(pattern.hasRegExpGroups, true);
       const match = pattern.exec('https://example.org/docs/123');
