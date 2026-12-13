@@ -755,7 +755,11 @@
     if (n !== 0) state.emittedReadable = false;
 
     const origN = n;
-    if (n === 0 && state.needReadable && (state.length >= state.highWaterMark || state.ended)) {
+    if (
+      n === 0 &&
+      state.needReadable &&
+      ((state.highWaterMark !== 0 ? state.length >= state.highWaterMark : state.length > 0) || state.ended)
+    ) {
       if (state.length === 0 && state.ended) endReadable(this);
       else emitReadable(this);
       return null;
