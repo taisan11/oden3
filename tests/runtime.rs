@@ -285,6 +285,44 @@ const server = h2.createServer(async (req) => {
 }
 
 #[test]
+fn http2_no_error_reset_keeps_completed_response_readable() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const h2 = require('node:http2');
+const timeout = setTimeout(() => { throw new Error('HTTP/2 normal reset timed out'); }, 5000);
+const body = Buffer.alloc(32 * 1024, 97);
+const server = h2.createServer();
+server.on('stream', stream => {
+  stream.end(body);
+  stream.close(h2.constants.NGHTTP2_NO_ERROR);
+});
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = h2.connect('http://127.0.0.1:' + server.address().port);
+  const req = client.request({ ':method': 'POST' });
+  const finished = once(req, 'finish');
+  req.write(Buffer.alloc(256 * 1024));
+  await finished;
+  assert.equal(req.destroyed, false);
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  assert.deepStrictEqual(Buffer.concat(chunks), body);
+  const close = once(client, 'close');
+  client.close();
+  await close;
+  await new Promise(resolve => server.close(resolve));
+  clearTimeout(timeout);
+  console.log('HTTP/2 normal reset preserved response');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output).trim(), "HTTP/2 normal reset preserved response");
+}
+
+#[test]
 fn http2_secure_compatibility_handler_negotiates_alpn() {
     let output = tls_fixture().check(r#"
 const assert = require('node:assert/strict');

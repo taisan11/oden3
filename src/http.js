@@ -1065,6 +1065,7 @@
     }
 
     _write(chunk, encoding, callback) {
+      if (this._uploadStopped) return callback();
       this._sendHeaders().then(() => this._operation('data', chunk, false)).then(() => callback(), callback);
     }
 
@@ -1072,7 +1073,7 @@
 
     _final(callback) {
       this._sendHeaders().then(() => {
-        if (this._sentEnd) return;
+        if (this._sentEnd || this._uploadStopped) return;
         if (this._waitForTrailers) {
           this._wantsTrailers = true;
           return new Promise((resolve, reject) => {
@@ -1277,8 +1278,14 @@
           stream._wireClosed = true;
           if (type === 3) {
             stream.rstCode = value;
-            stream.emit('aborted');
-            stream.destroy(value && value !== 8 ? h2Error('Stream reset with code ' + value) : undefined);
+            if (this.type === 1 && value === 0 && stream._ended) {
+              stream._uploadStopped = true;
+              stream._finishTrailers?.[0]();
+              stream.end();
+            } else {
+              stream.emit('aborted');
+              stream.destroy(value && value !== 8 ? h2Error('Stream reset with code ' + value) : undefined);
+            }
           }
           this._maybeClose();
         } else if (type === 5) {

@@ -231,6 +231,12 @@ impl Driver {
             }
             Command::Data(id, data, end, reply) => {
                 let sid = id.as_u32();
+                if !self.server && !self.receiving.contains_key(&sid) {
+                    // The close/reset event ends the JS stream; a racing write must not
+                    // discard the incoming response before that event is delivered.
+                    let _ = reply.send(Ok(()));
+                    return Ok(());
+                }
                 let result = if self.pending.contains_key(&sid) {
                     Err(io::Error::other(
                         "HTTP/2 stream already has a pending write",
@@ -388,7 +394,12 @@ impl Driver {
                 } => {
                     let sid = stream_id.as_u32();
                     self.receiving.remove(&sid);
-                    self.pending.remove(&sid);
+                    if let Some(reply) = self.pending.remove(&sid)
+                        && !self.server
+                        && error_code == ErrorCode::NoError
+                    {
+                        let _ = reply.send(Ok(()));
+                    }
                     self.restore(Credit(
                         StreamId::Connection,
                         connection_window_consumed as u32,
