@@ -709,9 +709,12 @@
     }
 
     _attachConnection(info) {
+      this._initConnection(info);
+      this._transportReady();
+    }
+
+    _initConnection(info) {
       this._id = info.id;
-      this.connecting = false;
-      this.pending = false;
       this.localAddress = info.localAddress;
       this.localPort = info.localPort;
       this.localFamily = info.localFamily;
@@ -723,7 +726,12 @@
         host('net', 'setRef', this._id, false);
       }
       this._resetTimeout();
-      this.emit('connect');
+    }
+
+    _transportReady(emitConnect = true) {
+      this.connecting = false;
+      this.pending = false;
+      if (emitConnect) this.emit('connect');
       if (!this.destroyed) {
         this.emit('ready');
       }
@@ -744,7 +752,7 @@
         const sockId = this._id;
         Promise.all(writes).then(() => {
           if (!this.destroyed && this._id === sockId) {
-            host('net', 'shutdown', sockId).then(() => finalCb(), () => finalCb());
+            this._final(finalCb);
           } else {
             finalCb();
           }
@@ -756,7 +764,7 @@
     }
 
     _startReading() {
-      if (this._reading || this.destroyed || this._id === null) return;
+      if (this._reading || this.destroyed || this._id === null || this._tlsDetach) return;
       this._reading = true;
       const id = this._id;
       const pump = () => {
@@ -764,9 +772,11 @@
           this._reading = false;
           return;
         }
-        host('net', 'read', id).then(
+        const read = this._readJob = host('net', 'read', id);
+        read.then(
           (chunk) => {
-            if (this.destroyed || this._id !== id) {
+            this._readJob = undefined;
+            if (this.destroyed || this._id !== id || this._tlsDetach) {
               this._reading = false;
               return;
             }
@@ -787,14 +797,41 @@
             }
           },
           (err) => {
+            this._readJob = undefined;
             this._reading = false;
-            if (!this.destroyed && this._id === id) {
+            if (!this.destroyed && this._id === id && !this._tlsDetach) {
               this.destroy(err);
             }
           },
         );
       };
       pump();
+    }
+
+    async _detachForTls() {
+      const id = this._id;
+      const state = this._readableState;
+      if (id === null || this._tlsDetach || this.destroyed || this.writableEnded ||
+          this.writableLength || state.decoder) {
+        throw new Error('TLS requires a TCP socket without pending writes or text decoding');
+      }
+      this._tlsDetach = true;
+      this.pause();
+      let pending;
+      if (this._readJob) {
+        host('net', 'stopRead', id);
+        pending = await this._readJob;
+      }
+      if (this.destroyed || this._id !== id) throw new Error('TCP socket closed before the TLS handshake');
+      let prefix;
+      if (state.length) {
+        prefix = state.buffer.concat(state.length);
+        state.buffer.clear();
+        state.length = 0;
+      }
+      if (pending?.length) prefix = prefix ? Buffer.concat([prefix, pending]) : pending;
+      this._id = null;
+      return [id, prefix];
     }
 
     _read() {
@@ -815,7 +852,7 @@
     }
 
     _writeData(data, callback) {
-      if (this.destroyed) {
+      if (this.destroyed || this._tlsDetach) {
         callback(new Error('Socket is closed'));
         return;
       }
@@ -834,7 +871,7 @@
     }
 
     _final(callback) {
-      if (this._id !== null) {
+      if (this._id !== null && !this._tlsDetach) {
         host('net', 'shutdown', this._id).then(() => callback(), () => callback());
       } else if (this.connecting && !this.destroyed) {
         this._pendingFinal = callback;
@@ -997,6 +1034,7 @@
       }
       const port = Number(options.port);
       const hostname = options.host || 'localhost';
+      this._connectHost = hostname;
       const family = options.family || 0;
       const autoSelectFamily = options.autoSelectFamily ?? defaultAutoSelectFamily;
       const attemptTimeout = Math.max(
@@ -1004,6 +1042,14 @@
         options.autoSelectFamilyAttemptTimeout ?? defaultAutoSelectFamilyAttemptTimeout,
       );
       const lookupFn = options.lookup || dns.lookup;
+      const lookup = (options, callback) => {
+        let synchronous = true;
+        lookupFn(hostname, options, (...result) => {
+          if (synchronous) process.nextTick(callback, ...result);
+          else callback(...result);
+        });
+        synchronous = false;
+      };
 
       if (options.noDelay !== undefined) this._noDelay = options.noDelay;
       if (options.keepAlive !== undefined) this._keepAlive = options.keepAlive;
@@ -1019,7 +1065,7 @@
 
       if (autoSelectFamily && family === 0) {
         const lookupOpts = { all: true, family: 0, hints: options.hints || 0 };
-        lookupFn(hostname, lookupOpts, (err, addresses, fam) => {
+        lookup(lookupOpts, (err, addresses, fam) => {
           if (this.destroyed) return;
           if (err) {
             this.destroy(err);
@@ -1046,7 +1092,7 @@
         });
       } else {
         const lookupOpts = { family, hints: options.hints || 0 };
-        lookupFn(hostname, lookupOpts, (err, address, fam) => {
+        lookup(lookupOpts, (err, address, fam) => {
           if (this.destroyed) return;
           this.emit('lookup', err, address, fam, hostname);
           if (err) {
@@ -1113,7 +1159,7 @@
         });
       }
       if (typeof cb === 'function') this.once('listening', cb);
-      const info = host('net', 'listen', hostAddr, port);
+      const info = host('net', 'listen', hostAddr, port, this._tlsConfig);
       this._id = info.id;
       this._address = { address: info.address, family: info.family, port: info.port };
       this.listening = true;
@@ -1157,7 +1203,7 @@
     }
 
     _acceptSocket(info) {
-      const socket = new Socket(this._options);
+      const socket = this._makeSocket();
       socket._id = info.id;
       socket.connecting = false;
       socket.pending = false;
@@ -1179,6 +1225,10 @@
       if (!pause && !socket.destroyed && socket._id !== null) {
         socket._startReading();
       }
+    }
+
+    _makeSocket() {
+      return new Socket(this._options);
     }
 
     close(cb) {
@@ -1580,44 +1630,167 @@
   };
 
   // --- node:tls ---
-  class TLSSocket extends EventEmitter {
+  function alpnProtocols(protocols) {
+    if (protocols === undefined) return [];
+    if (Array.isArray(protocols)) return protocols.map((value) => Buffer.from(value));
+    const wire = Buffer.from(protocols);
+    const result = [];
+    for (let offset = 0; offset < wire.length;) {
+      const length = wire[offset++];
+      if (!length || offset + length > wire.length) throw new TypeError('Invalid ALPNProtocols');
+      result.push(wire.subarray(offset, offset + length));
+      offset += length;
+    }
+    return result;
+  }
+
+  function pemList(value) {
+    return value === undefined ? undefined : (Array.isArray(value) ? value : [value]).map((pem) => Buffer.from(pem));
+  }
+
+  function rejectUnsupportedTlsOptions(options, unsupported) {
+    for (const name of unsupported) {
+      if (options[name] !== undefined) throw new TypeError('Unsupported TLS option: ' + name);
+    }
+  }
+
+  const unsupportedClientOptions = ['key', 'cert', 'pfx', 'checkServerIdentity', 'secureContext', 'minVersion', 'maxVersion'];
+
+  class TLSSocket extends Socket {
     constructor(socket, options = {}) {
-      super();
-      this._socket = socket;
+      super(options);
       this.encrypted = true;
       this.authorized = false;
-      this.destroyed = false;
-      this.localAddress = socket?.localAddress;
-      this.localPort = socket?.localPort;
-      this.localFamily = socket?.localFamily;
-      this.remoteAddress = socket?.remoteAddress;
-      this.remotePort = socket?.remotePort;
-      this.remoteFamily = socket?.remoteFamily;
-      this._addr = socket ? socket.address() : {};
-    }
-
-    address() {
-      if (this._socket && !this._socket.destroyed) {
-        const a = this._socket.address();
-        if (a && Object.keys(a).length) return a;
+      this.authorizationError = null;
+      this.alpnProtocol = null;
+      this.servername = null;
+      this._tlsPending = true;
+      this._tlsOptions = options;
+      if (options.timeout !== undefined) this.setTimeout(options.timeout);
+      if (socket != null) {
+        rejectUnsupportedTlsOptions(options, unsupportedClientOptions);
+        if (!(socket instanceof Socket) || socket.encrypted) throw new TypeError('Expected a TCP socket');
+        const failed = (error) => this.destroy(error);
+        const closed = () => {
+          if (this._id === null && !this.destroyed) this.destroy(new Error('TCP socket closed before the TLS handshake'));
+        };
+        const adopt = () => {
+          if (this.destroyed) return;
+          socket._detachForTls().then(([id, prefix]) => {
+            if (this.destroyed) {
+              host('net', 'destroy', id);
+              return;
+            }
+            this._attachConnection({
+              id,
+              localAddress: socket.localAddress,
+              localPort: socket.localPort,
+              localFamily: socket.localFamily,
+              remoteAddress: socket.remoteAddress,
+              remotePort: socket.remotePort,
+              remoteFamily: socket.remoteFamily,
+            }, socket._connectHost, prefix);
+          }, failed);
+        };
+        this.connecting = socket._id === null && !socket.destroyed;
+        socket.once('error', failed);
+        socket.once('close', closed);
+        this.once('close', () => {
+          socket.removeListener('connect', adopt);
+          socket.removeListener('error', failed);
+          socket.removeListener('close', closed);
+          socket.destroy();
+        });
+        if (this.connecting) socket.once('connect', adopt);
+        else process.nextTick(adopt);
       }
-      return this._addr || {};
     }
 
-    destroy(err) {
-      if (this.destroyed) return this;
-      this.destroyed = true;
-      if (this._socket) this._socket.destroy(err);
-      return this;
+    _attachConnection(info, wrappedHost, prefix) {
+      this._initConnection(info);
+      const options = this._tlsOptions;
+      this.servername = options.servername || null;
+      let config;
+      try {
+        const name = options.servername || options.host || wrappedHost || this._connectHost;
+        if (!name) throw new TypeError('A TLS server name is required for this TCP socket');
+        config = {
+          name,
+          sni: Boolean(options.servername),
+          ca: pemList(options.ca), crl: pemList(options.crl), rejectUnauthorized: options.rejectUnauthorized,
+          alpn: alpnProtocols(options.ALPNProtocols),
+        };
+      } catch (error) {
+        this.destroy(error);
+        return;
+      }
+      this._startTls(config, undefined, prefix);
+      if (!this.destroyed) this.emit('connect');
     }
 
-    end(...args) {
-      if (this._socket) this._socket.end(...args);
-      return this;
+    connect(...args) {
+      const [options, callback] = normalizeTlsArgs(args);
+      this._tlsOptions = { ...this._tlsOptions, ...options, host: options.host || this._tlsOptions.host || 'localhost' };
+      rejectUnsupportedTlsOptions(this._tlsOptions, unsupportedClientOptions);
+      if (typeof callback === 'function') this.once('secureConnect', callback);
+      return super.connect(this._tlsOptions);
     }
 
-    write(...args) {
-      return this._socket ? this._socket.write(...args) : false;
+    _startTls(config, server, prefix) {
+      const failed = (error) => {
+        if (this.destroyed) return;
+        if (server) {
+          try { server.emit('tlsClientError', error, this); }
+          finally { this.destroy(); }
+        } else this.destroy(error);
+      };
+      try {
+        host('net', 'startTls', this._id, config, server?._handshakeTimeout ?? 120000, prefix).then(
+          (peer) => {
+            if (!peer || this.destroyed) return;
+            this.alpnProtocol = peer.alpn ?? false;
+            this.servername = peer.servername ?? this.servername;
+            this.authorizationError = peer.authorizationError ?? null;
+            this.authorized = !server && !this.authorizationError;
+            this._peerCertificate = peer.certificate;
+            process.nextTick(() => {
+              if (this.destroyed) return;
+              this._tlsPending = false;
+              this._applyTcpOptions();
+              this.connecting = false;
+              this.pending = false;
+              if (server) server.emit('secureConnection', this);
+              else this.emit('secureConnect');
+              if (!this.destroyed) this._transportReady(false);
+            });
+          },
+          (error) => process.nextTick(failed, error),
+        );
+      } catch (error) {
+        process.nextTick(failed, error);
+      }
+    }
+
+    _startReading() {
+      if (!this._tlsPending) super._startReading();
+    }
+
+    _writeData(data, callback) {
+      if (this._tlsPending && !this.destroyed) this._queuedWrites.push([data, callback]);
+      else super._writeData(data, callback);
+    }
+
+    _final(callback) {
+      if (this._tlsPending && !this.destroyed) this._pendingFinal = callback;
+      else if (this._id !== null) host('net', 'shutdown', this._id).then(() => callback(), callback);
+      else super._final(callback);
+    }
+
+    getPeerCertificate() {
+      if (this.destroyed) return null;
+      if (!this._peerCertificate) return {};
+      const { raw, subject, issuer, ...rest } = this._peerCertificate;
+      return { ...rest, raw: Buffer.from(raw), subject: { ...subject }, issuer: { ...issuer } };
     }
   }
 
@@ -1628,56 +1801,42 @@
         options = {};
       }
       options = options || {};
-      super();
-      this._tlsOptions = options;
-      if (typeof secureConnectionListener === 'function') {
-        this.on('secureConnection', secureConnectionListener);
+      super({ ...options, noDelay: options.noDelay ?? true });
+      rejectUnsupportedTlsOptions(options, ['pfx', 'SNICallback', 'ALPNCallback', 'minVersion', 'maxVersion', 'crl']);
+      if (options.requestCert) throw new TypeError('TLS client certificate authentication is not supported');
+      this._tlsConfig = {
+        cert: pemList(options.cert), key: options.key === undefined ? undefined : Buffer.from(options.key),
+        alpn: alpnProtocols(options.ALPNProtocols),
+      };
+      this._handshakeTimeout = options.handshakeTimeout;
+      if (this._handshakeTimeout !== undefined &&
+          (!Number.isInteger(this._handshakeTimeout) || this._handshakeTimeout < 0 || this._handshakeTimeout > 0xffffffff)) {
+        throw new RangeError('Invalid TLS handshakeTimeout');
       }
-      this.on('connection', (rawSocket) => {
-        const tlsSocket = new TLSSocket(rawSocket, { isServer: true });
-        const err = !options.cert && !options.pfx && !options.SNICallback
-          ? Object.assign(new Error('no shared cipher'), { code: 'ERR_SSL_NO_SHARED_CIPHER' })
-          : Object.assign(new Error('TLS server handshake is not supported'), { code: 'ERR_TLS_HANDSHAKE_UNSUPPORTED' });
-        rawSocket.once('data', () => {
-          this.emit('tlsClientError', err, tlsSocket);
-          tlsSocket.destroy();
-        });
-        rawSocket.once('error', (e) => {
-          this.emit('tlsClientError', e, tlsSocket);
-          tlsSocket.destroy();
-        });
-      });
+      if (typeof secureConnectionListener === 'function') this.on('secureConnection', secureConnectionListener);
+      this.on('connection', (socket) => socket._startTls(this._id, this));
+    }
+
+    _makeSocket() {
+      return new TLSSocket(null, this._options);
     }
   }
 
+  function normalizeTlsArgs(args) {
+    const [options, callback] = normalizeConnectArgs(args);
+    const tlsOptions = args[typeof args[1] === 'string' ? 2 : 1];
+    return [
+      { ...options, ...(typeof tlsOptions === 'object' && tlsOptions) },
+      typeof args.at(-1) === 'function' ? args.at(-1) : callback,
+    ];
+  }
+
   function tlsConnect(...args) {
-    const [options, cb] = normalizeConnectArgs(args);
-    const raw = createConnection(options);
-    const tlsSock = new TLSSocket(raw, options);
-    raw.on('connect', () => {
-      tlsSock.localAddress = raw.localAddress;
-      tlsSock.localPort = raw.localPort;
-      tlsSock.remoteAddress = raw.remoteAddress;
-      tlsSock.remotePort = raw.remotePort;
-      tlsSock.remoteFamily = raw.remoteFamily;
-      tlsSock._addr = raw.address();
-      // Send a minimal TLS 1.2 ClientHello so a TLS server reacts to the handshake.
-      raw.write(Buffer.from([0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01, 0x00]));
-      if (typeof cb === 'function') tlsSock.once('secureConnect', cb);
-    });
-    raw.resume();
-    raw.on('end', () => {
-      if (!raw.destroyed) raw.destroy();
-    });
-    raw.on('error', (err) => tlsSock.emit('error', err));
-    raw.on('close', () => {
-      if (!tlsSock.destroyed) {
-        const err = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
-        tlsSock.emit('error', err);
-      }
-      tlsSock.emit('close');
-    });
-    return tlsSock;
+    const [options, callback] = normalizeTlsArgs(args);
+    const socket = new TLSSocket(options.socket, { noDelay: true, ...options });
+    if (typeof callback === 'function') socket.once('secureConnect', callback);
+    if (!options.socket) socket.connect(options);
+    return socket;
   }
 
   builtins.tls = {
@@ -1689,121 +1848,7 @@
     connect: tlsConnect,
   };
 
-  // --- node:https & http.Agent ---
-  const { Writable } = builtins.stream;
-
-  class HttpsClientRequest extends Writable {
-    constructor(options, cb) {
-      super({ autoDestroy: false });
-      this.method = (options.method || 'GET').toUpperCase();
-      this.path = options.path || '/';
-      this._host = options.hostname || options.host || 'localhost';
-      if (this._host.includes(':') && !isIPv6(this._host)) {
-        const idx = this._host.lastIndexOf(':');
-        if (!options.port) options.port = Number(this._host.slice(idx + 1));
-        this._host = this._host.slice(0, idx);
-      }
-      this._port = Number(options.port) || 443;
-      this._headers = {};
-      if (options.headers) {
-        for (const [k, v] of Object.entries(options.headers)) {
-          this._headers[k.toLowerCase()] = [k, v];
-        }
-      }
-      this.socket = null;
-      if (typeof cb === 'function') this.once('response', cb);
-      const tlsSock = tlsConnect({
-        host: this._host,
-        port: this._port,
-        family: options.family,
-        autoSelectFamily: options.autoSelectFamily,
-        autoSelectFamilyAttemptTimeout: options.autoSelectFamilyAttemptTimeout,
-      });
-      this.socket = tlsSock;
-      tlsSock.on('error', (err) => {
-        if (!this.destroyed) this.destroy(err);
-      });
-    }
-
-    setHeader(name, value) {
-      this._headers[String(name).toLowerCase()] = [String(name), value];
-      return this;
-    }
-
-    getHeader(name) {
-      const entry = this._headers[String(name).toLowerCase()];
-      return entry ? entry[1] : undefined;
-    }
-
-    removeHeader(name) {
-      delete this._headers[String(name).toLowerCase()];
-    }
-
-    _write(_chunk, _encoding, callback) {
-      callback();
-    }
-
-    _final(callback) {
-      callback();
-    }
-
-    abort() {
-      this.destroy();
-    }
-
-    _destroy(err, callback) {
-      if (this.socket && !this.socket.destroyed) this.socket.destroy();
-      callback(err);
-    }
-  }
-
-  function parseHttpsRequestArgs(input, options, cb) {
-    let opts = {};
-    if (typeof input === 'string' || input instanceof URL) {
-      const u = typeof input === 'string' ? new URL(input) : input;
-      opts = {
-        protocol: u.protocol,
-        hostname: u.hostname,
-        port: u.port ? Number(u.port) : undefined,
-        path: u.pathname + u.search,
-      };
-      if (typeof options === 'function') {
-        cb = options;
-      } else if (options && typeof options === 'object') {
-        opts = { ...opts, ...options };
-      }
-    } else {
-      opts = { ...(input || {}) };
-      if (typeof options === 'function') cb = options;
-    }
-    return new HttpsClientRequest(opts, cb);
-  }
-
-  class Agent extends EventEmitter {
-    constructor(options = {}) {
-      super();
-      this.options = options;
-    }
-    destroy() {}
-  }
-
-  const https = {
-    Agent,
-    globalAgent: new Agent(),
-    Server: TLSServer,
-    createServer(options, listener) {
-      return new TLSServer(options, listener);
-    },
-    request(input, options, cb) {
-      return parseHttpsRequestArgs(input, options, cb);
-    },
-    get(input, options, cb) {
-      const req = parseHttpsRequestArgs(input, options, cb);
-      req.end();
-      return req;
-    },
-  };
-  builtins.https = https;
+  builtins.https = { Server: TLSServer, createServer: builtins.tls.createServer };
 
   // --- Fork IPC over localhost TCP ---
   function extractLines(buf, onLine) {

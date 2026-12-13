@@ -41,3 +41,28 @@ Oden handled 38% more echoes per second and reached 41% of Bun throughput in
 this workload. The baseline runtime's `setNoDelay()` was a no-op; the
 migration also implements that option, so this table measures the combined
 change rather than isolating buffering or batching.
+
+## TLS echo
+
+Pass `--tls` to run the same workload through `node:tls`. Both runtimes serve
+the same localhost certificate, and the common Bun client verifies it
+against the test CA. This measures persistent TLS connections after
+handshake, not TLS handshakes per second.
+
+```sh
+bun bench/net/echo.mjs --tls server
+# or
+target/release/oden3 bench/net/echo.mjs --tls server
+# in another terminal
+bun bench/net/echo.mjs --tls client PORT 32 10 1024
+```
+
+Linux x86-64, Bun 1.4.5, release Oden. Each column is the median of
+three 10-second trials per server, with server order alternated.
+
+| TLS server | Echoes/s | Echoed MiB/s | p50 (ms) | p99 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Bun | 78,815 | 76.97 | 0.315 | 1.739 |
+| Oden | 38,994 | 38.08 | 0.690 | 2.971 |
+
+Oden delivered about half of Bun's throughput in this workload.

@@ -42,11 +42,12 @@ listener shutdown, and per-handle ordering.
    `IncomingMessage`, `ServerResponse`, `ClientRequest`, and Agent socket pool
    retain the stream and connection lifecycle in JavaScript. See the
    [Node HTTP benchmark](../http/README.md).
-3. **`node:tls` and `node:https`**: add real TLS handshakes over TCP using a
-   maintained TLS library with protocol and certificate validation intact.
-   Reuse the HTTP layer over the encrypted transport. Verify handshake failures,
-   shutdown, certificate validation, and stream backpressure; benchmark plain
-   and encrypted traffic separately.
+3. **`node:tls`**: upgrades the shared TCP connection to rustls with AWS-LC,
+   keeping the stream and connection lifecycle in the same socket layer.
+   The [TLS echo benchmark](../net/README.md#tls-echo) measures encrypted
+   traffic separately. **`node:https`** client requests use the HTTP/1.1
+   codec over TLS. HTTPS server request handling and Agent socket reuse
+   remain follow-ups; reuse must distinguish TLS trust and identity settings.
 4. **`node:dgram`**: share the same isolate event-batching model but keep UDP
    datagram boundaries and source metadata. Do not use TCP's stream-style
    write coalescing for UDP.

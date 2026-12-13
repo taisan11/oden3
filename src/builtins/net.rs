@@ -1,4 +1,7 @@
-use super::socket::{self, TcpReadBuffer, TcpTransport};
+use super::{
+    socket::{self, TcpReadBuffer, TcpTransport},
+    tls::{self, Handshake, TlsIo},
+};
 use crate::{
     Runtime,
     host::{byte_array, bytes, string},
@@ -22,6 +25,7 @@ pub struct Net {
     sockets: HashMap<u32, TcpHandle>,
     servers: HashMap<u32, TcpServerHandle>,
     pending_connects: HashMap<u32, CancellationToken>,
+    pending_handshakes: HashMap<u32, PendingHandshake>,
     next_id: u32,
 }
 
@@ -32,10 +36,63 @@ struct TcpHandle {
 }
 
 struct Connection {
-    transport: TcpTransport,
-    reader: Mutex<TcpReadBuffer>,
-    writer: Mutex<()>,
+    transport: Transport,
     cancel: CancellationToken,
+    stop_read: CancellationToken,
+}
+
+enum Transport {
+    Tcp(TcpTransport, Mutex<TcpReadBuffer>, Mutex<()>),
+    Tls(Box<TlsIo>),
+}
+
+impl Transport {
+    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Tcp(tcp, reader, _) => reader.lock().await.read_batch(tcp).await,
+            Self::Tls(tls) => tls.read().await,
+        }
+    }
+
+    async fn write(&self, data: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp, _, writer) => {
+                let _writer = writer.lock().await;
+                tcp.write_all(data).await
+            }
+            Self::Tls(tls) => tls.write_all(data).await,
+        }
+    }
+
+    async fn shutdown(&self) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp, _, writer) => {
+                let _writer = writer.lock().await;
+                tcp.shutdown_write()
+            }
+            Self::Tls(tls) => tls.shutdown().await,
+        }
+    }
+
+    fn set_keepalive(&self, enabled: bool, delay: Duration) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp, ..) => tcp.set_keepalive(enabled, delay),
+            Self::Tls(tls) => socket::set_keepalive(&tls.socket, enabled, delay),
+        }
+    }
+
+    fn set_nodelay(&self, enabled: bool) -> io::Result<()> {
+        match self {
+            Self::Tcp(tcp, ..) => tcp.set_nodelay(enabled),
+            Self::Tls(tls) => tls.socket.set_tcp_nodelay(enabled),
+        }
+    }
+}
+
+struct PendingHandshake {
+    cancel: CancellationToken,
+    refed: bool,
+    job_id: usize,
 }
 
 impl Net {
@@ -46,10 +103,9 @@ impl Net {
             id,
             TcpHandle {
                 connection: Arc::new(Connection {
-                    transport,
-                    reader: Mutex::default(),
-                    writer: Mutex::default(),
+                    transport: Transport::Tcp(transport, Mutex::default(), Mutex::default()),
                     cancel: CancellationToken::new(),
+                    stop_read: CancellationToken::new(),
                 }),
                 refed: true,
                 active_read_job: None,
@@ -64,6 +120,7 @@ struct TcpServerHandle {
     cancel: CancellationToken,
     refed: bool,
     active_accept_job: Option<usize>,
+    tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 pub(crate) fn io_error_code(err: &io::Error) -> &'static str {
@@ -284,6 +341,105 @@ pub fn dispatch<'s>(
             }
             Some(v8::undefined(scope).into())
         }
+        "startTls" => {
+            let id = args.get(2).uint32_value(scope)?;
+            let config = args.get(3);
+            let handshake = if config.is_uint32() {
+                let server = config.uint32_value(scope)?;
+                scope
+                    .get_slot::<Runtime>()?
+                    .net
+                    .servers
+                    .get(&server)
+                    .and_then(|handle| handle.tls.clone())
+                    .map(Handshake::Server)
+                    .ok_or_else(|| "TLS listener is closed".into())
+            } else {
+                let options = Local::<v8::Object>::try_from(config).ok()?;
+                Handshake::client(scope, options)
+            };
+            let handshake = match handshake {
+                Ok(handshake) => handshake,
+                Err(message) => return Some(crate::throw_error(scope, &message)),
+            };
+            let timeout =
+                Duration::from_millis(args.get(4).uint32_value(scope).unwrap_or(120_000).into());
+            let prefix = if args.get(5).is_undefined() {
+                Vec::new()
+            } else {
+                bytes(scope, args.get(5))?
+            };
+            let resolver = v8::PromiseResolver::new(scope)?;
+            let global = Global::new(scope, resolver);
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            let Some(handle) = runtime.net.sockets.get(&id) else {
+                return Some(crate::throw_error(scope, "TLS socket is closed"));
+            };
+            if !matches!(handle.connection.transport, Transport::Tcp(..))
+                || Arc::strong_count(&handle.connection) != 1
+            {
+                return Some(crate::throw_error(
+                    scope,
+                    "TLS requires a TCP socket without pending I/O",
+                ));
+            }
+            let handle = runtime.net.sockets.remove(&id)?;
+            let Connection {
+                transport: Transport::Tcp(tcp, ..),
+                cancel,
+                ..
+            } = Arc::into_inner(handle.connection)?
+            else {
+                return None;
+            };
+            let cancel_job = cancel.clone();
+            let job_id = runtime.io.submit_with_ref(global, handle.refed, async move {
+                let result = tokio::select! {
+                    biased;
+                    _ = cancel_job.cancelled() => Ok(None),
+                    result = async {
+                        let handshake = handshake.run(tcp, prefix);
+                        if timeout.is_zero() {
+                            handshake.await
+                        } else {
+                            tokio::time::timeout(timeout, handshake).await
+                                .unwrap_or_else(|_| Err(io::Error::new(io::ErrorKind::TimedOut, "TLS handshake timed out")))
+                        }
+                    } => result.map(Some),
+                };
+                (id, result)
+            }, |scope, (id, result)| {
+                let runtime = scope.get_slot_mut::<Runtime>()?;
+                let Some(pending) = runtime.net.pending_handshakes.remove(&id) else {
+                    return Some(Ok(v8::null(scope).into()));
+                };
+                match result {
+                    Ok(Some((io, peer))) => {
+                        runtime.net.sockets.insert(id, TcpHandle {
+                            connection: Arc::new(Connection {
+                                transport: Transport::Tls(Box::new(io)),
+                                cancel: pending.cancel,
+                                stop_read: CancellationToken::new(),
+                            }),
+                            refed: pending.refed,
+                            active_read_job: None,
+                        });
+                        Some(Ok(peer.to_js(scope)?))
+                    }
+                    Ok(None) => Some(Ok(v8::null(scope).into())),
+                    Err(err) => Some(Err(tls::error(scope, &err)?)),
+                }
+            });
+            runtime.net.pending_handshakes.insert(
+                id,
+                PendingHandshake {
+                    cancel,
+                    refed: handle.refed,
+                    job_id,
+                },
+            );
+            Some(resolver.get_promise(scope).into())
+        }
         "read" => {
             let id = args.get(2).uint32_value(scope)?;
             let resolver = v8::PromiseResolver::new(scope)?;
@@ -300,11 +456,11 @@ pub fn dispatch<'s>(
                 global,
                 refed,
                 async move {
-                    let mut reader = connection.reader.lock().await;
                     tokio::select! {
                         biased;
                         _ = connection.cancel.cancelled() => Ok(None),
-                        res = reader.read_batch(&connection.transport) => res,
+                        _ = connection.stop_read.cancelled() => Ok(None),
+                        res = connection.transport.read() => res,
                     }
                 },
                 |scope, result| match result {
@@ -317,6 +473,13 @@ pub fn dispatch<'s>(
                 handle.active_read_job = Some(job_id);
             }
             Some(resolver.get_promise(scope).into())
+        }
+        "stopRead" => {
+            let id = args.get(2).uint32_value(scope)?;
+            if let Some(handle) = scope.get_slot::<Runtime>()?.net.sockets.get(&id) {
+                handle.connection.stop_read.cancel();
+            }
+            Some(v8::undefined(scope).into())
         }
         "write" | "writev" => {
             let id = args.get(2).uint32_value(scope)?;
@@ -347,11 +510,10 @@ pub fn dispatch<'s>(
             runtime.io.submit(
                 global,
                 async move {
-                    let _writer = connection.writer.lock().await;
                     tokio::select! {
                         biased;
                         _ = connection.cancel.cancelled() => Err(io::ErrorKind::BrokenPipe.into()),
-                        res = connection.transport.write_all(&data) => res,
+                        res = connection.transport.write(&data) => res,
                     }
                 },
                 |scope, result| match result {
@@ -375,11 +537,10 @@ pub fn dispatch<'s>(
             runtime.io.submit(
                 global,
                 async move {
-                    let _writer = connection.writer.lock().await;
-                    if connection.cancel.is_cancelled() {
-                        Ok(())
-                    } else {
-                        connection.transport.shutdown_write()
+                    tokio::select! {
+                        biased;
+                        _ = connection.cancel.cancelled() => Ok(()),
+                        result = connection.transport.shutdown() => result,
                     }
                 },
                 |scope, result| match result {
@@ -391,8 +552,12 @@ pub fn dispatch<'s>(
         }
         "destroy" => {
             let id = args.get(2).uint32_value(scope)?;
-            if let Some(handle) = scope.get_slot_mut::<Runtime>()?.net.sockets.remove(&id) {
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            if let Some(handle) = runtime.net.sockets.remove(&id) {
                 handle.connection.cancel.cancel();
+            }
+            if let Some(handshake) = runtime.net.pending_handshakes.remove(&id) {
+                handshake.cancel.cancel();
             }
             Some(v8::undefined(scope).into())
         }
@@ -423,11 +588,23 @@ pub fn dispatch<'s>(
                     runtime.io.set_ref(job_id, refed);
                 }
             }
+            if let Some(handshake) = runtime.net.pending_handshakes.get_mut(&id) {
+                handshake.refed = refed;
+                runtime.io.set_ref(handshake.job_id, refed);
+            }
             Some(v8::undefined(scope).into())
         }
         "listen" => {
             let host = string(scope, args.get(2)).unwrap_or_default();
             let port = args.get(3).uint32_value(scope).unwrap_or(0) as u16;
+            let tls = if let Ok(config) = Local::<v8::Object>::try_from(args.get(4)) {
+                match tls::server_config(scope, config) {
+                    Ok(config) => Some(config),
+                    Err(message) => return Some(crate::throw_error(scope, &message)),
+                }
+            } else {
+                None
+            };
             let addr: SocketAddr = if host.is_empty() {
                 SocketAddr::new(IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED), port)
             } else if let Ok(ip) = host.parse::<IpAddr>() {
@@ -489,6 +666,7 @@ pub fn dispatch<'s>(
                     cancel: CancellationToken::new(),
                     refed: true,
                     active_accept_job: None,
+                    tls,
                 },
             );
             let obj = v8::Object::new(scope);

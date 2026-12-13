@@ -1,9 +1,17 @@
 import { once } from 'node:events';
+import { readFileSync } from 'node:fs';
 import { createConnection, createServer } from 'node:net';
 import { setTimeout as delay } from 'node:timers/promises';
+import * as tls from 'node:tls';
+import { fileURLToPath } from 'node:url';
 
-const [mode, portArg, connectionsArg = '32', secondsArg = '10', bytesArg = '1024'] = process.argv.slice(2);
+const args = process.argv.slice(2);
+const secure = args[0] === '--tls';
+if (secure) args.shift();
+const [mode, portArg, connectionsArg = '32', secondsArg = '10', bytesArg = '1024'] = args;
 const host = '127.0.0.1';
+const ready = secure ? 'secureConnect' : 'connect';
+const fixture = (file) => readFileSync(fileURLToPath(new URL('../../tests/fixtures/tls/' + file, import.meta.url)));
 
 function positiveInteger(arg, name, maximum) {
   const value = Number(arg);
@@ -12,7 +20,7 @@ function positiveInteger(arg, name, maximum) {
 }
 
 if (mode === 'server') {
-  const server = createServer((socket) => {
+  function echo(socket) {
     socket.setNoDelay(true);
     socket.on('error', (err) => {
       if (err.code !== 'ECONNRESET' && err.code !== 'EPIPE') throw err;
@@ -21,7 +29,10 @@ if (mode === 'server') {
       if (!socket.write(chunk)) socket.pause();
     });
     socket.on('drain', () => socket.resume());
-  });
+  }
+  const server = secure
+    ? tls.createServer({ key: fixture('server-key.pem'), cert: fixture('server-cert.pem') }, echo)
+    : createServer(echo);
   server.listen(0, host);
   await once(server, 'listening');
   console.log(server.address().port);
@@ -34,8 +45,11 @@ if (mode === 'server') {
   const histogram = new Uint32Array(1_000_001);
   let replies = 0;
   let phase = 'warmup';
+  const ca = secure ? fixture('ca.pem') : undefined;
   function connect() {
-    const socket = createConnection({ host, port });
+    const socket = secure
+      ? tls.connect({ host, port, ca, servername: 'localhost' })
+      : createConnection({ host, port });
     socket.setNoDelay(true);
     let received = 0;
     let sent;
@@ -45,7 +59,7 @@ if (mode === 'server') {
       sent = process.hrtime.bigint();
       socket.write(payload);
     }
-    socket.once('connect', send);
+    socket.once(ready, send);
     socket.on('data', (chunk) => {
       received += chunk.length;
       if (received > bytes || chunk[0] !== 0x66 || chunk[chunk.length - 1] !== 0x66) {
@@ -64,8 +78,8 @@ if (mode === 'server') {
     return socket;
   }
   const sockets = Array.from({ length: connections }, connect);
-  const deadline = globalThis.setTimeout(() => { throw new Error('TCP echo benchmark timed out'); }, (seconds + 15) * 1000);
-  await Promise.all(sockets.map((socket) => once(socket, 'connect')));
+  const deadline = globalThis.setTimeout(() => { throw new Error('Echo benchmark timed out'); }, (seconds + 15) * 1000);
+  await Promise.all(sockets.map((socket) => once(socket, ready)));
   await delay(2000);
   phase = 'measure';
   const start = process.hrtime.bigint();
@@ -88,5 +102,5 @@ if (mode === 'server') {
     p50Ms: percentile(0.5), p99Ms: percentile(0.99),
   }));
 } else {
-  throw new Error('usage: echo.mjs server | echo.mjs client PORT [CONNECTIONS] [SECONDS] [BYTES]');
+  throw new Error('usage: echo.mjs [--tls] server | echo.mjs [--tls] client PORT [CONNECTIONS] [SECONDS] [BYTES]');
 }
