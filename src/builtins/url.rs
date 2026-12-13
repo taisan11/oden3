@@ -500,13 +500,14 @@ fn encode_file_url_path(units: &[u16], windows: bool) -> String {
 fn unc_to_file_url(rest: &[u16], trailing: bool) -> Result<String, i32> {
     const BS: u16 = b'\\' as u16;
     const SL: u16 = b'/' as u16;
-    let Some(sep) = rest.iter().position(|&u| u == BS || u == SL) else {
+    let Some(sep) = rest.iter().position(|&u| u == BS) else {
         return Err(2);
     };
     if sep == 0 {
         return Err(1);
     }
-    let host = String::from_utf16_lossy(&rest[..sep]);
+    let host_end = rest[..sep].iter().position(|&u| u == SL).unwrap_or(sep);
+    let host = String::from_utf16_lossy(&rest[..host_end]);
     let mut path = encode_file_url_path(&rest[sep..], true);
     if trailing && !path.ends_with('/') {
         path.push('/');
