@@ -33,17 +33,40 @@ not just Hono routing; host load and connection settings can change the results.
 
 ## Example results
 
-One default run on an Ubuntu 22.04.5 x86-64 VM with 8 vCPUs (Intel Xeon).
-Bun 1.4.5, Oden release build with `TCP_NODELAY` enabled, Hono 4.13.26, oha 1.17.0:
+Default runs on an Ubuntu 22.04.5 x86-64 VM with 8 vCPUs (Intel Xeon).
+Bun 1.4.5, Oden release builds, Hono 4.13.26, oha 1.17.0.
+The baseline (`9acfe01`) already had `TCP_NODELAY` enabled.
 
 | Runtime | Route | Requests/s | p50 (ms) | p99 (ms) |
 | --- | --- | ---: | ---: | ---: |
-| Bun.serve | /text | 96620.30 | 0.453 | 1.198 |
-| Bun.serve | /json | 83066.46 | 0.517 | 1.427 |
-| Bun.serve | /users/42 | 75868.81 | 0.550 | 1.665 |
-| Oden.serve | /text | 8647.04 | 5.159 | 12.894 |
-| Oden.serve | /json | 8374.64 | 5.320 | 15.081 |
-| Oden.serve | /users/42 | 8656.86 | 5.408 | 12.913 |
+| Oden.serve baseline | /text | 7171.38 | 6.346 | 19.887 |
+| Oden.serve baseline | /json | 8092.22 | 5.851 | 14.566 |
+| Oden.serve baseline | /users/42 | 8120.33 | 5.845 | 13.091 |
+| Oden.serve optimized | /text | 29095.29 | 1.550 | 6.935 |
+| Oden.serve optimized | /json | 27868.05 | 1.494 | 11.498 |
+| Oden.serve optimized | /users/42 | 27255.25 | 1.574 | 8.029 |
+| Bun.serve (same run as optimized Oden) | /text | 82947.59 | 0.546 | 1.447 |
+| Bun.serve (same run as optimized Oden) | /json | 74338.38 | 0.618 | 1.521 |
+| Bun.serve (same run as optimized Oden) | /users/42 | 73305.21 | 0.597 | 1.589 |
+
+Oden throughput by cumulative change (requests/s):
+
+| Change | /text | /json | /users/42 |
+| --- | ---: | ---: | ---: |
+| Baseline | 7171.38 | 8092.22 | 8120.33 |
+| Send buffered responses directly with a known length | 15845.71 | 15462.48 | 14755.73 |
+| Defer request header construction and reduce header/URL conversions | 18125.88 | 17019.37 | 16486.88 |
+| Batch queued requests across the Rust/JavaScript bridge | 29095.29 | 27868.05 | 27255.25 |
+
+A Linux `perf` CPU-clock profile under release-build `/text` load showed time
+in socket I/O, V8 garbage collection, bridge calls, and Tokio polling. Direct
+buffered responses avoid per-chunk bridge calls; request batches share a
+native completion and do not wait for more requests to arrive. After the
+changes, the Hyper/Tokio vectored-write stack still accounted for about 19%
+of sampled CPU time (inclusive), and V8 scavenging remained visible. Oden
+improved by 3.4–4.1× but reached only 35–38% of Bun's throughput in this run.
+Further gains warrant profiling changes to the I/O and isolate scheduling
+paths rather than tuning the Hono app.
 
 Before enabling `TCP_NODELAY`, Oden measured about 1,200 requests/s and 41 ms
 p50 on all three routes. A loopback packet trace showed that the server sent

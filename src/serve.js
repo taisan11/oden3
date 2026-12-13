@@ -1,4 +1,4 @@
-(function (host, web, makeServerRequest) {
+(function (host, web, makeServerRequest, takeServerBody) {
   'use strict';
 
   function upload(id) {
@@ -32,9 +32,12 @@
       const response = await handler(request);
       if (closed) return;
       if (!(response instanceof Response) || response.status < 200) throw new TypeError('Expected an HTTP Response');
-      if (response.body && method !== 'HEAD') reader = response.body.getReader();
-      const pairs = [...response.headers].map(([name, value]) => [name, Buffer.from(value, 'latin1')]);
-      sent = host('serve', 'respond', id, response.status, pairs, !!reader);
+      const buffered = method !== 'HEAD' ? takeServerBody(response) : undefined;
+      if (buffered === undefined && response.body && method !== 'HEAD') reader = response.body.getReader();
+      const pairs = Array.from(response.headers, ([name, value]) => [
+        name, typeof value === 'string' ? value : Buffer.from(value, 'latin1'),
+      ]);
+      sent = host('serve', 'respond', id, response.status, pairs, buffered ?? !!reader);
       if (method === 'HEAD') response.body?.cancel().catch(() => {});
       if (!sent) {
         reader?.cancel().catch(() => {});
@@ -60,9 +63,9 @@
 
   async function receive(id, handler) {
     for (;;) {
-      const request = await host('serve', 'next', id);
-      if (!request) return;
-      void respond(handler, request);
+      const requests = await host('serve', 'next', id);
+      if (!requests) return;
+      for (const request of requests) void respond(handler, request);
     }
   }
 

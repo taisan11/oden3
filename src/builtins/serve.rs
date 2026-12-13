@@ -7,7 +7,7 @@ use http_body_util::BodyExt;
 use hyper::{
     HeaderMap, Method, Request, Response, StatusCode,
     body::{Body, Bytes, Frame, Incoming, SizeHint},
-    header::{HOST, HeaderName, HeaderValue},
+    header::{CONTENT_LENGTH, HOST, HeaderName, HeaderValue},
     server::conn::http1,
     service::service_fn,
 };
@@ -31,6 +31,7 @@ use v8::{Global, Local, PinScope, Value};
 
 type Settled<'s> = Option<Result<Local<'s, Value>, Local<'s, Value>>>;
 type Chunk = Result<Frame<Bytes>, io::Error>;
+const REQUEST_BATCH_SIZE: usize = 32;
 
 #[derive(Default)]
 pub struct Servers {
@@ -141,6 +142,8 @@ impl Upload {
 }
 
 struct Download {
+    buffered: Option<Bytes>,
+    exact: bool,
     chunks: Option<mpsc::Receiver<Chunk>>,
     _closed: Option<DropGuard>,
 }
@@ -150,6 +153,9 @@ impl Body for Download {
     type Error = io::Error;
 
     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Chunk>> {
+        if let Some(data) = self.buffered.take() {
+            return Poll::Ready((!data.is_empty()).then(|| Ok(Frame::data(data))));
+        }
         match &mut self.chunks {
             Some(chunks) => chunks.poll_recv(cx),
             None => Poll::Ready(None),
@@ -157,11 +163,15 @@ impl Body for Download {
     }
 
     fn is_end_stream(&self) -> bool {
-        self.chunks.is_none()
+        self.buffered.is_none() && self.chunks.is_none()
     }
 
     fn size_hint(&self) -> SizeHint {
-        if self.is_end_stream() {
+        if let Some(data) = &self.buffered
+            && self.exact
+        {
+            SizeHint::with_exact(data.len() as u64)
+        } else if self.is_end_stream() {
             SizeHint::with_exact(0)
         } else {
             SizeHint::default()
@@ -171,6 +181,8 @@ impl Body for Download {
 
 fn empty(status: StatusCode) -> Response<Download> {
     let mut response = Response::new(Download {
+        buffered: None,
+        exact: false,
         chunks: None,
         _closed: None,
     });
@@ -184,19 +196,15 @@ fn request_url(parts: &hyper::http::request::Parts, address: SocketAddr) -> Opti
             .ok()
     });
     let authority = parts.uri.authority().or(header.as_ref());
-    let origin = match authority {
-        Some(authority) if !authority.as_str().contains('@') => format!("http://{authority}"),
-        Some(_) => return None,
-        None => format!("http://{address}"),
-    };
     let path = parts
         .uri
         .path_and_query()
         .map_or("/", |value| value.as_str());
-    Some(if path == "*" {
-        format!("{origin}/")
-    } else {
-        format!("{origin}{path}")
+    let path = if path == "*" { "/" } else { path };
+    Some(match authority {
+        Some(authority) if !authority.as_str().contains('@') => format!("http://{authority}{path}"),
+        Some(_) => return None,
+        None => format!("http://{address}{path}"),
     })
 }
 
@@ -214,6 +222,12 @@ async fn exchange(
     let Some(url) = request_url(&parts, address) else {
         return Ok(empty(StatusCode::BAD_REQUEST));
     };
+    let Ok(url) = url::Url::parse(&url) else {
+        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
+    };
+    if !url.username().is_empty() || url.password().is_some_and(|password| !password.is_empty()) {
+        return Ok(empty(StatusCode::INTERNAL_SERVER_ERROR));
+    }
     let upload = (!matches!(parts.method, Method::GET | Method::HEAD) && !body.is_end_stream())
         .then(|| {
             Arc::new(Upload {
@@ -243,7 +257,7 @@ async fn exchange(
         });
     }
     let exchange = Exchange {
-        url,
+        url: url.into(),
         method: parts.method,
         headers: parts.headers,
         upload,
@@ -406,10 +420,7 @@ fn finish_listener<'s>(
     })
 }
 
-fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>) -> Settled<'s> {
-    let Some(exchange) = exchange else {
-        return Some(Ok(v8::null(scope).into()));
-    };
+fn request_info<'s>(scope: &mut PinScope<'s, '_>, exchange: Exchange) -> Option<Local<'s, Value>> {
     let url = js_string(scope, &exchange.url);
     let method = js_string(scope, exchange.method.as_str());
     let upload = v8::Boolean::new(scope, exchange.upload.is_some()).into();
@@ -428,11 +439,18 @@ fn finish_exchange<'s>(scope: &mut PinScope<'s, '_>, exchange: Option<Exchange>)
     let id = servers.next_id();
     servers.exchanges.insert(id, exchange);
     let id = v8::BigInt::new_from_u64(scope, id).into();
-    Some(Ok(v8::Array::new_with_elements(
-        scope,
-        &[id, url, method, pairs, upload],
-    )
-    .into()))
+    Some(v8::Array::new_with_elements(scope, &[id, url, method, pairs, upload]).into())
+}
+
+fn finish_exchanges<'s>(scope: &mut PinScope<'s, '_>, exchanges: Vec<Exchange>) -> Settled<'s> {
+    if exchanges.is_empty() {
+        return Some(Ok(v8::null(scope).into()));
+    }
+    let requests = exchanges
+        .into_iter()
+        .map(|exchange| request_info(scope, exchange))
+        .collect::<Option<Vec<_>>>()?;
+    Some(Ok(v8::Array::new_with_elements(scope, &requests).into()))
 }
 
 fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, (id, disconnected): (u64, bool)) -> Settled<'s> {
@@ -523,17 +541,36 @@ fn respond<'s>(
         let name = pair.get_index(scope, 0)?;
         let value = pair.get_index(scope, 1)?;
         let name = HeaderName::from_bytes(string(scope, name)?.as_bytes()).ok()?;
-        let Ok(value) = HeaderValue::from_bytes(&bytes(scope, value)?) else {
+        let value = if let Ok(text) = Local::<v8::String>::try_from(value) {
+            let view = v8::ValueView::new(scope, text);
+            match view.data() {
+                v8::ValueViewData::OneByte(data) => HeaderValue::from_bytes(data),
+                v8::ValueViewData::TwoByte(data) => {
+                    let data: Vec<_> = data.iter().map(|&unit| unit as u8).collect();
+                    HeaderValue::from_bytes(&data)
+                }
+            }
+        } else {
+            HeaderValue::from_bytes(&bytes(scope, value)?)
+        };
+        let Ok(value) = value else {
             return Some(throw_error(scope, "Invalid HTTP response header"));
         };
         response.headers_mut().append(name, value);
+    }
+    let body = args.get(5);
+    if body.is_uint8_array() {
+        let exact = !response.headers().contains_key(CONTENT_LENGTH);
+        let download = response.body_mut();
+        download.buffered = Some(bytes(scope, body)?.into());
+        download.exact = exact;
     }
     let runtime = scope.get_slot_mut::<Runtime>()?;
     let mut sent = false;
     if let Some(exchange) = runtime.servers.exchanges.get_mut(&id)
         && let Some(head) = exchange.head.take()
     {
-        if args.get(5).is_true() {
+        if body.is_true() {
             let (send, recv) = mpsc::channel(1);
             exchange.download = Some(send);
             response.body_mut().chunks = Some(recv);
@@ -596,12 +633,17 @@ pub fn dispatch<'s>(
             runtime.io.submit(
                 resolver,
                 async move {
-                    match incoming {
-                        Some(incoming) => incoming.lock().await.recv().await,
-                        None => None,
+                    let mut exchanges = Vec::new();
+                    if let Some(incoming) = incoming {
+                        incoming
+                            .lock()
+                            .await
+                            .recv_many(&mut exchanges, REQUEST_BATCH_SIZE)
+                            .await;
                     }
+                    exchanges
                 },
-                finish_exchange,
+                finish_exchanges,
             );
         }
         "closed" => {
