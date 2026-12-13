@@ -167,6 +167,22 @@
     },
     clearImmediate,
   };
+  const evalContext = globalThis.Deno.core.evalContext;
+  function timerHandler(handler) {
+    if (typeof handler !== 'string') return handler;
+    return () => {
+      const [, error] = evalContext(handler, 'oden3:timer');
+      if (error) throw error.thrown;
+    };
+  }
+  const webTimers = {
+    setTimeout(handler, delay = 1, ...args) {
+      return new Timeout(timerHandler(handler), delay, false, args);
+    },
+    setInterval(handler, delay = 1, ...args) {
+      return new Timeout(timerHandler(handler), delay, true, args);
+    },
+  };
   const nextTick = (callback, ...args) => {
     validateCallback(callback);
     ticks.push({ resource: asyncHooks.init('TickObject', {}), callback, args });
@@ -223,11 +239,12 @@
   const testBuiltin = makeTestBuiltin(process, timers, builtins, invalidArgumentValue);
   builtins.test = testBuiltin.test;
   builtins['test/reporters'] = testBuiltin.reporters;
-  Object.assign(globalThis, timers, { process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
-  globalThis.performance = builtins.perf_hooks.performance;
+  Object.assign(globalThis, timers, webTimers, {
+    process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer);
   Object.assign(globalThis, web.globals);
+  builtins.perf_hooks.performance = web.globals.performance;
   for (const [name, value] of Object.entries(web.cryptoClasses)) {
     Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
   }
@@ -285,6 +302,7 @@
   for (const name of ['setTimeout', 'setImmediate']) {
     Object.defineProperty(timers[name], builtins.util.promisify.custom, { value: timerPromises[name] });
   }
+  Object.defineProperty(webTimers.setTimeout, builtins.util.promisify.custom, { value: timerPromises.setTimeout });
 
   const EventEmitter = builtins.events;
   const { AsyncResource } = asyncHooks.builtin;
