@@ -278,11 +278,10 @@
       '. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
   }
   function describeReceived(value) {
-    if (typeof value === 'function') return 'function ' + value.name;
     return value == null ? String(value) :
       typeof value === 'object'
         ? typeof value.constructor?.name === 'string' ? 'an instance of ' + value.constructor.name : inspect(value)
-        : 'type ' + typeof value + ' (' + inspect(value) + ')';
+        : 'type ' + typeof value + ' (' + inspect(value, { customInspect: false }) + ')';
   }
   function invalidArgumentValue(name, expectation, value) {
     return invalidArgument(name, expectation, describeReceived(value));
