@@ -1,4 +1,4 @@
-(function (host, web, getProxyConfig, resolveObjectURL) {
+(function (host, web, getProxyConfig, resolveObjectURL, isDisturbed) {
   'use strict';
 
   const { onAbort, blobBytes, percentDecode, join, view, utf8 } = web;
@@ -205,7 +205,6 @@
     parts.push(utf8('--' + boundary + '--\r\n'));
     return [join(parts), 'multipart/form-data; boundary=' + boundary];
   }
-  const isDisturbed = (stream) => stream?._disturbed === true;
   function bodyInit(value) {
     if (value instanceof ReadableStream) {
       if (value.locked || isDisturbed(value)) throw new TypeError('Body stream is unusable');

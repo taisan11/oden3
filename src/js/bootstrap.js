@@ -353,7 +353,7 @@
     get asyncResource() { return this.#resource; }
   };
 
-  installStreams();
+  const isDisturbed = installStreams(web.onAbort);
   installNodeStreams(host, builtins, web.kResistStopPropagation);
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
@@ -522,7 +522,7 @@
   });
   builtins.buffer.resolveObjectURL = resolveObjectURL;
   const { makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming, ...fetchGlobals } =
-    makeFetch(host, web, getProxyConfig, resolveObjectURL);
+    makeFetch(host, web, getProxyConfig, resolveObjectURL, isDisturbed);
   Object.assign(globalThis, fetchGlobals);
   installWasmStreaming(globalThis);
   Object.defineProperty(globalThis, 'Oden', {

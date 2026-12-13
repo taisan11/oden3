@@ -8354,6 +8354,230 @@ fn network_dns_dgram_ipc_and_tls_basics() {
 }
 
 #[test]
+fn web_stream_byob_rejects_short_reads_after_close_is_requested() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const stream = new ReadableStream({
+          type: 'bytes',
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+            controller.close();
+          },
+        });
+        const reader = stream.getReader({ mode: 'byob' });
+        assert.deepStrictEqual([...(await reader.read(new Uint8Array(2), { min: 2 })).value], [1, 2]);
+        const reason = await reader.read(new Uint8Array(4), { min: 2 }).catch(error => error);
+        assert.ok(reason instanceof TypeError);
+        await assert.rejects(reader.closed, error => error === reason);
+        console.log('short BYOB read rejected');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "short BYOB read rejected\n");
+}
+
+#[test]
+fn web_stream_byte_tee_isolates_incomplete_elements_at_close() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        let source;
+        const stream = new ReadableStream({ type: 'bytes', start(controller) { source = controller; } });
+        const [left, right] = stream.tee();
+        const byob = left.getReader({ mode: 'byob' });
+        const plain = right.getReader();
+        const partial = assert.rejects(byob.read(new Uint16Array(1)), TypeError);
+        const byte = plain.read();
+        source.enqueue(new Uint8Array([42]));
+        assert.deepStrictEqual([...(await byte).value], [42]);
+        const end = plain.read();
+        source.close();
+        source.byobRequest?.respond(0);
+        await partial;
+        assert.deepStrictEqual(await end, { value: undefined, done: true });
+        await plain.closed;
+        console.log('tee branch closed independently');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "tee branch closed independently\n");
+}
+
+#[test]
+fn web_stream_pipe_waits_for_a_write_in_an_erroring_sink() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const reason = new Error('controller error');
+        const entered = Promise.withResolvers();
+        const gate = Promise.withResolvers();
+        let canceled;
+        let settled = false;
+        const source = new ReadableStream({
+          start(controller) { controller.enqueue('chunk'); },
+          cancel(error) { canceled = error; },
+        });
+        const sink = new WritableStream({
+          write(chunk, controller) {
+            controller.error(reason);
+            entered.resolve();
+            return gate.promise;
+          },
+        });
+        const piping = assert.rejects(source.pipeTo(sink), error => error === reason).then(() => { settled = true; });
+        await entered.promise;
+        await new Promise(resolve => setTimeout(resolve, 0));
+        assert.strictEqual(canceled, undefined);
+        assert.strictEqual(settled, false);
+        assert.ok(source.locked && sink.locked);
+        gate.reject(new Error('later write error'));
+        await piping;
+        assert.strictEqual(canceled, reason);
+        assert.ok(!source.locked && !sink.locked);
+        console.log('pipe waited for the erroring sink');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "pipe waited for the erroring sink\n");
+}
+
+#[test]
+fn web_stream_pipe_abort_waits_for_the_write_that_aborted_it() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        for (const preventAbort of [false, true]) {
+          const abort = new AbortController();
+          const reason = new Error('abort during write');
+          const entered = Promise.withResolvers();
+          const gate = Promise.withResolvers();
+          const events = [];
+          let settled = false;
+          const source = new ReadableStream({
+            start(controller) { controller.enqueue('chunk'); },
+            cancel(error) {
+              assert.strictEqual(error, reason);
+              events.push('cancel');
+            },
+          });
+          const sink = new WritableStream({
+            write() {
+              abort.abort(reason);
+              entered.resolve();
+              return gate.promise.then(() => { events.push('write finished'); });
+            },
+            abort(error) {
+              assert.strictEqual(error, reason);
+              events.push('abort');
+            },
+          });
+          const piping = assert.rejects(source.pipeTo(sink, { signal: abort.signal, preventAbort }),
+            error => error === reason).then(() => { settled = true; });
+          await entered.promise;
+          await new Promise(resolve => setTimeout(resolve, 0));
+          assert.deepStrictEqual(events, []);
+          assert.strictEqual(settled, false);
+          assert.ok(source.locked && sink.locked);
+          gate.resolve();
+          await piping;
+          assert.deepStrictEqual(events, preventAbort ? ['write finished', 'cancel'] : ['write finished', 'abort', 'cancel']);
+          assert.ok(!source.locked && !sink.locked);
+        }
+        console.log('pipe abort waited for the write');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "pipe abort waited for the write\n");
+}
+
+#[test]
+fn web_stream_pipe_rejects_a_destination_with_an_erroring_close_in_flight() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const entered = Promise.withResolvers();
+        const gate = Promise.withResolvers();
+        let controller;
+        let canceled;
+        const sink = new WritableStream({
+          start(value) { controller = value; },
+          close() { entered.resolve(); return gate.promise; },
+        });
+        const writer = sink.getWriter();
+        const closing = writer.close();
+        await entered.promise;
+        writer.releaseLock();
+        controller.error(new Error('error during close'));
+        const source = new ReadableStream({ cancel(error) { canceled = error; } });
+        const piping = assert.rejects(source.pipeTo(sink), error => error instanceof TypeError && error === canceled);
+        gate.resolve();
+        await closing;
+        await piping;
+        assert.ok(!source.locked && !sink.locked);
+        console.log('pipe rejected the closing destination');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "pipe rejected the closing destination\n");
+}
+
+#[test]
+fn web_streams_handle_byob_backpressure_and_cancellation() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        let source;
+        const stream = new ReadableStream({ type: 'bytes', start(c) { source = c; } });
+        const [left, right] = stream.tee();
+        const one = left.getReader({ mode: 'byob' });
+        const two = right.getReader();
+        const buffer = new ArrayBuffer(8);
+        const pending = one.read(new Uint16Array(buffer, 2, 2), { min: 2 });
+        assert.strictEqual(buffer.byteLength, 0);
+        const chunk = new Uint8Array([1, 2, 3, 4]);
+        source.enqueue(chunk);
+        assert.strictEqual(chunk.byteLength, 0);
+        source.close();
+        const { value, done } = await pending;
+        assert.strictEqual(done, false);
+        assert.strictEqual(value.byteOffset, 2);
+        assert.deepStrictEqual([...new Uint8Array(value.buffer, 2, 4)], [1, 2, 3, 4]);
+        assert.deepStrictEqual([...(await two.read()).value], [1, 2, 3, 4]);
+        assert.strictEqual((await one.read(new Uint8Array(1))).done, true);
+        assert.strictEqual((await two.read()).done, true);
+
+        const transformed = new TransformStream({ transform(chunk, controller) { controller.enqueue(chunk * 2); } });
+        const writer = transformed.writable.getWriter();
+        const written = writer.write(21);
+        assert.strictEqual(writer.desiredSize, 0);
+        const reader = transformed.readable.getReader();
+        assert.deepStrictEqual(await reader.read(), { value: 42, done: false });
+        await written;
+        await writer.ready;
+        await writer.close();
+        assert.deepStrictEqual(await reader.read(), { value: undefined, done: true });
+
+        const signal = new AbortController();
+        const reason = new Error('stop');
+        const canceled = [];
+        const input = new ReadableStream({ cancel(value) { canceled.push(value); } }, { highWaterMark: 0 });
+        const output = new WritableStream({ abort(value) { canceled.push(value); } });
+        const piped = input.pipeTo(output, { signal: signal.signal });
+        signal.abort(reason);
+        await assert.rejects(piped, error => error === reason);
+        assert.deepStrictEqual(canceled, [reason, reason]);
+        assert.strictEqual(input.locked, false);
+        assert.strictEqual(output.locked, false);
+
+        const response = new Response('body');
+        const bodyReader = response.body.getReader();
+        await bodyReader.read();
+        bodyReader.releaseLock();
+        assert.strictEqual(response.bodyUsed, true);
+        await assert.rejects(response.text(), TypeError);
+        console.log('web streams ok');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "web streams ok\n");
+}
+
+#[test]
 fn web_text_encoding_streams() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
