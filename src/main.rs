@@ -302,7 +302,7 @@ pub(crate) fn run_isolate(
             });
             if scope
                 .get_slot::<Runtime>()
-                .is_some_and(|runtime| runtime.abort_on_uncaught_exception)
+                .is_some_and(|runtime| runtime.is_main_thread && runtime.abort_on_uncaught_exception)
             {
                 abort_uncaught();
             }

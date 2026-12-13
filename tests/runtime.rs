@@ -5408,6 +5408,32 @@ fn fork_does_not_inherit_eval_source() {
 }
 
 #[test]
+fn worker_abort_on_uncaught_flag_does_not_abort_parent() {
+    let f = Fixture::new();
+    f.write(
+        "worker.js",
+        "require('node:v8').setFlagsFromString('--abort-on-uncaught-exception'); throw Error('worker failed');",
+    );
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { Worker } = require('node:worker_threads');
+      const worker = new Worker('./worker.js');
+      let failed = false;
+      worker.on('error', error => {
+        assert.match(error.message, /worker failed/);
+        failed = true;
+      });
+      worker.on('exit', code => {
+        assert.strictEqual(code, 1);
+        assert.ok(failed);
+      });
+      process.on('exit', () => assert.ok(failed));
+    "#,
+    );
+}
+
+#[test]
 fn process_env_define_property_requires_value() {
     let f = Fixture::new();
     f.check(
