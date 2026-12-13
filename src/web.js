@@ -2,7 +2,7 @@
   'use strict';
 
   const usv = (value) => String(value).toWellFormed();
-  const utf8 = (value) => new Uint8Array(Buffer.from(usv(value)));
+  const utf8 = (value) => host('buffer', 'encode', String(value), 'utf8');
   function view(value) {
     if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
     if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Uint8Array(value);
@@ -239,29 +239,21 @@
   }
 
   function atob(value) {
-    let text = String(value).replace(/[\t\n\f\r ]/g, '');
-    if (text.length % 4 === 0) text = text.replace(/={1,2}$/, '');
-    if (text.length % 4 === 1 || /[^a-zA-Z0-9+/]/.test(text)) throw new DOMException('Invalid base64', 'InvalidCharacterError');
-    return Buffer.from(text, 'base64').toString('latin1');
+    const text = host('buffer', 'atob', String(value));
+    if (text === null) throw new DOMException('Invalid base64', 'InvalidCharacterError');
+    return text;
   }
   function btoa(value) {
-    const text = String(value);
-    if (/[^\x00-\xff]/.test(text)) throw new DOMException('The string contains characters outside Latin1', 'InvalidCharacterError');
-    return Buffer.from(text, 'latin1').toString('base64');
+    const text = host('buffer', 'btoa', String(value));
+    if (text === null) throw new DOMException('The string contains characters outside Latin1', 'InvalidCharacterError');
+    return text;
   }
   class TextEncoder {
     get encoding() { return 'utf-8'; }
     encode(value = '') { return utf8(value); }
     encodeInto(value, destination) {
       if (!(destination instanceof Uint8Array)) throw new TypeError('Expected a Uint8Array');
-      let read = 0, written = 0;
-      for (const char of usv(value)) {
-        const bytes = utf8(char);
-        if (written + bytes.length > destination.length) break;
-        destination.set(bytes, written);
-        written += bytes.length;
-        read += char.length;
-      }
+      const [read, written] = host('buffer', 'encodeInto', String(value), destination);
       return { read, written };
     }
   }
@@ -296,23 +288,7 @@
   }
   const { crypto, Crypto, CryptoKey, SubtleCrypto } = makeWebCrypto(host, DOMException, QuotaExceededError);
 
-  function percentDecode(text) {
-    const input = utf8(text);
-    let length = 0;
-    for (let index = 0; index < input.length; index++) {
-      const first = input[index];
-      if (first === 37 && index + 2 < input.length) {
-        const hex = String.fromCharCode(input[index + 1], input[index + 2]);
-        if (/^[\da-f]{2}$/i.test(hex)) {
-          input[length++] = parseInt(hex, 16);
-          index += 2;
-          continue;
-        }
-      }
-      input[length++] = first;
-    }
-    return input.slice(0, length);
-  }
+  const percentDecode = (text) => host('buffer', 'percentDecode', String(text));
   const formEncode = (text) => encodeURIComponent(text).replace(/[!'()~]/g, (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '+');
   const formDecode = (text) => Buffer.from(percentDecode(text.replace(/\+/g, ' '))).toString();
   class URLSearchParams {

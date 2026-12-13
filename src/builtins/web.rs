@@ -193,6 +193,17 @@ pub fn dispatch<'s>(
             let fatal = args.get(5).is_true();
             let ignore_bom = args.get(6).is_true();
             let stream = args.get(7).is_true();
+            let fresh = !scope.get_slot::<Runtime>()?.web.decoders.contains_key(&id);
+            if encoding == encoding_rs::UTF_8 && !stream && fresh {
+                let input = match input.strip_prefix(b"\xEF\xBB\xBF") {
+                    Some(rest) if !ignore_bom => rest,
+                    _ => &input[..],
+                };
+                if fatal && simdutf8::basic::from_utf8(input).is_err() {
+                    return Some(v8::null(scope).into());
+                }
+                return crate::builtins::buffer::utf8_string(scope, input);
+            }
             let web = &mut scope.get_slot_mut::<Runtime>()?.web;
             let mut decoder = web.decoders.remove(&id).unwrap_or_else(|| {
                 if ignore_bom {

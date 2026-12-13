@@ -8,6 +8,7 @@ publish = false
 aws-lc-rs = "1.20.0"
 aws-lc-sys = "0.48.0"
 base64 = "0.22"
+base64-simd = "0.8"
 brotli = "9.1"
 deno_core = "0.414.0"
 deno_dotenv = "0.30.0"
@@ -16,6 +17,7 @@ deno_node = "0.199.0"
 deno_permissions = "0.120.0"
 ed448-goldilocks-plus = { version = "0.18.2", default-features = false, features = ["signing", "kex"] }
 encoding_rs = "0.8"
+faster-hex = { version = "0.10", default-features = false, features = ["std"] }
 flate2 = "1.1"
 globset = "0.4.21"
 getrandom = "0.4.4"
@@ -25,12 +27,14 @@ httparse = "1"
 httpdate = "1"
 idna = "1.1.0"
 md-5 = "0.10"
+memchr = "2"
 pbkdf2 = "0.12"
 pkcs8 = { version = "0.11", features = ["alloc"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "brotli", "deflate"] }
 scrypt = { version = "0.11", default-features = false }
 sha1 = "0.10"
 sha2 = "0.10"
+simdutf8 = "0.1"
 subtle = "2.6"
 sys_traits = { version = "0.1.30", features = ["real"] }
 tempfile = "3.27.0"
