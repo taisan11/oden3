@@ -113,3 +113,39 @@ additive costs. No V8 heap flags were changed. The remaining gap calls for
 measuring architectural changes such as coalescing more isolate completions
 and reducing per-connection transport work; flattening writes alone did not
 close it.
+
+## Native transport round
+
+Same benchmark settings, starting from merged round two (`ed16f8e`).
+See the [native networking design](network-core.md) for the transport
+boundary and the migration plan for Node-compatible networking.
+
+| Oden change (cumulative requests/s) | /text | /json | /users/42 |
+| --- | ---: | ---: | ---: |
+| Merged baseline | 38933.37 | 39086.23 | 36926.11 |
+| Shared TCP transport with small-write coalescing | 38188.29 | 37996.14 | 36463.29 |
+| Also batch request arrivals and response closures together | 41618.01 | 38073.03 | 40581.74 |
+| Also defer Unix peer read-readiness polling until the first upload (not retained) | 35894.67 | 38027.80 | 39299.86 |
+
+Small-write coalescing alone did not increase throughput in this run. These
+are single runs; the simultaneous variation in Bun throughput makes small
+differences inconclusive.
+
+Final run of the retained changes:
+
+| Runtime | Route | Requests/s | p50 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Bun.serve | /text | 93735.07 | 0.467 | 1.255 |
+| Bun.serve | /json | 83884.91 | 0.531 | 1.351 |
+| Bun.serve | /users/42 | 71393.00 | 0.611 | 1.704 |
+| Oden.serve | /text | 40957.95 | 1.126 | 5.621 |
+| Oden.serve | /json | 38249.56 | 1.177 | 5.632 |
+| Oden.serve | /users/42 | 40284.57 | 1.182 | 4.490 |
+
+Oden reached 44–56% of Bun throughput and did not reach parity.
+In a separate Linux `perf` CPU-clock profile of `/text` with 50 connections
+(5,860 samples), about 22% of samples were in the `send` call stack and 10%
+were in the V8 scavenger job. These are inclusive samples, not additive
+costs. The small-response path moved from `writev` to `send` without
+eliminating the socket syscall or closing the throughput gap. Hyper remains
+the HTTP/1.1 codec; replacing it is still an unmeasured next step.

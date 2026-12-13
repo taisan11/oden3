@@ -803,7 +803,7 @@ server.finished.then(() => clearTimeout(watchdog));
 #[test]
 fn oden_serve_handles_continue_and_large_pipelined_responses() {
     use std::{
-        io::{BufRead, BufReader, Read, Write},
+        io::{BufRead, BufReader, Write},
         net::TcpStream,
         process::Stdio,
         time::Duration,
