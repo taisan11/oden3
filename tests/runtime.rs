@@ -1048,6 +1048,13 @@ c.publish(42);
 assert.equal(diagnostics.unsubscribe(name, listener), true);
 c.publish(0);
 assert.deepEqual(messages, [[42, name]]);
+const idle = tracingChannel('idle'), context = Object.freeze({}), receiver = {}, promise = Promise.resolve(2);
+assert.equal(idle.traceSync(function (value) { assert.equal(this, receiver); return value; }, context, receiver, 1), 1);
+assert.equal(idle.tracePromise(() => promise, context), promise);
+const originalCallback = () => {};
+assert.equal(idle.traceCallback((callback) => callback, 0, context, null, originalCallback), originalCallback);
+const idleError = Error('idle');
+assert.throws(() => idle.traceSync(() => { throw idleError; }, context), (error) => error === idleError);
 const storage = new AsyncLocalStorage(), tracing = tracingChannel('work'), stages = [];
 tracing.start.bindStore(storage, (ctx) => ctx.input);
 tracing.subscribe({ start: () => stages.push('start'), end: () => stages.push('end'),

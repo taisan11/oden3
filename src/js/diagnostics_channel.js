@@ -93,6 +93,7 @@
       return removed;
     }
     traceSync(fn, context = {}, thisArg, ...args) {
+      if (!this.hasSubscribers) return Reflect.apply(fn, thisArg, args);
       return this.start.runStores(context, () => {
         try { return context.result = Reflect.apply(fn, thisArg, args); }
         catch (error) { context.error = error; this.error.publish(context); throw error; }
@@ -100,6 +101,7 @@
       });
     }
     tracePromise(fn, context = {}, thisArg, ...args) {
+      if (!this.hasSubscribers) return Reflect.apply(fn, thisArg, args);
       return this.start.runStores(context, () => {
         try {
           return Promise.resolve(Reflect.apply(fn, thisArg, args)).then(
@@ -118,6 +120,7 @@
       });
     }
     traceCallback(fn, position = -1, context = {}, thisArg, ...args) {
+      if (!this.hasSubscribers) return Reflect.apply(fn, thisArg, args);
       const callback = args.at(position);
       checkCallback(callback);
       const tracing = this;
