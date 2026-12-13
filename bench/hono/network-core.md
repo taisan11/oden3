@@ -45,9 +45,9 @@ listener shutdown, and per-handle ordering.
 3. **`node:tls`**: upgrades the shared TCP connection to rustls with AWS-LC,
    keeping the stream and connection lifecycle in the same socket layer.
    The [TLS echo benchmark](../net/README.md#tls-echo) measures encrypted
-   traffic separately. **`node:https`** still needs to attach the HTTP/1.1
-   parser and Agent to TLS sockets, with pool keys that distinguish TLS
-   trust and identity settings.
+   traffic separately. **`node:https`** client requests use the HTTP/1.1
+   codec over TLS. HTTPS server request handling and Agent socket reuse
+   remain follow-ups; reuse must distinguish TLS trust and identity settings.
 4. **`node:dgram`**: share the same isolate event-batching model but keep UDP
    datagram boundaries and source metadata. Do not use TCP's stream-style
    write coalescing for UDP.

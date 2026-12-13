@@ -86,6 +86,13 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_get_uses_http_framing_after_tls_handshake() {
+    let fixture = tls_fixture();
+    let output = fixture.check(include_str!("fixtures/tls/https-client.cjs"));
+    assert_eq!(stdout(&output).trim(), "HTTPS exchange");
+}
+
+#[test]
 fn tls_checks_client_revocation_list() {
     let fixture = tls_fixture();
     let output = fixture.check(

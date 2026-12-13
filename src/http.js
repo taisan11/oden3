@@ -1,7 +1,7 @@
 (function (host, builtins, validateAbortOptions, abortError, onAbort) {
   'use strict';
 
-  const { net, process } = builtins;
+  const { net, process, tls } = builtins;
   const { PassThrough, Writable } = builtins.stream;
   const token = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
   const badValue = /[^\t\x20-\x7e\x80-\xff]/;
@@ -593,6 +593,10 @@
   let globalConfig;
   let startupConfig;
   const httpAgent = new Agent({ keepAlive: true });
+  class HttpsAgent extends Agent {
+    constructor(options) { super(options, 'https:'); }
+  }
+  const httpsAgent = new HttpsAgent();
   function setGlobalProxyFromEnv(env = process.env) {
     const old = globalConfig;
     const next = proxyConfig(env, true);
@@ -632,9 +636,11 @@
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw error('ERR_SOCKET_BAD_PORT', 'Invalid HTTP port', RangeError);
     if (/[\\/?#@\s]/.test(rawHost)) throw invalid('Invalid request hostname');
     const hostname = unbracket(rawHost).toLowerCase();
-    const agent = options.agent === false ? new Agent({ proxyEnv: null }, protocol) : options.agent ?? builtins.http.globalAgent;
+    const defaultAgent = protocol === 'https:' ? builtins.https.globalAgent : builtins.http.globalAgent;
+    const agent = options.agent === false ? new Agent({ proxyEnv: null }, protocol) : options.agent ?? defaultAgent;
     if (!(agent instanceof Agent)) throw error('ERR_INVALID_ARG_TYPE', 'agent must be an Agent', TypeError);
-    const proxy = selectProxy(agent === httpAgent ? globalConfig : agent.config, protocol, hostname, port);
+    if (agent.protocol !== protocol) throw error('ERR_INVALID_PROTOCOL', 'Unsupported Agent protocol', TypeError);
+    const proxy = selectProxy(agent === httpAgent || agent === httpsAgent ? globalConfig : agent.config, protocol, hostname, port);
     const headers = new Headers(options.headers, !!proxy);
     const method = String(options.method ?? 'GET').toUpperCase();
     if (!token.test(method)) throw error('ERR_INVALID_HTTP_TOKEN', 'Invalid HTTP method', TypeError);
@@ -697,8 +703,9 @@
     #connect(resolve) {
       const { options, hostname, port, proxy, agent, protocol } = this.#config;
       if (this.destroyed) { resolve(null); return; }
-      if (protocol !== 'http:' || (proxy && proxy.protocol !== 'http:')) {
-        this.destroy(error('ERR_NOT_IMPLEMENTED', 'TLS HTTP connections are not implemented'));
+      const secure = protocol === 'https:';
+      if (proxy && (secure || proxy.protocol !== 'http:')) {
+        this.destroy(error('ERR_NOT_IMPLEMENTED', 'TLS HTTP proxy connections are not implemented'));
         resolve(null);
         return;
       }
@@ -707,11 +714,24 @@
       const name = agent.getName({ hostname, port }) + (proxy ? ' via ' + proxy.href : '');
       agent.enqueue(name, () => {
         if (this.destroyed) { agent.done(name); resolve(null); return; }
-        const reused = !options.lookup && agent.take(name);
-        const socket = this.#socket = reused || net.connect({
+        const reused = !secure && !options.lookup && agent.take(name);
+        const connectOptions = {
           host: connectTo, port: connectPort, lookup: proxy ? undefined : options.lookup,
           allowHalfOpen: true, noDelay: true,
-        });
+        };
+        let socket;
+        try {
+          socket = this.#socket = reused || (secure ? tls.connect({
+            ...options, ...connectOptions, socket: undefined,
+            servername: options.servername ?? (net.isIP(hostname) ? undefined : hostname),
+            ALPNProtocols: ['http/1.1'],
+          }) : net.connect(connectOptions));
+        } catch (reason) {
+          agent.done(name);
+          this.destroy(reason);
+          resolve(null);
+          return;
+        }
         this.reusedSocket = !!reused;
         if (!reused) agent.track(socket);
         this.socket = this.connection = socket;
@@ -736,7 +756,7 @@
             this.#socket = null;
             socket.removeListener('timeout', onTimeout);
             socket.setTimeout(0);
-            if (agent.keepAlive && !options.lookup && !leftover.length && !socket.readableEnded &&
+            if (!secure && agent.keepAlive && !options.lookup && !leftover.length && !socket.readableEnded &&
                 this.method !== 'CONNECT' && status !== 101 &&
                 (this.method === 'HEAD' || status === 204 || status === 304 ||
                   headers['content-length'] !== undefined || headers['transfer-encoding'] !== undefined) &&
@@ -744,6 +764,12 @@
               socket.removeListener('close', onClose);
               agent.release(name, socket);
               agent.done(name);
+            } else if (secure) {
+              socket.once('error', () => socket.destroy());
+              socket.setTimeout(4000, () => socket.destroy());
+              socket.unref();
+              socket.resume();
+              socket.end();
             } else socket.destroy();
             this.emit('close');
           };
@@ -760,7 +786,7 @@
           this.destroy(reason);
         }, { emptyBody: this.method === 'HEAD' });
         if (reused) resolve(socket);
-        else socket.once('connect', () => resolve(socket));
+        else socket.once(secure ? 'secureConnect' : 'connect', () => resolve(socket));
       });
     }
     _send(data, final, callback) {
@@ -774,7 +800,7 @@
               (!headers.has('host') || !matchAuthority(headers.get('host'), protocol, hostname, port))) {
             throw invalid('Host header must match the request authority');
           }
-          const connection = agent.keepAlive || Number.isFinite(agent.maxSockets) ? 'keep-alive' : 'close';
+          const connection = protocol === 'http:' && (agent.keepAlive || Number.isFinite(agent.maxSockets)) ? 'keep-alive' : 'close';
           if (!headers.has('connection')) headers.set('connection', connection);
           if (proxy) {
             if (!headers.has('proxy-connection')) headers.set('proxy-connection', connection);
@@ -822,6 +848,7 @@
     createServer: (options, listener) => new Server(options, listener),
     setGlobalProxyFromEnv,
   };
+  Object.assign(builtins.https, moduleFor('https:', HttpsAgent, httpsAgent));
   builtins.http2 = {
     Http2ServerResponse: class Http2ServerResponse {
       constructor() { throw error('ERR_NOT_IMPLEMENTED', 'HTTP/2 servers are not supported'); }
