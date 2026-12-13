@@ -53,7 +53,7 @@ node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
-node	node/parallel/test-require-symlink.js	behavior-mismatch	Worker ignores NODE_PRESERVE_SYMLINKS supplied through options.env
+node	node/parallel/test-require-symlink.js	behavior-mismatch	AssertionError: 'INCORRECT_VERSION' strictEqual 'CORRECT_VERSION'
 node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	AssertionError: 0 strictEqual 1
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
 node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	AssertionError: undefined strictEqual
