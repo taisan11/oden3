@@ -12,6 +12,8 @@ pub mod resolver;
 pub mod serve;
 mod serve_http1;
 pub(crate) mod socket;
+pub mod stream;
+pub mod string_decoder;
 pub mod timers;
 mod tls;
 pub mod url;

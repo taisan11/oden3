@@ -87,8 +87,8 @@ jobs:
         run: |
           mkdir -p package/licenses
           cp "target/$TARGET/release/$BINARY" package/
-          for library in web-streams-polyfill readable-stream string_decoder; do
-            cp "src/vendor/$library/LICENSE" "package/licenses/$library.txt"
+          for library in web-streams-polyfill cjs-module-lexer; do
+            cp "build/node_modules/$library/LICENSE" "package/licenses/$library.txt"
           done
       - name: Package Unix binary
         if: github.event_name != 'pull_request' && runner.os != 'Windows'
