@@ -1,3 +1,9 @@
+macro_rules! runtime_js {
+    ($file:literal) => {
+        include_str!(concat!(env!("OUT_DIR"), "/runtime-js/", $file))
+    };
+}
+
 mod async_jobs;
 mod builtins;
 mod cli;
@@ -366,9 +372,6 @@ fn initialize_v8() {
     deno_core::JsRuntime::init_platform(Some(v8::new_default_platform(0, false).make_shared()));
 }
 
-#[path = "vendor/node_streams.rs"]
-mod node_streams;
-
 fn run(
     scope: &mut PinScope<'_, '_>,
     argv: &[String],
@@ -377,69 +380,44 @@ fn run(
     engine: &mut deno_core::JsRuntime,
 ) -> Option<u8> {
     let entry = argv.get(1).map(String::as_str).unwrap_or("[eval]");
-    let source = v8::String::new(scope, include_str!("bootstrap.js"))?;
+    let source = v8::String::new(scope, runtime_js!("bootstrap.js"))?;
     let origin = origin(scope, "oden3:bootstrap", false)?;
     let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let init = Local::<v8::Function>::try_from(init).ok()?;
-    let source = v8::String::new(scope, include_str!("builtins.js"))?;
+    let source = v8::String::new(scope, runtime_js!("builtins.js"))?;
     let origin = crate::origin(scope, "oden3:builtins", false)?;
     let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(
-        scope,
-        concat!(
-            "(function () { const makeTestReporters = ",
-            include_str!("test_reporters.js"),
-            "; return ",
-            include_str!("test_builtin.js"),
-            "; })()"
-        ),
-    )?;
+    let source = v8::String::new(scope, runtime_js!("test_builtin.js"))?;
     let origin = crate::origin(scope, "node:internal/test_runner/oden3", false)?;
     let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("child_process.js"))?;
+    let source = v8::String::new(scope, runtime_js!("child_process.js"))?;
     let origin = crate::origin(scope, "oden3:child_process", false)?;
     let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(
-        scope,
-        concat!(
-            "(function (makeWebCrypto) { return ",
-            include_str!("web.js"),
-            "\n})(",
-            include_str!("webcrypto.js"),
-            ")",
-        ),
-    )?;
+    let source = v8::String::new(scope, runtime_js!("web.js"))?;
     let origin = crate::origin(scope, "oden3:web", false)?;
     let web = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(
-        scope,
-        concat!(
-            "(function () {",
-            include_str!("vendor/web-streams-polyfill/dist/polyfill.js"),
-            "\n})"
-        ),
-    )?;
+    let source = v8::String::new(scope, runtime_js!("web_streams.js"))?;
     let origin = crate::origin(scope, "oden3:streams", false)?;
     let streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("fetch.js"))?;
+    let source = v8::String::new(scope, runtime_js!("fetch.js"))?;
     let origin = crate::origin(scope, "oden3:fetch", false)?;
     let fetch = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("serve.js"))?;
+    let source = v8::String::new(scope, runtime_js!("serve.js"))?;
     let origin = crate::origin(scope, "oden3:serve", false)?;
     let serve = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, node_streams::SOURCE)?;
+    let source = v8::String::new(scope, runtime_js!("node_streams.js"))?;
     let origin = crate::origin(scope, "oden3:node-streams", false)?;
     let node_streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("compression_crypto.js"))?;
+    let source = v8::String::new(scope, runtime_js!("compression_crypto.js"))?;
     let origin = crate::origin(scope, "oden3:compression-crypto", false)?;
     let compression_crypto = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("async_hooks.js"))?;
+    let source = v8::String::new(scope, runtime_js!("async_hooks.js"))?;
     let origin = crate::origin(scope, "oden3:async_hooks", false)?;
     let async_hooks = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("network.js"))?;
+    let source = v8::String::new(scope, runtime_js!("network.js"))?;
     let origin = crate::origin(scope, "oden3:network", false)?;
     let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, include_str!("http.js"))?;
+    let source = v8::String::new(scope, runtime_js!("http.js"))?;
     let origin = crate::origin(scope, "oden3:http", false)?;
     let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
     let host = v8::Function::new(scope, host::dispatch)?;

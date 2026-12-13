@@ -4134,6 +4134,22 @@ fn error_stacks_and_exit_status() {
         "{diagnostic}"
     );
 
+    f.write(
+        "main.js",
+        "const { Buffer } = require('node:buffer');\n\
+         require('node:assert').strictEqual(Buffer.name, 'Buffer');\n\
+         require('node:assert').strictEqual(Buffer.alloc.length, 1);\n\
+         Buffer.alloc(-1);",
+    );
+    let output = f.run(&["main.js"]);
+    assert_eq!(output.status.code(), Some(1));
+    let diagnostic = stderr(&output);
+    assert!(
+        diagnostic.contains("validateBufferSize (oden3:builtins:"),
+        "{diagnostic}"
+    );
+    assert!(diagnostic.contains("main.js:4:"), "{diagnostic}");
+
     f.write("main.js", "require('node:fs').createReadStream('missing');");
     let output = f.run(&["main.js"]);
     assert_eq!(output.status.code(), Some(1));

@@ -1,15 +1,17 @@
 # oden3
 
 `rusty_v8` (Rust の `v8` クレート) を使った、小さな Node.js 互換ランタイムの試作です。
-A small experimental Node.js-compatible runtime in Rust, using V8 directly. Node.js is not required to build or run it.
+A small experimental Node.js-compatible runtime in Rust, using V8 directly. The built binary does not require Node.js.
 
 ## ビルドと実行 / Build and run
 
 Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64 and Windows x86-64).
 The first build downloads the prebuilt rusty_v8 static library from GitHub Releases.
 Building the Node-API dependencies also requires C/C++ build tools, CMake, and libclang with its matching headers.
+Node.js 22.12 or later and npm are required at build time: Cargo runs Rolldown to minify and embed the runtime JavaScript.
 
 ```sh
+npm --prefix build ci
 cargo build --release --locked
 ./target/release/oden3 examples/hello.js Rust
 cargo test --locked

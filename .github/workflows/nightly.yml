@@ -37,6 +37,13 @@ jobs:
       ARCHIVE: oden3-${{ matrix.target }}.${{ matrix.extension }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: build/package-lock.json
+      - name: Install runtime JS build dependencies
+        run: npm --prefix build ci
       - name: Install native build dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
