@@ -525,6 +525,10 @@
       while (free?.length) {
         const { socket, remove } = free[free.length - 1];
         remove();
+        if (socket.readableLength) {
+          socket.destroy();
+          continue;
+        }
         if (!socket.destroyed && !socket.readableEnded) {
           socket.ref();
           return socket;
@@ -533,7 +537,7 @@
     }
     release(name, socket) {
       const free = this.#free.get(name) ?? [];
-      if (free.length >= this.maxFreeSockets) { socket.destroy(); return; }
+      if (socket.readableLength || free.length >= this.maxFreeSockets) { socket.destroy(); return; }
       const discard = () => socket.destroy();
       const remove = () => {
         clearTimeout(timer);

@@ -1347,6 +1347,36 @@ fn http_proxy_reports_aggregate_connection_refusal() {
 }
 
 #[test]
+fn http_agent_discards_buffered_idle_socket() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const agent = new http.Agent({ keepAlive: true });
+        const server = net.createServer();
+        const deadline = setTimeout(() => { throw Error('idle bytes did not arrive'); }, 3000);
+        server.once('connection', (peer) => peer.write('x'));
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect(server.address().port, '127.0.0.1', () => {
+            agent.track(socket);
+            agent.release('test', socket);
+            socket.pause();
+            const wait = setInterval(() => {
+              if (!socket.readableLength) return;
+              clearInterval(wait);
+              assert.equal(agent.take('test'), undefined);
+              assert(socket.destroyed);
+              clearTimeout(deadline);
+              server.close();
+            }, 5);
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_listens_on_numeric_string_port() {
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
