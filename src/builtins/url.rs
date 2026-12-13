@@ -45,7 +45,7 @@ fn parse_idna_fallback(input: &str, base: Option<&str>) -> Option<WebUrl> {
     parse_idna_url(&url)
 }
 
-fn parse_url(input: &str, base: Option<&str>) -> Option<WebUrl> {
+pub(super) fn parse_url(input: &str, base: Option<&str>) -> Option<WebUrl> {
     WebUrl::parse(input, base)
         .ok()
         .or_else(|| parse_idna_fallback(input, base))
