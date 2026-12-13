@@ -243,7 +243,20 @@
       if (options.execPath || options.shell) {
         throw new TypeError('fork only supports running an oden3 script directly');
       }
-      const execArgv = options.execArgv ?? process.execArgv;
+      let execArgv = options.execArgv;
+      if (execArgv === undefined) {
+        execArgv = [];
+        const inherited = process.execArgv;
+        for (let i = 0; i < inherited.length; i++) {
+          const flag = inherited[i];
+          if (flag === '-e' || flag === '--eval') { i++; continue; }
+          if (flag.startsWith('--eval=')) continue;
+          execArgv.push(flag);
+          if (['--title', '--redirect-warnings', '--max-old-space-size', '--max-semi-space-size'].includes(flag)) {
+            execArgv.push(inherited[++i]);
+          }
+        }
+      }
       if (!Array.isArray(execArgv)) throw new TypeError('Expected execArgv to be an array');
       const stdio = options.stdio ?? (options.silent ? 'pipe' : 'inherit');
       return launch(normalize(process.execPath, [...execArgv, file, ...args], { ...options, stdio })).child;

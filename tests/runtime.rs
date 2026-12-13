@@ -5387,6 +5387,27 @@ fn process_exit_events_and_warnings() {
 }
 
 #[test]
+fn fork_does_not_inherit_eval_source() {
+    let f = Fixture::new();
+    f.write("child.js", "console.log(process.execArgv.join(','));");
+    let script = r#"
+      const assert = require('node:assert/strict');
+      if (process.argv.length !== 1) process.exit(99);
+      const child = require('node:child_process').fork('child.js');
+      child.on('exit', code => assert.strictEqual(code, 0));
+    "#;
+    for args in [
+        vec!["--no-warnings", "-e", script],
+        vec!["--no-warnings", "--eval", script],
+        vec!["--no-warnings", &format!("--eval={script}")],
+    ] {
+        let output = f.run(&args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "--no-warnings\n");
+    }
+}
+
+#[test]
 fn process_env_define_property_requires_value() {
     let f = Fixture::new();
     f.check(
