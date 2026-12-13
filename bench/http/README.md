@@ -27,3 +27,18 @@ Linux x86-64 VM, Intel Xeon, Bun 1.4.5, oha 1.17.0, default settings.
 | Oden node:http | /users/42 | 19187.69 | 2.260 | 4.794 |
 
 This measures the Node server API, not Hono or outbound `http.request()`.
+
+## HTTPS
+
+`bun bench/hono/run.mjs --node-https` runs the same handlers using `node:https`
+and the repository's test certificate. It uses the same HTTP/1.1 workload and
+settings. The load generator accepts the local test certificate.
+
+| Runtime | Route | Requests/s | p50 (ms) | p99 (ms) |
+| --- | --- | ---: | ---: | ---: |
+| Bun node:https | /text | 49429.86 | 0.875 | 2.995 |
+| Bun node:https | /json | 46167.42 | 0.945 | 2.734 |
+| Bun node:https | /users/42 | 52311.18 | 0.851 | 2.136 |
+| Oden node:https | /text | 14816.93 | 2.916 | 17.180 |
+| Oden node:https | /json | 14970.88 | 2.977 | 13.674 |
+| Oden node:https | /users/42 | 6657.18 | 6.377 | 26.015 |
