@@ -33,8 +33,8 @@ fn invoke<'s>(
     let result = match op.as_str() {
         "buffer" => return crate::builtins::buffer::dispatch(scope, args),
         "crypto" => return crate::builtins::crypto::dispatch(scope, args),
-        "dgram" => return crate::builtins::dgram::dispatch(scope, args),
-        "dns" => return crate::builtins::dns::dispatch(scope, args),
+        "dgram" => return crate::builtins::net::dgram::dispatch(scope, args),
+        "dns" => return crate::builtins::net::dns::dispatch(scope, args),
         "fetch" => return crate::builtins::fetch::dispatch(scope, args),
         "fs" => return crate::builtins::fs::dispatch(scope, args),
         "http" => return crate::builtins::http::dispatch(scope, args),

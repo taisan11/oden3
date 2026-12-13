@@ -53,6 +53,6 @@ dependencies.
 URLPattern
 ==========
 
-src/vendor/urlpattern contains rust-urlpattern 0.6.0
+vendor/urlpattern contains rust-urlpattern 0.6.0
 (https://github.com/denoland/rust-urlpattern), with the spec's ECMAScript
 segment wildcard restored. Its MIT license is in that directory.

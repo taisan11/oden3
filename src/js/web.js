@@ -20,6 +20,16 @@
   let initEvent, dispatchEvent, dispatchTrustedEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
   const registerClone = (object, clone) => host('web', 'registerClone', object, clone);
   function rejectClone() { throw new DOMException('Unsupported object type', 'DataCloneError'); }
+  function setEntry(entries, name, value) {
+    const index = entries.findIndex(([key]) => key === name);
+    if (index < 0) {
+      entries.push([name, value]);
+      return entries;
+    }
+    entries = entries.filter(([key], offset) => key !== name || offset === index);
+    entries[index][1] = value;
+    return entries;
+  }
   function isObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
   function dictionary(value) {
     if (value != null && !isObject(value)) throw new TypeError('Expected a dictionary');
@@ -902,13 +912,7 @@
       this.#set(name, value);
     }
     #set(name, value) {
-      name = urlParamString(name); value = urlParamString(value);
-      const index = this.#entries.findIndex(([key]) => key === name);
-      if (index < 0) this.#entries.push([name, value]);
-      else {
-        this.#entries = this.#entries.filter(([key], offset) => key !== name || offset === index);
-        this.#entries[index][1] = value;
-      }
+      this.#entries = setEntry(this.#entries, urlParamString(name), urlParamString(value));
       this.#sync();
     }
     sort() {
@@ -1135,13 +1139,7 @@
     }
     set(name, value, filename) {
       if (arguments.length < 2) throw new TypeError('FormData name and value are required');
-      name = usv(name); value = this.#value(value, filename);
-      const index = this.#entries.findIndex(([key]) => key === name);
-      if (index < 0) this.#entries.push([name, value]);
-      else {
-        this.#entries = this.#entries.filter(([key], offset) => key !== name || offset === index);
-        this.#entries[index][1] = value;
-      }
+      this.#entries = setEntry(this.#entries, usv(name), this.#value(value, filename));
     }
     *entries() { for (let index = 0; index < this.#entries.length; index++) yield [...this.#entries[index]]; }
     *keys() { for (const [key] of this) yield key; }

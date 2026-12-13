@@ -174,7 +174,7 @@ fn decode_chunk_prefix(
     if size != 0 {
         return Ok(Some((suffix + chunks_at, size, Vec::new())));
     }
-    let Some(end) = super::serve_http1::trailer_end(&limited[chunks_at..]) else {
+    let Some(end) = super::serve::http1::trailer_end(&limited[chunks_at..]) else {
         return incomplete();
     };
     let trailers = &limited[chunks_at..chunks_at + end];
