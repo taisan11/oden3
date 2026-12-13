@@ -320,8 +320,13 @@
     getHeaders() { return this.headers.object(); }
     end(chunk, encoding, callback) {
       if (!this.headersSent && !this.writableLength && this._knownLength === null) {
-        this._knownLength = typeof chunk === 'string' ? Buffer.byteLength(chunk, typeof encoding === 'string' ? encoding : undefined) :
-          ArrayBuffer.isView(chunk) ? chunk.byteLength : 0;
+        if (typeof chunk === 'string') {
+          if (typeof encoding === 'function') { callback = encoding; encoding = undefined; }
+          if (encoding && !Buffer.isEncoding(encoding)) return super.end(chunk, encoding, callback);
+          chunk = Buffer.from(chunk, encoding || this._writableState.defaultEncoding);
+          encoding = undefined;
+        }
+        this._knownLength = ArrayBuffer.isView(chunk) ? chunk.byteLength : 0;
       }
       return super.end(chunk, encoding, callback);
     }

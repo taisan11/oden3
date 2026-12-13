@@ -2004,6 +2004,35 @@ fn destroying_http_server_response_closes_the_connection() {
 }
 
 #[test]
+fn http_end_uses_default_encoding_for_content_length() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('encoded exchange did not finish'); }, 3000);
+        const server = http.createServer(async (req, res) => {
+          assert.equal(req.headers['content-length'], '1');
+          const chunks = [];
+          for await (const chunk of req) chunks.push(chunk);
+          assert.deepEqual([...Buffer.concat(chunks)], [233]);
+          res.setDefaultEncoding('latin1');
+          res.end('é', '');
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const req = http.request('http://127.0.0.1:' + server.address().port, { method: 'POST' }, async (res) => {
+            assert.equal(res.headers['content-length'], '1');
+            const chunks = [];
+            for await (const chunk of res) chunks.push(chunk);
+            assert.deepEqual([...Buffer.concat(chunks)], [233]);
+            server.close(() => clearTimeout(deadline));
+          });
+          req.setDefaultEncoding('latin1').end('é');
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_request_honors_pre_aborted_and_in_flight_signals() {
     Fixture::new().check(
         r#"
