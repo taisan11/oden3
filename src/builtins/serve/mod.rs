@@ -1,9 +1,12 @@
+pub(super) mod http1;
+
 use super::{
     http2::{self, BodyChunk},
-    net::Transport,
-    serve_http1 as http1,
-    socket::{self, TcpTransport},
-    tls::{self, Handshake},
+    net::{
+        Transport,
+        socket::{self, TcpTransport},
+        tls::{self, Handshake},
+    },
 };
 use crate::{
     Runtime,

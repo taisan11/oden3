@@ -10,12 +10,12 @@ mod cli;
 mod dotenv;
 mod esm;
 mod host;
+mod host_resources;
 mod subprocess;
 
 use std::{
     path::{Path, PathBuf, Prefix},
     process::ExitCode,
-    task::{Context, Poll, Waker},
     time::{Duration, Instant},
 };
 use v8::{Global, Local, PinScope, Value};
@@ -151,8 +151,8 @@ pub(crate) struct Runtime {
     vm: builtins::vm::Vm,
     workers: builtins::worker_threads::Workers,
     crypto: builtins::crypto::Crypto,
-    dgram: builtins::dgram::Dgram,
-    dns: builtins::dns::Dns,
+    dgram: builtins::net::dgram::Dgram,
+    dns: builtins::net::dns::Dns,
     net: builtins::net::Net,
     http2: builtins::http2::Sessions,
     zlib: builtins::zlib::Zlib,
@@ -199,21 +199,9 @@ pub(crate) fn run_isolate(
         libc::umask(mask);
         mask
     };
-    let mut engine = deno_core::JsRuntime::new(deno_core::RuntimeOptions {
-        extensions: vec![deno_napi::deno_napi::init(None)],
-        ..Default::default()
-    });
-    engine
-        .op_state()
-        .borrow_mut()
-        .put(deno_permissions::PermissionsContainer::allow_all(
-            std::sync::Arc::new(deno_permissions::RuntimePermissionDescriptorParser::new(
-                sys_traits::impls::RealSys,
-            )),
-        ));
+    let mut engine = deno_core::JsRuntime::new(Default::default());
     let context = engine.main_context();
-    // The engine owns this isolate; Oden and the Node-API scheduler enter it
-    // on the same thread, using nested handle scopes.
+    // The engine owns this isolate; Oden enters it on the same thread.
     let mut isolate =
         unsafe { v8::Isolate::from_raw_isolate_ptr(engine.v8_isolate().as_raw_isolate_ptr()) };
     if let Some(ref control) = worker_control {
@@ -286,7 +274,9 @@ pub(crate) fn run_isolate(
     let context = Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, context);
     v8::tc_scope!(let scope, scope);
-    match run(scope, &argv, &exec_args, eval_code.as_deref(), &mut engine) {
+    let result = run(scope, &argv, &exec_args, eval_code.as_deref());
+    builtins::napi::finalize_addons(scope);
+    match result {
         Some(code) => (code, None),
         None => {
             if let Some(code) = scope.get_slot::<Runtime>().and_then(|r| r.worker_exit_code) {
@@ -385,56 +375,37 @@ fn run(
     argv: &[String],
     exec_args: &[String],
     eval_code: Option<&str>,
-    engine: &mut deno_core::JsRuntime,
 ) -> Option<u8> {
     let entry = argv.get(1).map(String::as_str).unwrap_or("[eval]");
-    let source = v8::String::new(scope, runtime_js!("bootstrap.js"))?;
-    let origin = origin(scope, "oden3:bootstrap", false)?;
-    let init = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
+    let init = run_script(scope, runtime_js!("bootstrap.js"), "oden3:bootstrap")?;
     let init = Local::<v8::Function>::try_from(init).ok()?;
-    let source = v8::String::new(scope, runtime_js!("builtins.js"))?;
-    let origin = crate::origin(scope, "oden3:builtins", false)?;
-    let builtins = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("test_builtin.js"))?;
-    let origin = crate::origin(scope, "node:internal/test_runner/oden3", false)?;
-    let test_builtin = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("child_process.js"))?;
-    let origin = crate::origin(scope, "oden3:child_process", false)?;
-    let child_process = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("web.js"))?;
-    let origin = crate::origin(scope, "oden3:web", false)?;
-    let web = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("web_streams.js"))?;
-    let origin = crate::origin(scope, "oden3:streams", false)?;
-    let streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("fetch.js"))?;
-    let origin = crate::origin(scope, "oden3:fetch", false)?;
-    let fetch = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("serve.js"))?;
-    let origin = crate::origin(scope, "oden3:serve", false)?;
-    let serve = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("node_streams.js"))?;
-    let origin = crate::origin(scope, "oden3:node-streams", false)?;
-    let node_streams = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("compression_crypto.js"))?;
-    let origin = crate::origin(scope, "oden3:compression-crypto", false)?;
-    let compression_crypto = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("async_hooks.js"))?;
-    let origin = crate::origin(scope, "oden3:async_hooks", false)?;
-    let async_hooks = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("network.js"))?;
-    let origin = crate::origin(scope, "oden3:network", false)?;
-    let network = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let source = v8::String::new(scope, runtime_js!("http.js"))?;
-    let origin = crate::origin(scope, "oden3:http", false)?;
-    let http = v8::Script::compile(scope, source, Some(&origin))?.run(scope)?;
-    let host = v8::Function::new(scope, host::dispatch)?;
-    let addon_loader = Local::new(
+    let builtins = run_script(scope, runtime_js!("builtins.js"), "oden3:builtins")?;
+    let test_builtin = run_script(
         scope,
-        engine
-            .execute_script("oden3:addons", "Deno.core.ops.op_napi_open")
-            .ok()?,
-    );
+        runtime_js!("test_builtin.js"),
+        "node:internal/test_runner/oden3",
+    )?;
+    let child_process = run_script(scope, runtime_js!("child_process.js"), "oden3:child_process")?;
+    let web = run_script(scope, runtime_js!("web.js"), "oden3:web")?;
+    let streams = run_script(scope, runtime_js!("web_streams.js"), "oden3:streams")?;
+    let fetch = run_script(scope, runtime_js!("fetch.js"), "oden3:fetch")?;
+    let serve = run_script(scope, runtime_js!("serve.js"), "oden3:serve")?;
+    let node_streams = run_script(scope, runtime_js!("node_streams.js"), "oden3:node-streams")?;
+    let compression_crypto = run_script(
+        scope,
+        runtime_js!("compression_crypto.js"),
+        "oden3:compression-crypto",
+    )?;
+    let async_hooks = run_script(scope, runtime_js!("async_hooks.js"), "oden3:async_hooks")?;
+    let diagnostics_channel = run_script(
+        scope,
+        runtime_js!("diagnostics_channel.js"),
+        "oden3:diagnostics_channel",
+    )?;
+    let network = run_script(scope, runtime_js!("network.js"), "oden3:network")?;
+    let http = run_script(scope, runtime_js!("http.js"), "oden3:http")?;
+    let host = v8::Function::new(scope, host::dispatch)?;
+    let addon_loader = v8::Function::new(scope, builtins::napi::open_addon)?;
     let argv: Vec<_> = argv.iter().map(|arg| js_string(scope, arg)).collect();
     let js_argv = v8::Array::new_with_elements(scope, &argv);
     let exec_args: Vec<_> = exec_args.iter().map(|arg| js_string(scope, arg)).collect();
@@ -459,7 +430,8 @@ fn run(
             js_exec_args.into(),
             serve,
             network,
-            addon_loader,
+            addon_loader.into(),
+            diagnostics_channel,
         ],
     )?)
     .ok()?;
@@ -493,7 +465,6 @@ fn run(
     let destroy = js_string(scope, "destroyAsyncResources");
     let platform = v8::V8::get_current_platform();
     let mut emitted_before_exit = false;
-    let native_addon_loaded = js_string(scope, "nativeAddonLoaded");
     loop {
         if scope
             .get_slot::<Runtime>()
@@ -572,21 +543,6 @@ fn run(
             continue;
         }
 
-        let native_pending = if step.call(scope, nil, &[native_addon_loaded])?.is_true() {
-            match engine
-                .poll_event_loop(&mut Context::from_waker(Waker::noop()), Default::default())
-            {
-                Poll::Pending => true,
-                Poll::Ready(Ok(())) => false,
-                Poll::Ready(Err(error)) => {
-                    throw_error(scope, &error.to_string());
-                    return None;
-                }
-            }
-        } else {
-            false
-        };
-
         if let Some(completion) = scope.get_slot_mut::<Runtime>().unwrap().io.ready() {
             completion.resolve(scope)?;
             emitted_before_exit = false;
@@ -604,7 +560,7 @@ fn run(
         }
         let is_worker = !scope.get_slot::<Runtime>().unwrap().is_main_thread;
         let timeout = (delay > 0).then(|| Duration::from_millis(delay as u64));
-        let timeout = if native_pending || wasm_pending {
+        let timeout = if wasm_pending {
             Some(timeout.map_or(Duration::from_millis(5), |d| {
                 d.min(Duration::from_millis(5))
             }))
@@ -625,9 +581,6 @@ fn run(
                 emitted_before_exit = false;
             }
         } else if let Some(timeout) = timeout {
-            if native_pending {
-                scope.get_slot_mut::<Runtime>()?.io.poll();
-            }
             let sleep_dur = if is_worker {
                 timeout.min(Duration::from_millis(20))
             } else {
@@ -680,6 +633,16 @@ pub fn origin<'s>(
         is_module,
         None,
     ))
+}
+
+fn run_script<'s>(
+    scope: &mut PinScope<'s, '_>,
+    source: &str,
+    filename: &str,
+) -> Option<Local<'s, Value>> {
+    let source = v8::String::new(scope, source)?;
+    let origin = origin(scope, filename, false)?;
+    v8::Script::compile(scope, source, Some(&origin))?.run(scope)
 }
 
 fn format_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> String {

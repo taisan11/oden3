@@ -107,6 +107,25 @@ enum Record {
     },
 }
 
+impl Record {
+    fn kind(&self) -> &'static str {
+        match self {
+            Record::A { .. } => "A",
+            Record::Aaaa { .. } => "AAAA",
+            Record::Cname(_) => "CNAME",
+            Record::Ns(_) => "NS",
+            Record::Ptr(_) => "PTR",
+            Record::Mx { .. } => "MX",
+            Record::Txt(_) => "TXT",
+            Record::Soa { .. } => "SOA",
+            Record::Srv { .. } => "SRV",
+            Record::Naptr { .. } => "NAPTR",
+            Record::Tlsa { .. } => "TLSA",
+            Record::Caa { .. } => "CAA",
+        }
+    }
+}
+
 fn to_ascii_hostname(hostname: &str) -> Result<String, ()> {
     if hostname.is_ascii() {
         return Ok(hostname.to_string());
@@ -292,45 +311,17 @@ fn do_lookup_service(address: String, port: u16) -> Result<(String, String), Dns
         .map_err(|_| DnsError::new("EINVAL", "getnameinfo", Some(address.clone())))?;
     let mut host_buf = [0u8; 1025];
     let mut serv_buf = [0u8; 32];
-    let rc = match ip {
-        IpAddr::V4(v4) => {
-            let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
-            sa.sin_family = libc::AF_INET as libc::sa_family_t;
-            sa.sin_port = port.to_be();
-            sa.sin_addr = libc::in_addr {
-                s_addr: u32::from(v4).to_be(),
-            };
-            unsafe {
-                libc::getnameinfo(
-                    &sa as *const _ as *const libc::sockaddr,
-                    std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                    host_buf.as_mut_ptr() as *mut libc::c_char,
-                    host_buf.len() as libc::socklen_t,
-                    serv_buf.as_mut_ptr() as *mut libc::c_char,
-                    serv_buf.len() as libc::socklen_t,
-                    libc::NI_NAMEREQD,
-                )
-            }
-        }
-        IpAddr::V6(v6) => {
-            let mut sa: libc::sockaddr_in6 = unsafe { std::mem::zeroed() };
-            sa.sin6_family = libc::AF_INET6 as libc::sa_family_t;
-            sa.sin6_port = port.to_be();
-            sa.sin6_addr = libc::in6_addr {
-                s6_addr: v6.octets(),
-            };
-            unsafe {
-                libc::getnameinfo(
-                    &sa as *const _ as *const libc::sockaddr,
-                    std::mem::size_of::<libc::sockaddr_in6>() as libc::socklen_t,
-                    host_buf.as_mut_ptr() as *mut libc::c_char,
-                    host_buf.len() as libc::socklen_t,
-                    serv_buf.as_mut_ptr() as *mut libc::c_char,
-                    serv_buf.len() as libc::socklen_t,
-                    libc::NI_NAMEREQD,
-                )
-            }
-        }
+    let addr = socket2::SockAddr::from(SocketAddr::new(ip, port));
+    let rc = unsafe {
+        libc::getnameinfo(
+            addr.as_ptr().cast(),
+            addr.len(),
+            host_buf.as_mut_ptr().cast(),
+            host_buf.len() as libc::socklen_t,
+            serv_buf.as_mut_ptr().cast(),
+            serv_buf.len() as libc::socklen_t,
+            libc::NI_NAMEREQD,
+        )
     };
     if rc != 0 {
         let code = match rc {
@@ -785,66 +776,25 @@ fn record_to_v8<'s>(
         obj.set(scope, key, val)
     };
 
+    let kind = rec.kind();
+    let obj = v8::Object::new(scope);
     match rec {
-        Record::A { address, ttl } => {
+        Record::A { address, ttl } | Record::Aaaa { address, ttl } => {
             if !include_type && !include_ttl {
                 return Some(js_string(scope, &address));
             }
-            let obj = v8::Object::new(scope);
             set_str(scope, obj, "address", &address)?;
             set_num(scope, obj, "ttl", ttl as f64)?;
-            if include_type {
-                set_str(scope, obj, "type", "A")?;
-            }
-            Some(obj.into())
         }
-        Record::Aaaa { address, ttl } => {
-            if !include_type && !include_ttl {
-                return Some(js_string(scope, &address));
-            }
-            let obj = v8::Object::new(scope);
-            set_str(scope, obj, "address", &address)?;
-            set_num(scope, obj, "ttl", ttl as f64)?;
-            if include_type {
-                set_str(scope, obj, "type", "AAAA")?;
-            }
-            Some(obj.into())
-        }
-        Record::Cname(val) => {
+        Record::Cname(val) | Record::Ns(val) | Record::Ptr(val) => {
             if !include_type {
                 return Some(js_string(scope, &val));
             }
-            let obj = v8::Object::new(scope);
             set_str(scope, obj, "value", &val)?;
-            set_str(scope, obj, "type", "CNAME")?;
-            Some(obj.into())
-        }
-        Record::Ns(val) => {
-            if !include_type {
-                return Some(js_string(scope, &val));
-            }
-            let obj = v8::Object::new(scope);
-            set_str(scope, obj, "value", &val)?;
-            set_str(scope, obj, "type", "NS")?;
-            Some(obj.into())
-        }
-        Record::Ptr(val) => {
-            if !include_type {
-                return Some(js_string(scope, &val));
-            }
-            let obj = v8::Object::new(scope);
-            set_str(scope, obj, "value", &val)?;
-            set_str(scope, obj, "type", "PTR")?;
-            Some(obj.into())
         }
         Record::Mx { exchange, priority } => {
-            let obj = v8::Object::new(scope);
             set_str(scope, obj, "exchange", &exchange)?;
             set_num(scope, obj, "priority", priority as f64)?;
-            if include_type {
-                set_str(scope, obj, "type", "MX")?;
-            }
-            Some(obj.into())
         }
         Record::Txt(chunks) => {
             let elems: Vec<Local<Value>> = chunks.iter().map(|s| js_string(scope, s)).collect();
@@ -852,11 +802,8 @@ fn record_to_v8<'s>(
             if !include_type {
                 return Some(arr.into());
             }
-            let obj = v8::Object::new(scope);
             let entries_key = js_string(scope, "entries");
             obj.set(scope, entries_key, arr.into())?;
-            set_str(scope, obj, "type", "TXT")?;
-            Some(obj.into())
         }
         Record::Soa {
             nsname,
@@ -867,7 +814,6 @@ fn record_to_v8<'s>(
             expire,
             minttl,
         } => {
-            let obj = v8::Object::new(scope);
             set_str(scope, obj, "nsname", &nsname)?;
             set_str(scope, obj, "hostmaster", &hostmaster)?;
             set_num(scope, obj, "serial", serial as f64)?;
@@ -875,10 +821,6 @@ fn record_to_v8<'s>(
             set_num(scope, obj, "retry", retry as f64)?;
             set_num(scope, obj, "expire", expire as f64)?;
             set_num(scope, obj, "minttl", minttl as f64)?;
-            if include_type {
-                set_str(scope, obj, "type", "SOA")?;
-            }
-            Some(obj.into())
         }
         Record::Srv {
             name,
@@ -886,15 +828,10 @@ fn record_to_v8<'s>(
             priority,
             weight,
         } => {
-            let obj = v8::Object::new(scope);
             set_str(scope, obj, "name", &name)?;
             set_num(scope, obj, "port", port as f64)?;
             set_num(scope, obj, "priority", priority as f64)?;
             set_num(scope, obj, "weight", weight as f64)?;
-            if include_type {
-                set_str(scope, obj, "type", "SRV")?;
-            }
-            Some(obj.into())
         }
         Record::Naptr {
             flags,
@@ -904,17 +841,12 @@ fn record_to_v8<'s>(
             order,
             preference,
         } => {
-            let obj = v8::Object::new(scope);
             set_str(scope, obj, "flags", &flags)?;
             set_str(scope, obj, "service", &service)?;
             set_str(scope, obj, "regexp", &regexp)?;
             set_str(scope, obj, "replacement", &replacement)?;
             set_num(scope, obj, "order", order as f64)?;
             set_num(scope, obj, "preference", preference as f64)?;
-            if include_type {
-                set_str(scope, obj, "type", "NAPTR")?;
-            }
-            Some(obj.into())
         }
         Record::Tlsa {
             cert_usage,
@@ -922,32 +854,26 @@ fn record_to_v8<'s>(
             match_type,
             data,
         } => {
-            let obj = v8::Object::new(scope);
             set_num(scope, obj, "certUsage", cert_usage as f64)?;
             set_num(scope, obj, "selector", selector as f64)?;
             set_num(scope, obj, "match", match_type as f64)?;
             let data_val = byte_array(scope, data)?;
             let data_key = js_string(scope, "data");
             obj.set(scope, data_key, data_val)?;
-            if include_type {
-                set_str(scope, obj, "type", "TLSA")?;
-            }
-            Some(obj.into())
         }
         Record::Caa {
             critical,
             tag,
             value,
         } => {
-            let obj = v8::Object::new(scope);
             set_num(scope, obj, "critical", critical as f64)?;
             set_str(scope, obj, &tag, &value)?;
-            if include_type {
-                set_str(scope, obj, "type", "CAA")?;
-            }
-            Some(obj.into())
         }
     }
+    if include_type {
+        set_str(scope, obj, "type", kind)?;
+    }
+    Some(obj.into())
 }
 
 pub fn dispatch<'s>(
@@ -1003,9 +929,7 @@ pub fn dispatch<'s>(
                         let mut elems = Vec::with_capacity(addrs.len());
                         for (addr, fam) in addrs {
                             let obj = v8::Object::new(scope);
-                            let ak = js_string(scope, "address");
-                            let av = js_string(scope, &addr);
-                            obj.set(scope, ak, av)?;
+                            set_str(scope, obj, "address", &addr)?;
                             let fk = js_string(scope, "family");
                             let fv = v8::Integer::new(scope, fam as i32).into();
                             obj.set(scope, fk, fv)?;
@@ -1038,12 +962,8 @@ pub fn dispatch<'s>(
                 |scope, result| match result {
                     Ok((host, serv)) => {
                         let obj = v8::Object::new(scope);
-                        let hk = js_string(scope, "hostname");
-                        let hv = js_string(scope, &host);
-                        obj.set(scope, hk, hv)?;
-                        let sk = js_string(scope, "service");
-                        let sv = js_string(scope, &serv);
-                        obj.set(scope, sk, sv)?;
+                        set_str(scope, obj, "hostname", &host)?;
+                        set_str(scope, obj, "service", &serv)?;
                         Some(Ok(obj.into()))
                     }
                     Err(err) => Some(Err(err.to_v8(scope)?)),
