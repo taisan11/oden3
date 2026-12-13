@@ -28,6 +28,14 @@ measurement per route. For a shorter run:
 CONNECTIONS=10 WARMUP=1s DURATION=2s bun bench/hono/run.mjs
 ```
 
+For a main/branch HTTP/1.1 comparison, set `ODEN_BASELINE` to the absolute
+path of a release binary built from main. Set `ODEN_EXECUTABLE` to use a
+prebuilt branch binary instead of building it in the runner.
+For HTTP/3 on the same routes, build oha with
+`cargo install oha --version 1.17.0 --locked --features http3` and run
+`bun bench/hono/run.mjs --http3`. This mode uses the local TLS test
+certificate, and oha checks that every request returns 200 over HTTP/3.
+
 Client and servers share one machine. This measures the full local HTTP stack,
 not just Hono routing; host load and connection settings can change the results.
 

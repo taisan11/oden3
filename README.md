@@ -162,6 +162,13 @@ The server exposes `hostname`, the actual `port`, and a `url` (a `URL` object).
 Handlers receive a Web `Request` and return a `Response` or a promise for one.
 Incoming request bodies and outgoing response bodies stream using Web Streams.
 
+To serve HTTP/3, pass `http3: true` and `tls: { cert, key }` with a PEM
+certificate chain and private key (strings or byte arrays). This listens on
+UDP only and reports an `https:` URL; use an HTTP/3-capable client that can
+connect directly, for example `curl --http3-only https://localhost:3000/`.
+It does not start an HTTPS/TCP fallback listener or advertise `Alt-Svc`.
+The HTTP/3 codec limits incoming request bodies to 16 MiB per stream.
+
 The server keeps the process alive until stopped. `server.stop()` and
 `server.shutdown()` both return `server.finished`. Shutdown closes the listener
 and waits for active responses to finish. An optional `signal` starts the same

@@ -72,6 +72,259 @@ fn stderr(output: &Output) -> &str {
     std::str::from_utf8(&output.stderr).unwrap()
 }
 
+#[tokio::test]
+async fn oden_serve_http3_round_trip_and_shutdown() {
+    use rustls::{
+        ClientConfig, RootCertStore,
+        crypto::aws_lc_rs,
+        pki_types::{CertificateDer, pem::PemObject},
+    };
+    use shiguredo_http3::{Event, Header, Settings};
+    use std::{
+        io::{BufRead, BufReader},
+        process::{Child, Stdio},
+        sync::Arc,
+        time::Duration,
+    };
+    use tobi_quic::{Client, ClientTlsConfig, Connect, IoConfig};
+
+    struct Server(Child);
+    impl Drop for Server {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn headers(method: &str, path: &str, authority: &str) -> Vec<Header> {
+        [
+            (":method", method),
+            (":scheme", "https"),
+            (":authority", authority),
+            (":path", path),
+        ]
+        .map(|(name, value)| Header::new(name, value).unwrap())
+        .into()
+    }
+
+    async fn body(client: &mut tobi_http3::Connection, id: u64) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        loop {
+            match client.next_event().await.unwrap() {
+                Event::Header {
+                    stream_id,
+                    name,
+                    value,
+                    ..
+                } if stream_id == id && name == b":status" => {
+                    assert_eq!(value, b"200");
+                }
+                Event::Data { stream_id, data } if stream_id == id => bytes.extend(data),
+                Event::StreamEnd { stream_id } if stream_id == id => return bytes,
+                _ => {}
+            }
+        }
+    }
+
+    let fixture = tls_fixture();
+    fixture.write(
+        "h3.cjs",
+        r#"
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const watchdog = setTimeout(() => { throw new Error('HTTP/3 test timed out'); }, 10000);
+const tls = { cert: readFileSync('cert.pem'), key: readFileSync('key.pem', 'utf8') };
+assert.throws(() => Oden.serve({ http3: true, fetch() {} }), /TLS cert and key/);
+let markCancelled;
+let markDisconnected;
+let markPending;
+const cancelled = new Promise(resolve => { markCancelled = resolve; });
+const disconnected = new Promise(resolve => { markDisconnected = resolve; });
+const pending = new Promise(resolve => { markPending = resolve; });
+const server = Oden.serve({
+  http3: true, tls, port: 0,
+  fetch(req) {
+    const url = new URL(req.url);
+    assert.equal(url.protocol, 'https:');
+    assert.equal(url.host, 'localhost:' + server.port);
+    switch (url.pathname) {
+      case '/echo':
+        return new Response(req.body.pipeThrough(new TransformStream({
+          transform(chunk, controller) {
+            const bytes = new Uint8Array(chunk.length);
+            for (let i = 0; i < chunk.length; i++) bytes[i] = chunk[i] ^ 255;
+            controller.enqueue(bytes);
+          }
+        })));
+      case '/cancel':
+      case '/disconnect':
+        req.signal.addEventListener('abort',
+          url.pathname === '/cancel' ? markCancelled : markDisconnected, { once: true });
+        return new Response(new ReadableStream({
+          start(controller) { controller.enqueue(new Uint8Array([42])); }
+        }));
+      case '/after-cancel':
+        return cancelled.then(() => new Response('stream aborted'));
+      case '/after-disconnect':
+        return disconnected.then(() => new Response('connection aborted'));
+      case '/pending':
+        markPending();
+        return new Promise(resolve => setTimeout(() => resolve(new Response('drained')), 100));
+      case '/stop':
+        return pending.then(() => {
+          server.stop();
+          return new Response('stopping');
+        });
+      default:
+        return new Response(url.pathname + url.search);
+    }
+  }
+});
+assert.equal(server.url.href, 'https://127.0.0.1:' + server.port + '/');
+assert.throws(() => Oden.serve({ http3: true, tls, port: server.port, fetch() {} }));
+console.log(server.port);
+server.finished.then(() => {
+  clearTimeout(watchdog);
+  console.log('finished');
+});
+"#,
+    );
+    let mut server = Server(
+        Command::new(env!("CARGO_BIN_EXE_oden3"))
+            .current_dir(&fixture.0)
+            .arg("h3.cjs")
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut stdout = BufReader::new(server.0.stdout.take().unwrap()).lines();
+    let port = stdout
+        .next()
+        .expect("server should report UDP port")
+        .unwrap()
+        .parse::<u16>()
+        .unwrap();
+    let server_addr = ([127, 0, 0, 1], port).into();
+    assert!(std::net::TcpStream::connect(server_addr).is_err());
+    let authority = format!("localhost:{port}");
+    let read = |path| headers("GET", path, &authority);
+    let mut roots = RootCertStore::empty();
+    roots
+        .add(CertificateDer::from_pem_slice(include_bytes!("fixtures/tls/ca.pem")).unwrap())
+        .unwrap();
+    let mut tls = ClientConfig::builder_with_provider(Arc::new(aws_lc_rs::default_provider()))
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    let client = Client::builder()
+        .with_tls(ClientTlsConfig::new(Arc::new(tls)))
+        .with_io(IoConfig::new(([127, 0, 0, 1], 0).into()))
+        .start()
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        let quic = client
+            .connect(Connect::new(server_addr, "localhost"))
+            .await
+            .unwrap();
+        let mut h3 = tobi_http3::Connection::client(quic.clone(), Settings::default(), None)
+            .await
+            .unwrap();
+        let id = h3.send_request(&read("/first?x=1"), true).await.unwrap();
+        assert_eq!(body(&mut h3, id).await, b"/first?x=1");
+
+        let echo = h3
+            .send_request(&headers("POST", "/echo", &authority), false)
+            .await
+            .unwrap();
+        let first = vec![0x71; 64 * 1024];
+        h3.send_body(echo, &first, false).unwrap();
+        let other = h3.send_request(&read("/parallel"), true).await.unwrap();
+        let mut received = 0;
+        let mut parallel = Vec::new();
+        let mut parallel_done = false;
+        while received < first.len() || !parallel_done {
+            match h3.next_event().await.unwrap() {
+                Event::Data { stream_id, data } if stream_id == echo => {
+                    assert!(data.iter().all(|&byte| byte == 0x8e));
+                    received += data.len();
+                }
+                Event::Data { stream_id, data } if stream_id == other => parallel.extend(data),
+                Event::StreamEnd { stream_id } if stream_id == other => parallel_done = true,
+                _ => {}
+            }
+        }
+        assert_eq!(received, first.len());
+        assert_eq!(parallel, b"/parallel");
+        h3.send_body(echo, b"tail", true).unwrap();
+        assert_eq!(body(&mut h3, echo).await, (*b"tail").map(|byte| !byte));
+
+        let cancel = h3.send_request(&read("/cancel"), true).await.unwrap();
+        loop {
+            if let Event::Data { stream_id, data } = h3.next_event().await.unwrap()
+                && stream_id == cancel
+            {
+                assert_eq!(data, [42]);
+                break;
+            }
+        }
+        quic.stop_sending(cancel, 0x10c).await.unwrap();
+        let unaffected = h3.send_request(&read("/after-cancel"), true).await.unwrap();
+        assert_eq!(body(&mut h3, unaffected).await, b"stream aborted");
+
+        let other_quic = client
+            .connect(Connect::new(server_addr, "localhost"))
+            .await
+            .unwrap();
+        let mut other_h3 =
+            tobi_http3::Connection::client(other_quic.clone(), Settings::default(), None)
+                .await
+                .unwrap();
+        let disconnect = other_h3
+            .send_request(&read("/disconnect"), true)
+            .await
+            .unwrap();
+        loop {
+            if let Event::Data { stream_id, data } = other_h3.next_event().await.unwrap()
+                && stream_id == disconnect
+            {
+                assert_eq!(data, [42]);
+                break;
+            }
+        }
+        other_quic.close_application(0x100, b"").await.unwrap();
+        let unaffected = h3
+            .send_request(&read("/after-disconnect"), true)
+            .await
+            .unwrap();
+        assert_eq!(body(&mut h3, unaffected).await, b"connection aborted");
+
+        let pending = h3.send_request(&read("/pending"), true).await.unwrap();
+        let stop = h3.send_request(&read("/stop"), true).await.unwrap();
+        let (mut pending_body, mut stop_body) = (Vec::new(), Vec::new());
+        let (mut pending_done, mut stop_done) = (false, false);
+        while !pending_done || !stop_done {
+            match h3.next_event().await.unwrap() {
+                Event::Data { stream_id, data } if stream_id == pending => {
+                    pending_body.extend(data)
+                }
+                Event::Data { stream_id, data } if stream_id == stop => stop_body.extend(data),
+                Event::StreamEnd { stream_id } if stream_id == pending => pending_done = true,
+                Event::StreamEnd { stream_id } if stream_id == stop => stop_done = true,
+                _ => {}
+            }
+        }
+        assert_eq!(pending_body, b"drained");
+        assert_eq!(stop_body, b"stopping");
+        quic.closed().await;
+    })
+    .await
+    .expect("HTTP/3 client timed out");
+    assert_eq!(stdout.next().unwrap().unwrap(), "finished");
+    assert!(server.0.wait().unwrap().success());
+}
+
 fn tls_fixture() -> Fixture {
     let fixture = Fixture::new();
     for (name, pem) in [

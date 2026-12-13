@@ -208,17 +208,43 @@ pub(super) fn server_config<'s>(
     let mut config = if cert.is_undefined() && key.is_undefined() {
         builder.with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()))
     } else {
-        let certs = pem_items(list(scope, cert)?, "certificate")?;
-        if key.is_undefined() {
-            return Err("A private key is required with the TLS certificate".into());
-        }
-        let key = bytes(scope, key).ok_or("Invalid TLS key")?;
-        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|err| err.to_string())?;
+        let (certs, key) = server_credentials(scope, cert, key)?;
         builder
             .with_single_cert(certs, key)
             .map_err(|err| err.to_string())?
     };
     config.alpn_protocols = alpn(scope, options)?;
+    Ok(Arc::new(config))
+}
+
+fn server_credentials(
+    scope: &mut PinScope<'_, '_>,
+    cert: Local<Value>,
+    key: Local<Value>,
+) -> Result<(Vec<CertificateDer<'static>>, PrivateKeyDer<'static>), String> {
+    let certs = pem_items(list(scope, cert)?, "certificate")?;
+    if key.is_undefined() {
+        return Err("A private key is required with the TLS certificate".into());
+    }
+    let key = bytes(scope, key).ok_or("Invalid TLS key")?;
+    let key = PrivateKeyDer::from_pem_slice(&key).map_err(|err| err.to_string())?;
+    Ok((certs, key))
+}
+
+pub(super) fn quic_server_config<'s>(
+    scope: &mut PinScope<'s, '_>,
+    options: Local<'s, v8::Object>,
+) -> Result<Arc<ServerConfig>, String> {
+    let cert = property(scope, options, "cert").ok_or("Invalid TLS certificate")?;
+    let key = property(scope, options, "key").ok_or("Invalid TLS key")?;
+    let (certs, key) = server_credentials(scope, cert, key)?;
+    let mut config = ServerConfig::builder_with_provider(provider())
+        .with_protocol_versions(&[&rustls::version::TLS13])
+        .map_err(|err| err.to_string())?
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|err| err.to_string())?;
+    config.alpn_protocols = vec![b"h3".to_vec()];
     Ok(Arc::new(config))
 }
 
