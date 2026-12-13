@@ -253,19 +253,24 @@
       async pull(controller) {
         reader ??= source.getReader();
         try {
-          const { done, value } = await reader.read();
-          if (signal?.aborted) {
-            reader.releaseLock();
-            return;
-          }
-          if (done) {
-            removeAbort?.();
-            controller.close();
-            controller.byobRequest?.respond(0);
-            reader.releaseLock();
-          } else {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (signal?.aborted) {
+              reader.releaseLock();
+              return;
+            }
+            if (done) {
+              removeAbort?.();
+              controller.close();
+              controller.byobRequest?.respond(0);
+              reader.releaseLock();
+              return;
+            }
             if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
-            if (value.byteLength) controller.enqueue(new Uint8Array(value));
+            if (value.byteLength) {
+              controller.enqueue(new Uint8Array(value));
+              return;
+            }
           }
         } catch (error) {
           removeAbort?.();

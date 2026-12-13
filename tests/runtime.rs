@@ -2915,6 +2915,7 @@ let crossOrigin;
     const url = new URL('/upload', server.url);
     const stream = new ReadableStream({
       async start(controller) {
+        controller.enqueue(new Uint8Array());
         controller.enqueue(encoder.encode('first'));
         await first;
         controller.enqueue(encoder.encode(' second'));
