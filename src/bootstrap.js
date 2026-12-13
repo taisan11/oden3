@@ -353,7 +353,7 @@
             host('vm', 'destroyContext', ctxId);
           }
         }
-        return this.runInContext(contextObject, options);
+        return this.runInContext(contextObject, opts);
       }
       runInContext(contextifiedObject, options) {
         const ctxId = ensureContext(contextifiedObject);
