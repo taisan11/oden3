@@ -54,7 +54,7 @@ pub(crate) fn bytes_mut(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Op
     })
 }
 
-fn one_byte<'s>(scope: &mut PinScope<'s, '_>, bytes: &[u8]) -> Option<Local<'s, Value>> {
+pub(crate) fn one_byte<'s>(scope: &mut PinScope<'s, '_>, bytes: &[u8]) -> Option<Local<'s, Value>> {
     match v8::String::new_from_one_byte(scope, bytes, v8::NewStringType::Normal) {
         Some(text) => Some(text.into()),
         None => Some(crate::throw_error(scope, "String is too large")),
@@ -215,7 +215,7 @@ fn from_string(scope: &mut PinScope<'_, '_>, kind: &str, text: Local<v8::String>
     }
 }
 
-fn to_string<'s>(
+pub(crate) fn to_string<'s>(
     scope: &mut PinScope<'s, '_>,
     kind: &str,
     bytes: &[u8],

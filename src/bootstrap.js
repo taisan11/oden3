@@ -366,7 +366,7 @@
   };
 
   installStreams();
-  installNodeStreams(builtins, web.kResistStopPropagation);
+  installNodeStreams(host, builtins, web.kResistStopPropagation);
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
