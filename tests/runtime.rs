@@ -8480,6 +8480,11 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.deepStrictEqual(a, b);
         assert.notDeepStrictEqual([,], [undefined]);
         assert.deepEqual({ score: '3' }, { score: 3 });
+        assert.deepEqual(new Set([1, '1']), new Set(['1', '01']));
+        const looseMap = new Map([[1, 0], ['1', 0]]);
+        const coercedMap = new Map([['1', 0], ['01', 0]]);
+        assert.deepEqual(looseMap, coercedMap);
+        assert.deepEqual(coercedMap, looseMap);
         assert.notDeepEqual(Float32Array.of(1), Float64Array.of(1));
         strict.throws(() => strict.deepEqual({ score: '3' }, { score: 3 }), assert.AssertionError);
         assert.partialDeepStrictEqual({ scores: [1, 2, 3], extra: true }, { scores: [1, 3] });

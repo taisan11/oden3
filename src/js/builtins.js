@@ -2159,8 +2159,19 @@
       if (map !== types.isMap(b) || set !== types.isSet(b)) return false;
       if (map || set) {
         if (partial ? a.size < b.size : a.size !== b.size) return false;
-        const unmatched = [...a];
-        for (const other of b) {
+        let unmatched = [...a];
+        let expected = b;
+        if (loose) {
+          const exact = new Set();
+          expected = [...b].filter((item) => {
+            const key = map ? item[0] : item;
+            if (!a.has(key) || (map && !compare(a.get(key), item[1]))) return true;
+            exact.add(key);
+            return false;
+          });
+          unmatched = unmatched.filter((item) => !exact.has(map ? item[0] : item));
+        }
+        for (const other of expected) {
           const index = unmatched.findIndex((item) => map
             ? compare(item[0], other[0]) && compare(item[1], other[1]) : compare(item, other));
           if (index === -1) return false;
