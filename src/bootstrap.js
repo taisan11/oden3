@@ -231,6 +231,9 @@
   globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer);
   Object.assign(globalThis, web.globals);
+  for (const [name, value] of Object.entries(web.cryptoClasses)) {
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+  }
   const { TextEncoder, TextDecoder, Blob, File } = web.globals;
   Object.assign(builtins.util, { TextEncoder, TextDecoder });
   Object.assign(builtins.buffer, { Blob, File, atob: web.globals.atob, btoa: web.globals.btoa });

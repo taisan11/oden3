@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+aws-lc-rs = "1.20.0"
 brotli = "9.1"
 deno_core = "0.414.0"
 deno_dotenv = "0.30.0"

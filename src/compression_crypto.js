@@ -131,6 +131,7 @@
     randomBytes, randomInt,
     randomUUID: () => webcrypto.randomUUID(),
     webcrypto,
+    subtle: webcrypto.subtle,
     getRandomValues: array => webcrypto.getRandomValues(array),
     timingSafeEqual(a, b) {
       const left = bytes(a, 'a', undefined, false), right = bytes(b, 'b', undefined, false);
