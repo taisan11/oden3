@@ -494,20 +494,30 @@ fn request_info<'s>(
     exchange: Exchange,
     closed: &mut Vec<u64>,
 ) -> Option<Local<'s, Value>> {
-    let url = js_string(scope, &exchange.url);
-    let method = js_string(scope, exchange.method.as_str());
-    let upload = v8::Boolean::new(scope, exchange.upload.is_some()).into();
-    let pairs = exchange
-        .headers
-        .iter()
-        .map(|(name, value)| {
-            let name = js_string(scope, name.as_str());
-            let value =
-                v8::String::new_from_one_byte(scope, value.as_bytes(), v8::NewStringType::Normal)?;
-            Some(v8::Array::new_with_elements(scope, &[name, value.into()]).into())
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let pairs = v8::Array::new_with_elements(scope, &pairs).into();
+    let method = exchange.method.as_str();
+    let capacity = method.len()
+        + exchange.url.len()
+        + 2
+        + exchange
+            .headers
+            .iter()
+            .map(|(name, value)| name.as_str().len() + value.len() + 2)
+            .sum::<usize>();
+    let mut metadata = Vec::with_capacity(capacity);
+    metadata.extend_from_slice(method.as_bytes());
+    metadata.push(0);
+    metadata.extend_from_slice(exchange.url.as_bytes());
+    metadata.push(0);
+    for (name, value) in &exchange.headers {
+        metadata.extend_from_slice(name.as_str().as_bytes());
+        metadata.push(0);
+        metadata.extend_from_slice(value.as_bytes());
+        metadata.push(0);
+    }
+    let metadata = v8::String::new_external_onebyte(scope, metadata.into_boxed_slice())?.into();
+    let flags =
+        u32::from(exchange.upload.is_some()) | (u32::from(exchange.method == Method::HEAD) << 1);
+    let flags = v8::Integer::new_from_unsigned(scope, flags).into();
     let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
     let id = servers.next_id();
     {
@@ -520,7 +530,7 @@ fn request_info<'s>(
     }
     servers.exchanges.insert(id, exchange);
     let id = v8::BigInt::new_from_u64(scope, id).into();
-    Some(v8::Array::new_with_elements(scope, &[id, url, method, pairs, upload]).into())
+    Some(v8::Array::new_with_elements(scope, &[id, metadata, flags]).into())
 }
 
 fn finish_events<'s>(
@@ -683,6 +693,15 @@ pub fn dispatch<'s>(
     let op = string(scope, args.get(1))?;
     if op == "start" {
         return start(scope, args);
+    }
+    if op == "fulfilled" {
+        let value = args.get(2);
+        if let Ok(promise) = Local::<v8::Promise>::try_from(value)
+            && promise.state() == v8::PromiseState::Fulfilled
+        {
+            return Some(promise.result(scope));
+        }
+        return Some(value);
     }
     let (id, exact) = Local::<v8::BigInt>::try_from(args.get(2)).ok()?.u64_value();
     if !exact {

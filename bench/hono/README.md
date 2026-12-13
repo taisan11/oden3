@@ -206,3 +206,75 @@ printed loopback port, then collect `perf record -e cpu-clock -F 499 -g -p
 PID -- sleep 10` while running `oha --no-tui -z 10s -c 50 URL/text`.
 Read the recording with `perf script` on the same host so it can resolve V8's
 JIT code map. CPU samples do not measure wall-clock wait time.
+
+## Synchronous Hono dispatch and lazy request metadata
+
+On the three benchmark routes Hono returns a `Response` directly. Counting
+runtime-owned allocations on the bodyless, buffered, one-header path (not
+Hono's context or its own work):
+
+| Per request | Before | Retained path |
+| --- | --- | --- |
+| Response dispatch | One async `respond` result promise plus an await/resume | No per-request promise or await for a direct response or an already-fulfilled native promise |
+| Disconnect tracking | One lazy abort holder and one per-request closure | One exchange object, with shared methods |
+| Request metadata, for N headers | Event array, ID, URL and method strings, one header array, N pair arrays and 2N header strings | Event array, ID and one packed native-backed string; URL, method and headers materialize on access |
+| Request and response state | One Request and its state; one Response, Headers, and their state records | Unchanged; no body state for a bodyless Request, no stream for an untouched buffered Response |
+| One response header | Iterator and mapping closure, yielded and converted pairs, and output array | Borrow the existing internal pair array; preserve iterator behavior for custom or multiple headers |
+
+Batch notifications still have one receive promise/continuation per batch,
+and a close record per exchange. This is a count of explicit allocations and
+async boundaries, not a heap-profiler count of V8's internal promise jobs or
+objects optimized away by the JIT. Pending promises, thenables, and streaming
+I/O retain the asynchronous path.
+
+The native metadata snapshot lives with the Request, so a handler can save the
+Request and first access its fields even after the server stops.
+
+Linux x86-64, Bun 1.4.5 and oha 1.17.0, 50 connections, 2 s warmup and 10 s
+measurement:
+
+| Build | /text req/s | /json req/s | /users/42 req/s |
+| --- | ---: | ---: | ---: |
+| Oden, merged baseline | 41554.89 | 41655.03 | 33702.27 |
+| Oden, sync dispatch + lazy request metadata + header slots (first run) | 44681.16 | 44091.48 | 35413.39 |
+| Oden, final run | 44939.77 | 45273.02 | 42693.45 |
+| Bun, same run as final Oden | 84356.17 | 69313.50 | 70507.08 |
+
+The first Oden run gained 5–8% vs. baseline. The final run gained 8–9% for
+`/text` and `/json` and 27% for `/users/42`, which varied more between runs.
+Oden reached 53–65% of Bun throughput in the final run. Oden's p50 was
+1.014/0.987/1.051 ms and p99 was 2.311/2.453/5.316 ms, respectively.
+An additional bounded immediate drain of already queued batches (to avoid
+awaiting another batch promise) did not help: median `/text` throughput fell
+from 44,456 to 43,067 req/s across three interleaved 5 s runs per build.
+It was not retained; the isolate's checkpoint scheduling is unchanged.
+
+The release executable's JIT map contains Sparkplug, Maglev, and TurboFan
+code; no tier needed to be enabled. Three interleaved 5 s `/text` runs per
+heap setting gave medians of 45,775 req/s for default, 45,610 for
+`--max-semi-space-size=16`, and 45,095 for `--max-semi-space-size=32`.
+16 MiB reduced observed RSS (about 95 MiB vs. 120 MiB by default), but it did
+not improve throughput. No heap flags were changed.
+
+### Matched Bun and Oden send profiles
+
+Separate 8 s runs on `/text`, with the same warmup and 50 connections:
+`perf record -e cpu-clock -F 997 --call-graph dwarf,8192 -p PID`. Oden used
+`--perf-basic-prof`. Sample percentages are inclusive and overlap. CPU
+microseconds per response are approximate: samples divided by the
+requested sampling frequency and the number of successful responses.
+
+| Runtime | Requests/s with profiler | Samples | Send path | TCP send | Send CPU µs/response | TCP send CPU µs/response |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Bun | 88590 | 7710 | 48.5% | 36.9% | 5.28 | 4.02 |
+| Oden | 40492 | 8291 | 26.3% | 20.9% | 6.75 | 5.35 |
+
+Bun pays a substantial TCP send cost too. Oden spent about 1.3 more sampled
+CPU µs/response inside `tcp_sendmsg` and about 1.5 more in the broader libc
+and kernel send path, out of an estimated overall gap of 14.7 CPU µs/response.
+Send alone does not explain the gap. Oden's scavenger was still visible (7.6% of the
+new profile's stacks). V8-generated frames do not unwind consistently with
+DWARF, so the old inclusive microtask percentage is not a directly
+comparable baseline. Remaining work includes measuring Request/Response
+construction and Rust request parsing/URL normalization independently, and
+reducing isolate wakeups without delaying otherwise ready requests.

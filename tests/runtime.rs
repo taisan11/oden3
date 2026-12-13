@@ -708,6 +708,46 @@ const assert = require('node:assert/strict');
 }
 
 #[test]
+fn oden_serve_handles_sync_fulfilled_pending_and_thenable_responses() {
+    Fixture::new().check(
+        r#"
+let saved;
+const server = Oden.serve({ port: 0, fetch(request) {
+  if (!saved) {
+    saved = request;
+    return new Response('sync', { headers: { 'content-type': 'text/plain; name=café' } });
+  }
+  const path = new URL(request.url).pathname;
+  switch (path) {
+    case '/fulfilled': return Promise.resolve(new Response('fulfilled'));
+    case '/pending': return new Promise(resolve => setTimeout(() => resolve(new Response('pending')), 1));
+    case '/thenable': return { then(resolve) { resolve(new Response('thenable')); } };
+    case '/rejected': return Promise.reject(new Error('rejected'));
+    default: throw new Error('thrown');
+  }
+} });
+(async () => {
+try {
+  const sync = await fetch(server.url + 'sync?value=%C3%A9', { headers: { 'x-saved': 'café' } });
+  check(sync.status === 200 && await sync.text() === 'sync', 'sync');
+  check(sync.headers.get('content-type') === 'text/plain; name=café', 'Latin-1 response header');
+  for (const path of ['fulfilled', 'pending', 'thenable']) {
+    const response = await fetch(server.url + path);
+    check(response.status === 200 && await response.text() === path, path);
+  }
+  for (const path of ['rejected', 'thrown']) {
+    check((await fetch(server.url + path)).status === 500, path);
+  }
+} finally { await server.stop(); }
+check(saved.url === server.url + 'sync?value=%C3%A9', 'deferred URL after shutdown');
+check(saved.method === 'GET', 'deferred method after shutdown');
+check(saved.headers.get('x-saved') === 'café', 'deferred Latin-1 request header after shutdown');
+})();
+"#,
+    );
+}
+
+#[test]
 fn oden_serve_dispatches_concurrent_requests() {
     let output = Fixture::new().check(
         r#"

@@ -1,4 +1,4 @@
-(function (host, web, makeServerRequest, takeServerBody) {
+(function (host, web, makeServerRequest, takeServerBody, serverResponseHeaders) {
   'use strict';
 
   function upload(id) {
@@ -17,9 +17,17 @@
     });
   }
 
-  class RequestAbort {
+  class Exchange {
     #controller;
     #aborted = false;
+    closed = false;
+    sent = false;
+    reader;
+
+    constructor(id, head) {
+      this.id = id;
+      this.head = head;
+    }
 
     get signal() {
       if (!this.#controller) {
@@ -29,56 +37,98 @@
       return this.#controller.signal;
     }
 
-    abort() {
-      this.#aborted = true;
-      this.#controller?.abort();
+    close(disconnected) {
+      this.closed = true;
+      if (!this.sent || disconnected) {
+        this.#aborted = true;
+        this.#controller?.abort();
+      }
+      this.reader?.cancel().catch(() => {});
     }
   }
 
-  async function respond(handler, [id, url, method, headers, hasBody], active) {
-    const controller = new RequestAbort();
-    let reader;
-    let closed = false;
-    let sent = false;
-    active.set(id, (disconnected) => {
-      closed = true;
-      if (!sent || disconnected) controller.abort();
-      reader?.cancel().catch(() => {});
-    });
+  const noHeaders = [];
+  const promisePrototype = Promise.prototype;
+
+  async function stream(exchange) {
+    const { id, reader } = exchange;
     try {
-      const request = makeServerRequest(url, method, headers, hasBody ? upload(id) : null, controller);
-      const response = await handler(request);
-      if (closed) return;
-      if (!(response instanceof Response) || response.status < 200) throw new TypeError('Expected an HTTP Response');
-      const buffered = method !== 'HEAD' ? takeServerBody(response) : undefined;
-      if (buffered === undefined && response.body && method !== 'HEAD') reader = response.body.getReader();
-      const pairs = Array.from(response.headers, ([name, value]) => [
-        name, typeof value === 'string' ? value : Buffer.from(value, 'latin1'),
-      ]);
-      sent = host('serve', 'respond', id, response.status, pairs, buffered ?? !!reader);
-      if (method === 'HEAD') response.body?.cancel().catch(() => {});
-      if (!sent) {
-        reader?.cancel().catch(() => {});
+      while (!exchange.closed) {
+        const { done, value } = await reader.read();
+        if (done || exchange.closed) break;
+        if (value.byteLength && !await host('serve', 'write', id, value)) {
+          reader.cancel().catch(() => {});
+          break;
+        }
+      }
+      host('serve', 'write', id, null);
+    } catch {
+      if (!exchange.closed) await host('serve', 'error', id);
+      reader.cancel().catch(() => {});
+    } finally {
+      reader.releaseLock();
+      exchange.reader = undefined;
+    }
+  }
+
+  function send(exchange, response) {
+    if (exchange.closed) return;
+    if (!(response instanceof Response) || response.status < 200) throw new TypeError('Expected an HTTP Response');
+    const { id, head } = exchange;
+    const buffered = !head ? takeServerBody(response) : undefined;
+    if (buffered === undefined && !head && response.body) exchange.reader = response.body.getReader();
+    const pairs = serverResponseHeaders(response.headers);
+    exchange.sent = host('serve', 'respond', id, response.status, pairs, buffered ?? !!exchange.reader);
+    if (head) response.body?.cancel().catch(() => {});
+    if (exchange.reader) {
+      if (exchange.sent) void stream(exchange);
+      else release(exchange);
+    }
+  }
+
+  function release(exchange) {
+    if (exchange.reader) {
+      exchange.reader.cancel().catch(() => {});
+      exchange.reader.releaseLock();
+      exchange.reader = undefined;
+    }
+  }
+
+  async function pending(exchange, result) {
+    try { send(exchange, await result); }
+    catch { await failed(exchange); }
+  }
+
+  async function failed(exchange) {
+    try {
+      if (!exchange.sent) exchange.sent = host('serve', 'respond', exchange.id, 500, noHeaders, false);
+      else if (!exchange.closed) await host('serve', 'error', exchange.id);
+    } finally {
+      release(exchange);
+    }
+  }
+
+  function respond(handler, [id, metadata, flags], active) {
+    const exchange = new Exchange(id, (flags & 2) !== 0);
+    active.set(id, exchange);
+    try {
+      const request = makeServerRequest(metadata, flags & 1 ? upload(id) : null, exchange);
+      const result = handler(request);
+      if (result instanceof Response && !('then' in result)) {
+        send(exchange, result);
         return;
       }
-      if (reader) {
-        while (!closed) {
-          const { done, value } = await reader.read();
-          if (done || closed) break;
-          if (value.byteLength && !await host('serve', 'write', id, value)) {
-            reader.cancel().catch(() => {});
-            break;
-          }
+      if (result != null && Object.getPrototypeOf(result) === promisePrototype
+          && !Object.hasOwn(result, 'constructor') && promisePrototype.constructor === Promise) {
+        const fulfilled = host('serve', 'fulfilled', result);
+        if (fulfilled !== result) {
+          send(exchange, fulfilled);
+          return;
         }
-        host('serve', 'write', id, null);
       }
+      void pending(exchange, result);
     } catch {
-      if (!sent) sent = host('serve', 'respond', id, 500, [], false);
-      else if (!closed) await host('serve', 'error', id);
-      reader?.cancel().catch(() => {});
-    } finally {
-      reader?.releaseLock();
-      reader = undefined;
+      void failed(exchange);
     }
   }
 
@@ -90,9 +140,9 @@
       const [requests, closed] = events;
       for (const request of requests) void respond(handler, request, active);
       for (const [id, disconnected] of closed) {
-        const finish = active.get(id);
+        const exchange = active.get(id);
         active.delete(id);
-        try { finish(disconnected); } catch (error) { void Promise.reject(error); }
+        try { exchange.close(disconnected); } catch (error) { void Promise.reject(error); }
       }
     }
   }
