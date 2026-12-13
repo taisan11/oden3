@@ -159,6 +159,7 @@ codecs!(
     ZlibEncoder: false,
     ZlibDecoder: true,
     GzEncoder: false,
+    GzDecoder: true,
     DeflateEncoder: false,
     DeflateDecoder: true,
 );
@@ -189,6 +190,7 @@ impl Codec {
                 &params.unwrap_or_default(),
             )))),
             7 => Self::BrotliDecompress(Box::new(DecompressorWriter::new(output, 0))),
+            8 => Self::GzDecoder(GzDecoder::new(output)),
             _ => Self::DeflateDecoder(DeflateDecoder::new(output)),
         }
     }

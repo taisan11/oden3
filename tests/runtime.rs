@@ -6901,10 +6901,14 @@ fn web_compression_streams() {
           await assert.rejects(pipeBytes([compressed, new Uint8Array([0x4d])], new DecompressionStream(format)), TypeError);
         }
 
-        // Concatenated gzip members
-        const concatGzip = Buffer.concat([zlib.gzipSync('hello '), zlib.gzipSync('gzip')]);
-        const concatOut = await pipeBytes([new Uint8Array(concatGzip)], new DecompressionStream('gzip'));
-        assert.strictEqual(decoder.decode(concatOut), 'hello gzip');
+        // Concatenated gzip members must be rejected per Compression Streams Standard (single gzip member)
+        const gz1 = new Uint8Array(zlib.gzipSync('hello '));
+        const gz2 = new Uint8Array(zlib.gzipSync('gzip'));
+        const concatGzip = new Uint8Array(gz1.byteLength + gz2.byteLength);
+        concatGzip.set(gz1);
+        concatGzip.set(gz2, gz1.byteLength);
+        await assert.rejects(pipeBytes([concatGzip], new DecompressionStream('gzip')), TypeError);
+        await assert.rejects(pipeBytes([gz1, gz2], new DecompressionStream('gzip')), TypeError);
 
         // Response body pipeline: text -> TextEncoderStream -> CompressionStream -> DecompressionStream -> TextDecoderStream
         const res = new Response('piped through all four streams! 🎉');

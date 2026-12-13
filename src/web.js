@@ -428,7 +428,7 @@
     if (format === undefined) throw new TypeError('Compression format is required');
     const base = compressionFormats['' + format];
     if (base === undefined) throw new TypeError('Unsupported compression format: ' + format);
-    const kind = base + (decompress ? 1 : 0);
+    const kind = decompress && base === 2 ? 8 : base + (decompress ? 1 : 0);
     const params = kind === 6 ? [0, 11, 22, 0, 0, 0] : undefined;
     let id = host('zlib', 'new', kind, -1, 0, params);
     const token = {};
