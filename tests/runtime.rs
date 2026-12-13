@@ -3527,6 +3527,13 @@ fn wintertc_url_interfaces() {
       assert.strictEqual(urlModule.URL, URL);
       assert.strictEqual(urlModule.URLSearchParams, URLSearchParams);
       assert.strictEqual(urlModule.URLPattern, URLPattern);
+      class CustomException extends DOMException {
+        #name = 'CustomException';
+        get name() { return this.#name; }
+      }
+      const exception = new CustomException('message', 'AbortError');
+      assert.strictEqual(exception.name, 'CustomException');
+      assert.strictEqual(exception.code, DOMException.ABORT_ERR);
       for (const method of ['append', 'delete', 'get', 'getAll', 'has', 'set', 'forEach']) {
         assert.throws(() => new URLSearchParams()[method](), TypeError);
       }

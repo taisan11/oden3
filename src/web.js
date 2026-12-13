@@ -32,16 +32,16 @@
     'TypeMismatchError', 'SecurityError', 'NetworkError', 'AbortError', 'URLMismatchError',
     'QuotaExceededError', 'TimeoutError', 'InvalidNodeTypeError', 'DataCloneError'];
   class DOMException extends Error {
-    #code;
+    #name;
     constructor(message = '', name = 'Error') {
       super(message = String(message));
-      this.name = name = String(name);
-      this.#code = names.indexOf(name) + 1;
+      this.#name = name = String(name);
       registerClone(this, () => new DOMException(message, name));
     }
-    get code() { return this.#code; }
+    get name() { return this.#name; }
+    get code() { return names.indexOf(this.#name) + 1; }
   }
-  Object.defineProperty(DOMException.prototype, 'code', { enumerable: true });
+  Object.defineProperties(DOMException.prototype, { name: { enumerable: true }, code: { enumerable: true } });
   const exceptionConstants = [
     'INDEX_SIZE_ERR', 'DOMSTRING_SIZE_ERR', 'HIERARCHY_REQUEST_ERR', 'WRONG_DOCUMENT_ERR',
     'INVALID_CHARACTER_ERR', 'NO_DATA_ALLOWED_ERR', 'NO_MODIFICATION_ALLOWED_ERR', 'NOT_FOUND_ERR',
