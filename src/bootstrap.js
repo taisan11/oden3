@@ -987,15 +987,18 @@
     return resolveFile('import', request, referrer, undefined, ErrorType, conditions);
   }
 
-  let reporting = false;
+  const reporting = new Set();
   function fireGlobal(event) {
-    if (reporting) return false;
-    reporting = true;
-    try { return !web.dispatchTrustedEvent(globalThis, event); } finally { reporting = false; }
+    if (reporting.has(event.type)) return false;
+    reporting.add(event.type);
+    try { return !web.dispatchTrustedEvent(globalThis, event); } finally { reporting.delete(event.type); }
   }
   function errorEvent(error) {
-    const name = error instanceof Error ? error.name + ': ' + error.message : (() => { try { return String(error); } catch { return 'exception'; } })();
-    const [, filename = '', lineno = 0, colno = 0] = (error instanceof Error && /\(?([^\s()]+):(\d+):(\d+)\)?$/m.exec(error.stack ?? '')) || [];
+    let name = 'exception', filename = '', lineno = 0, colno = 0;
+    try {
+      name = error instanceof Error ? error.name + ': ' + error.message : String(error);
+      [, filename = '', lineno = 0, colno = 0] = (error instanceof Error && /\(?([^\s()]+):(\d+):(\d+)\)?$/m.exec(error.stack ?? '')) || [];
+    } catch {}
     return new ErrorEvent('error', { cancelable: true, message: 'Uncaught ' + name, filename, lineno, colno, error });
   }
   function reportException(error) {

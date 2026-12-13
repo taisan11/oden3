@@ -6514,6 +6514,21 @@ fn wintertc_global_scope_reports_errors_and_rejections() {
         stdout(&output),
         "reported|Uncaught Error: reported|microtask|Uncaught Error: microtask|unhandled R|timer|Uncaught Error: timer|handled R|process true\n"
     );
+    f.write(
+        "nested.js",
+        r#"
+      const seen = [];
+      addEventListener('error', (event) => { seen.push(event.error.message); event.preventDefault(); });
+      addEventListener('unhandledrejection', (event) => { event.preventDefault(); throw new Error('listener'); });
+      Promise.reject(1);
+      const bad = new Error('bad stack');
+      Object.defineProperty(bad, 'stack', { get() { throw new Error('stack'); } });
+      setTimeout(() => { throw bad; });
+      setTimeout(() => console.log(seen.join('|')), 20);
+    "#,
+    );
+    let output = f.run(&["nested.js"]);
+    assert_eq!(stdout(&output), "listener|bad stack\n", "{}", stderr(&output));
     f.write("fatal.js", "addEventListener('error', () => {}); reportError(new Error('fatal')); console.log('continued');");
     let output = f.run(&["fatal.js"]);
     assert!(!output.status.success());
