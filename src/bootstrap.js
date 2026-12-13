@@ -167,13 +167,20 @@
     },
     clearImmediate,
   };
-  const globalEval = eval;
+  const evalContext = globalThis.Deno.core.evalContext;
+  function timerHandler(handler) {
+    if (typeof handler !== 'string') return handler;
+    return () => {
+      const [, error] = evalContext(handler, 'oden3:timer');
+      if (error) throw error.thrown;
+    };
+  }
   const webTimers = {
     setTimeout(handler, delay = 1, ...args) {
-      return new Timeout(typeof handler === 'string' ? () => { globalEval(handler); } : handler, delay, false, args);
+      return new Timeout(timerHandler(handler), delay, false, args);
     },
     setInterval(handler, delay = 1, ...args) {
-      return new Timeout(typeof handler === 'string' ? () => { globalEval(handler); } : handler, delay, true, args);
+      return new Timeout(timerHandler(handler), delay, true, args);
     },
   };
   const nextTick = (callback, ...args) => {

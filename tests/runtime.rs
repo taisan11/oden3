@@ -3100,6 +3100,12 @@ fn wintertc_performance_console_and_timer_globals() {
           assert.ok(+handle > 0);
           assert.strictEqual(typeof handle.ref, 'function');
         }).then(result => assert.strictEqual(result, 'undefined'));
+        await new Promise(resolve => {
+          globalThis.finishTimer = resolve;
+          setTimeout('let timeoutBinding = 41; const timerIncrement = 1;');
+          setTimeout('finishTimer(++timeoutBinding + timerIncrement)');
+        }).then(result => assert.strictEqual(result, 43));
+        assert.strictEqual(Object.hasOwn(globalThis, 'timeoutBinding'), false);
         await new Promise(resolve => setTimeout((...args) => {
           assert.deepStrictEqual(args, [1, 2]);
           resolve();
