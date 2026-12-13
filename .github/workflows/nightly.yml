@@ -2,12 +2,26 @@ name: Nightly build
 
 on:
   pull_request:
+    paths:
+      - 'src/**'
+      - 'build/**'
+      - 'build.rs'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - '.cargo/**'
+      - 'rust-toolchain.toml'
+      - 'examples/hello.js'
+      - '.github/workflows/nightly.yml'
   workflow_dispatch:
     inputs:
       publish:
         description: Publish a GitHub nightly prerelease
         type: boolean
         default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -73,11 +87,17 @@ jobs:
           }
           "$llvmBin" >> $env:GITHUB_PATH
           "LIBCLANG_PATH=$llvmBin" >> $env:GITHUB_ENV
-      - name: Build release binary
+      - name: Install Rust toolchain
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal --target "$TARGET"
-          cargo +stable build --release --locked --target "$TARGET"
+          rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: release-${{ matrix.target }}
+      - name: Build release binary
+        shell: bash
+        run: cargo +stable build --release --locked --target "$TARGET"
       - name: Smoke test release binary
         shell: bash
         run: "./target/$TARGET/release/$BINARY examples/hello.js Rust"
