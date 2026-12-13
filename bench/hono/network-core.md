@@ -2,12 +2,12 @@
 
 ## Current boundary
 
-`src/builtins/socket.rs` binds and registers TCP listeners, owns the socket
+`src/builtins/net/socket.rs` binds and registers TCP listeners, owns the socket
 setup, and handles peer errors separately from read EOF. The socket must remain
 writable after a clean read half-close. The transport runs on the owning
 isolate's Tokio `current_thread` runtime; it does not enter V8 from an I/O task.
 
-`Oden.serve` uses a native HTTP/1.1 codec (`src/builtins/serve_http1.rs`) over
+`Oden.serve` uses a native HTTP/1.1 codec (`src/builtins/serve/http1.rs`) over
 the socket core. It uses `httparse` for request headers and chunk framing, one
 reusable read buffer for headers and uploads, and one reusable serialization
 buffer for response headers and body. Buffered responses normally take a

@@ -1,9 +1,6 @@
 use crate::{
     Runtime,
-    builtins::{
-        net::{address_info, net_error, throw_net_error},
-        socket::UdpTransport,
-    },
+    builtins::net::{address_info, net_error, socket::UdpTransport, throw_net_error},
     host::{byte_array, bytes, string},
     js_string,
 };

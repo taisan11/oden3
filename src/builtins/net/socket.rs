@@ -21,13 +21,13 @@ pub fn register(listener: std::net::TcpListener) -> io::Result<TcpListener> {
     TcpListener::from_std(listener)
 }
 
-pub(super) struct UdpTransport {
+pub(crate) struct UdpTransport {
     socket: UdpSocket,
     read: Mutex<(Box<[u8]>, Option<io::Error>)>,
 }
 
 impl UdpTransport {
-    pub(super) fn open(
+    pub(crate) fn open(
         ipv6: bool,
         reuse_addr: bool,
         ipv6_only: bool,
@@ -49,18 +49,18 @@ impl UdpTransport {
         Ok(socket)
     }
 
-    pub(super) fn register(socket: socket2::Socket) -> io::Result<Self> {
+    pub(crate) fn register(socket: socket2::Socket) -> io::Result<Self> {
         Ok(Self {
             socket: UdpSocket::from_std(socket.into())?,
             read: Mutex::new((vec![0; 65536].into_boxed_slice(), None)),
         })
     }
 
-    pub(super) fn socket(&self) -> &UdpSocket {
+    pub(crate) fn socket(&self) -> &UdpSocket {
         &self.socket
     }
 
-    pub(super) async fn recv_batch(&self) -> io::Result<Vec<(Vec<u8>, SocketAddr)>> {
+    pub(crate) async fn recv_batch(&self) -> io::Result<Vec<(Vec<u8>, SocketAddr)>> {
         let mut read = self.read.lock().await;
         let (buffer, pending_error) = &mut *read;
         if let Some(err) = pending_error.take() {
@@ -82,7 +82,7 @@ impl UdpTransport {
         Ok(packets)
     }
 
-    pub(super) async fn send(&self, data: &[u8], target: Option<SocketAddr>) -> io::Result<usize> {
+    pub(crate) async fn send(&self, data: &[u8], target: Option<SocketAddr>) -> io::Result<usize> {
         match target {
             Some(address) => self.socket.send_to(data, address).await,
             None => self.socket.send(data).await,
@@ -119,7 +119,7 @@ impl TcpTransport {
         set_keepalive(&socket2::SockRef::from(&self.stream), enabled, delay)
     }
 
-    pub(super) fn into_stream(self) -> TcpStream {
+    pub(crate) fn into_stream(self) -> TcpStream {
         self.stream
     }
 
@@ -158,7 +158,7 @@ impl TcpTransport {
     }
 }
 
-pub(super) fn set_keepalive(
+pub(crate) fn set_keepalive(
     socket: &socket2::Socket,
     enabled: bool,
     delay: Duration,

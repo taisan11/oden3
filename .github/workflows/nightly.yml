@@ -95,7 +95,7 @@ jobs:
           for library in web-streams-polyfill cjs-module-lexer; do
             cp "build/node_modules/$library/LICENSE" "package/licenses/$library.txt"
           done
-          cp src/vendor/urlpattern/LICENSE package/licenses/urlpattern.txt
+          cp vendor/urlpattern/LICENSE package/licenses/urlpattern.txt
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash

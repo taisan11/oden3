@@ -1,4 +1,4 @@
-use super::tls::TlsIo;
+use crate::builtins::net::tls::TlsIo;
 use http::{StatusCode, Uri, uri::Authority};
 use shiguredo_http11::{
     BodyKind, BodyProgress, DecoderLimits, HeaderName, RequestDecoder, Response,
@@ -15,13 +15,13 @@ const HEAD_LIMIT: usize = 64 * 1024;
 const READ_SIZE: usize = 8192;
 const CACHED_HEAD_LIMIT: usize = 1024;
 
-pub(super) enum Stream {
+pub(crate) enum Stream {
     Tcp(TcpStream),
     Tls(TlsIo),
 }
 
 impl Stream {
-    pub(super) async fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
+    pub(crate) async fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
         let Self::Tcp(stream) = self else {
             let Self::Tls(stream) = self else {
                 unreachable!()
@@ -42,7 +42,7 @@ impl Stream {
     }
 }
 
-pub(super) struct ReadBuffer {
+pub(crate) struct ReadBuffer {
     stream: Arc<Stream>,
     decoder: RequestDecoder,
     head_bytes: usize,
@@ -50,7 +50,7 @@ pub(super) struct ReadBuffer {
 }
 
 impl ReadBuffer {
-    pub(super) fn new(stream: Arc<Stream>) -> Self {
+    pub(crate) fn new(stream: Arc<Stream>) -> Self {
         Self {
             stream,
             decoder: request_decoder(),
@@ -59,7 +59,7 @@ impl ReadBuffer {
         }
     }
 
-    pub(super) fn with_prefix(stream: Arc<Stream>, prefix: &[u8]) -> io::Result<Self> {
+    pub(crate) fn with_prefix(stream: Arc<Stream>, prefix: &[u8]) -> io::Result<Self> {
         let mut input = Self::new(stream);
         input.decoder.feed(prefix).map_err(decode_error)?;
         Ok(input)
@@ -146,13 +146,13 @@ impl ReadBuffer {
         }
     }
 
-    pub(super) async fn watch_tls_read(&mut self) -> io::Result<()> {
+    pub(crate) async fn watch_tls_read(&mut self) -> io::Result<()> {
         while self.decoder.remaining().len() < HEAD_LIMIT && self.fill().await? {}
         // A close_notify only closes the peer's write side. It can still read the response.
         Ok(())
     }
 
-    pub(super) fn try_head(
+    pub(crate) fn try_head(
         &mut self,
         address: SocketAddr,
     ) -> io::Result<Option<Option<RequestHead>>> {
@@ -172,7 +172,7 @@ impl ReadBuffer {
         }
     }
 
-    pub(super) async fn head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
+    pub(crate) async fn head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
         loop {
             if let Some(head) = self.decode_head(address)? {
                 return Ok(Some(head));
@@ -262,19 +262,19 @@ fn decode_head_with_scheme(
 }
 
 #[derive(Clone)]
-pub(super) struct RequestHead {
-    pub(super) metadata: Arc<Vec<u8>>,
-    pub(super) is_connect: bool,
-    pub(super) is_head: bool,
-    pub(super) allows_body: bool,
-    pub(super) has_body: bool,
-    pub(super) expect_continue: bool,
-    pub(super) keep_alive: bool,
-    pub(super) http10: bool,
+pub(crate) struct RequestHead {
+    pub(crate) metadata: Arc<Vec<u8>>,
+    pub(crate) is_connect: bool,
+    pub(crate) is_head: bool,
+    pub(crate) allows_body: bool,
+    pub(crate) has_body: bool,
+    pub(crate) expect_continue: bool,
+    pub(crate) keep_alive: bool,
+    pub(crate) http10: bool,
 }
 
 #[inline]
-pub(super) fn is_header_name_byte(b: u8) -> bool {
+pub(crate) fn is_header_name_byte(b: u8) -> bool {
     matches!(
         b,
         b'!' | b'#'..=b'\'' | b'*' | b'+' | b'-' | b'.' | b'0'..=b'9'
@@ -283,7 +283,7 @@ pub(super) fn is_header_name_byte(b: u8) -> bool {
 }
 
 #[inline]
-pub(super) fn is_header_value_byte(b: u8) -> bool {
+pub(crate) fn is_header_value_byte(b: u8) -> bool {
     b == b'\t' || (b >= 0x20 && b != 0x7f)
 }
 
@@ -451,7 +451,7 @@ fn parse_url_with_scheme(
         Some(_) => return Err(invalid("Invalid authority")),
         None => format!("{scheme}{address}{path}"),
     };
-    let url = super::url::parse_url(&url, None).ok_or_else(|| invalid("Invalid request URL"))?;
+    let url = crate::builtins::url::parse_url(&url, None).ok_or_else(|| invalid("Invalid request URL"))?;
     if url.has_credentials() {
         return Err(invalid("Invalid request URL"));
     }
@@ -587,12 +587,12 @@ impl RequestHead {
     }
 }
 
-pub(super) enum BodyReader {
+pub(crate) enum BodyReader {
     Active,
     Done,
 }
 
-pub(super) fn trailer_end(data: &[u8]) -> Option<usize> {
+pub(crate) fn trailer_end(data: &[u8]) -> Option<usize> {
     if data.starts_with(b"\r\n") {
         Some(2)
     } else {
@@ -634,11 +634,11 @@ fn prepare_chunk_trailers(decoder: &mut RequestDecoder) -> io::Result<bool> {
 }
 
 impl BodyReader {
-    pub(super) fn is_done(&self) -> bool {
+    pub(crate) fn is_done(&self) -> bool {
         matches!(self, Self::Done)
     }
 
-    pub(super) async fn read(&mut self, input: &mut ReadBuffer) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) async fn read(&mut self, input: &mut ReadBuffer) -> io::Result<Option<Vec<u8>>> {
         loop {
             if self.is_done() {
                 return Ok(None);
@@ -684,19 +684,19 @@ fn eof() -> io::Error {
     io::Error::new(io::ErrorKind::UnexpectedEof, "unexpected EOF")
 }
 
-pub(super) struct ResponseFraming {
-    pub(super) close: bool,
-    pub(super) body: bool,
-    pub(super) chunked: bool,
-    pub(super) length: Option<u64>,
+pub(crate) struct ResponseFraming {
+    pub(crate) close: bool,
+    pub(crate) body: bool,
+    pub(crate) chunked: bool,
+    pub(crate) length: Option<u64>,
 }
 
 #[derive(Default)]
-pub(super) struct ResponseHeadersMeta {
-    pub(super) user_transfer: bool,
-    pub(super) explicit_length: Option<u64>,
-    pub(super) header_close: bool,
-    pub(super) has_date: bool,
+pub(crate) struct ResponseHeadersMeta {
+    pub(crate) user_transfer: bool,
+    pub(crate) explicit_length: Option<u64>,
+    pub(crate) header_close: bool,
+    pub(crate) has_date: bool,
 }
 
 const DATE: HeaderName = HeaderName::from_static(b"date");
@@ -706,7 +706,7 @@ const CONNECTION: HeaderName = HeaderName::from_static(b"connection");
 const CONTENT_TYPE: HeaderName = HeaderName::from_static(b"content-type");
 
 impl ResponseHeadersMeta {
-    pub(super) fn record_header(
+    pub(crate) fn record_header(
         &mut self,
         response: &mut Response,
         name: &[u8],
@@ -771,7 +771,7 @@ fn response_date() -> String {
     })
 }
 
-pub(super) fn response(status: StatusCode, http10: bool) -> io::Result<Response> {
+pub(crate) fn response(status: StatusCode, http10: bool) -> io::Result<Response> {
     Response::with_version(
         if http10 { "HTTP/1.0" } else { "HTTP/1.1" },
         status.as_u16(),
@@ -780,7 +780,7 @@ pub(super) fn response(status: StatusCode, http10: bool) -> io::Result<Response>
     .map_err(io::Error::other)
 }
 
-pub(super) fn finish_head(
+pub(crate) fn finish_head(
     output: &mut Vec<u8>,
     mut response: Response,
     status: StatusCode,
@@ -848,7 +848,7 @@ pub(super) fn finish_head(
     })
 }
 
-pub(super) fn write_empty_response(
+pub(crate) fn write_empty_response(
     output: &mut Vec<u8>,
     status: StatusCode,
     head_only: bool,

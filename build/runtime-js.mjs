@@ -37,16 +37,16 @@ for (const name of [
   'node_streams.js',
   'serve.js',
 ]) {
-  emit(name, read(`src/${name}`));
+  emit(name, read(`src/js/${name}`));
 }
 
 emit('test_builtin.js', `(function () {
-  const makeTestReporters = ${read('src/test_reporters.js')};
-  return ${read('src/test_builtin.js')};
+  const makeTestReporters = ${read('src/js/test_reporters.js')};
+  return ${read('src/js/test_builtin.js')};
 })()`);
 emit('web.js', `(function (makeWebCrypto) {
-  return ${read('src/web.js')};
-})(${read('src/webcrypto.js')})`);
+  return ${read('src/js/web.js')};
+})(${read('src/js/webcrypto.js')})`);
 emit('web_streams.js', `(function () {
 ${read('build/node_modules/web-streams-polyfill/dist/polyfill.js')}
 })`);

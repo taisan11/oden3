@@ -1,4 +1,4 @@
-use super::{net::io_error_code, socket::TcpTransport};
+use super::{io_error_code, socket::TcpTransport};
 use crate::{
     host::{byte_array, bytes, set_str},
     js_string,
@@ -77,26 +77,26 @@ impl AsyncWrite for PrefixedStream {
     }
 }
 
-pub(super) struct TlsIo {
-    pub(super) socket: socket2::Socket,
+pub(crate) struct TlsIo {
+    pub(crate) socket: socket2::Socket,
     reader: Mutex<(ReadHalf<Stream>, Box<[u8; TLS_READ_SIZE]>)>,
     writer: Mutex<WriteHalf<Stream>>,
 }
 
 impl TlsIo {
-    pub(super) async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+    pub(crate) async fn read(&self) -> io::Result<Option<Vec<u8>>> {
         let (reader, buffer) = &mut *self.reader.lock().await;
         let n = reader.read(buffer.as_mut()).await?;
         Ok((n != 0).then(|| buffer[..n].to_vec()))
     }
 
-    pub(super) async fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
+    pub(crate) async fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
         let mut writer = self.writer.lock().await;
         writer.write_all(bytes).await?;
         writer.flush().await
     }
 
-    pub(super) async fn shutdown(&self) -> io::Result<()> {
+    pub(crate) async fn shutdown(&self) -> io::Result<()> {
         self.writer.lock().await.shutdown().await
     }
 }
@@ -195,7 +195,7 @@ fn alpn<'s>(
     Ok(values)
 }
 
-pub(super) fn server_config<'s>(
+pub(crate) fn server_config<'s>(
     scope: &mut PinScope<'s, '_>,
     options: Local<'s, v8::Object>,
 ) -> Result<Arc<ServerConfig>, String> {
@@ -223,7 +223,7 @@ pub(super) fn server_config<'s>(
 }
 
 #[derive(Debug)]
-pub(super) struct VerifyServer {
+pub(crate) struct VerifyServer {
     roots: Arc<RootCertStore>,
     crl_verifiers: Vec<Arc<WebPkiServerVerifier>>,
     algorithms: WebPkiSupportedAlgorithms,
@@ -309,7 +309,7 @@ fn tls_code(error: &rustls::Error) -> &'static str {
     }
 }
 
-pub(super) enum Handshake {
+pub(crate) enum Handshake {
     Client(
         Arc<ClientConfig>,
         ServerName<'static>,
@@ -319,7 +319,7 @@ pub(super) enum Handshake {
 }
 
 impl Handshake {
-    pub(super) fn client<'s>(
+    pub(crate) fn client<'s>(
         scope: &mut PinScope<'s, '_>,
         options: Local<'s, v8::Object>,
     ) -> Result<Self, String> {
@@ -402,7 +402,7 @@ impl Handshake {
         Ok(Self::Client(Arc::new(config), name, verifier))
     }
 
-    pub(super) async fn run(
+    pub(crate) async fn run(
         self,
         transport: TcpTransport,
         prefix: Vec<u8>,
@@ -446,14 +446,14 @@ impl Handshake {
     }
 }
 
-pub(super) struct Peer {
+pub(crate) struct Peer {
     certificate: Option<Vec<u8>>,
-    pub(super) alpn: Option<Vec<u8>>,
+    pub(crate) alpn: Option<Vec<u8>>,
     servername: Option<String>,
     failure: Option<&'static str>,
 }
 
-pub(super) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option<Local<'s, Value>> {
+pub(crate) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option<Local<'s, Value>> {
     let code = if let Some(error) = err
         .get_ref()
         .and_then(|source| source.downcast_ref::<rustls::Error>())
@@ -468,7 +468,7 @@ pub(super) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option
 }
 
 impl Peer {
-    pub(super) fn to_js<'s>(self, scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
+    pub(crate) fn to_js<'s>(self, scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
         let object = v8::Object::new(scope);
         if let Some(name) = self.servername {
             set_str(scope, object, "servername", &name)?;

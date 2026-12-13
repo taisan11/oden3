@@ -1,6 +1,11 @@
-use super::{
-    socket::{self, TcpReadBuffer, TcpTransport},
-    tls::{self, Handshake, TlsIo},
+pub mod dgram;
+pub mod dns;
+pub(crate) mod socket;
+pub(crate) mod tls;
+
+use self::{
+    socket::{TcpReadBuffer, TcpTransport},
+    tls::{Handshake, TlsIo},
 };
 use crate::{
     Runtime,
