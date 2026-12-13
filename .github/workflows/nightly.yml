@@ -93,7 +93,14 @@ jobs:
           mkdir -p package/licenses
           cp "target/$TARGET/release/$BINARY" package/
           cp build/node_modules/cjs-module-lexer/LICENSE package/licenses/cjs-module-lexer.txt
-          cp vendor/urlpattern/LICENSE package/licenses/urlpattern.txt
+          cargo +stable metadata --locked --format-version 1 --filter-platform "$TARGET" |
+            node -e '
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const { packages } = JSON.parse(fs.readFileSync(0, "utf8"));
+              const pkg = packages.find(({ name }) => name === "urlpattern");
+              fs.copyFileSync(path.join(path.dirname(pkg.manifest_path), "LICENSE"), "package/licenses/urlpattern.txt");
+            '
       - name: Package Unix binary
         if: runner.os != 'Windows'
         shell: bash

@@ -4088,6 +4088,20 @@ fn wintertc_url_interfaces() {
       const customWildcard = new URLPattern({ protocol: 'custom', pathname: '/:id([^]+?)' });
       assert.strictEqual(customWildcard.pathname, '/:id');
       assert.strictEqual(customWildcard.hasRegExpGroups, false);
+      const wildcards = new URLPattern({ search: '([^]+?)', hash: ':id([^]+?):tail' });
+      assert.strictEqual(wildcards.search, '([^]+?)');
+      assert.strictEqual(wildcards.hash, ':id:tail');
+      assert.strictEqual(wildcards.hasRegExpGroups, false);
+      assert.deepStrictEqual(wildcards.exec('https://example.org/?one#xy').hash.groups,
+        { id: 'x', tail: 'y' });
+      const mixed = new URLPattern({ hash: ':id([.+?]):tail((?:.+?))' });
+      assert.strictEqual(mixed.hash, ':id([.+?]):tail((?:.+?))');
+      assert.strictEqual(mixed.hasRegExpGroups, true);
+      assert.deepStrictEqual(mixed.exec('https://example.org/#.xy').hash.groups,
+        { id: '.', tail: 'xy' });
+      assert.strictEqual(new URLPattern({ protocol: '{}', pathname: ':id([^]+?)' })
+        .hasRegExpGroups, false);
+      assert.strictEqual(new URLPattern({ pathname: '/:id([^]+?)' }).hasRegExpGroups, true);
       assert.strictEqual(new URLPattern({ protocol: '(custom|https)', pathname: '/:id' })
         .test('custom:/a/b'), false);
       for (const relative of [
