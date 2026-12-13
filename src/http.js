@@ -335,24 +335,7 @@
     }
     _frame(start, socket, data, final, callback) {
       try {
-        if (!this.headersSent) {
-          const headers = this.headers;
-          const length = headers.get('content-length');
-          const transfer = headers.get('transfer-encoding');
-          if (this._hasBody && transfer !== undefined &&
-              (String(transfer).toLowerCase() !== 'chunked' || length !== undefined)) {
-            throw error('ERR_HTTP_INVALID_HEADER_VALUE', 'Unsupported HTTP message framing');
-          }
-          if (this._hasBody && length !== undefined) {
-            if (!/^\d+$/.test(String(length)) || Array.isArray(length) || !Number.isSafeInteger(+length)) {
-              throw error('ERR_HTTP_INVALID_HEADER_VALUE', 'Invalid Content-Length');
-            }
-            this._length = +length;
-          }
-          this._chunked = this._hasBody && transfer !== undefined;
-          this._head = Buffer.from(start + headers.lines() + '\r\n', 'latin1');
-          this.headersSent = true;
-        }
+        if (!this.headersSent) this._storeHead(start);
         if (this._hasBody && this._length !== null) {
           this._length -= data.length;
           if (this._length < 0 || (final && this._length !== 0)) {
@@ -374,6 +357,24 @@
           finally { this.destroy(reason); }
         });
       }
+    }
+    _storeHead(start) {
+      const headers = this.headers;
+      const length = headers.get('content-length');
+      const transfer = headers.get('transfer-encoding');
+      if (this._hasBody && transfer !== undefined &&
+          (String(transfer).toLowerCase() !== 'chunked' || length !== undefined)) {
+        throw error('ERR_HTTP_INVALID_HEADER_VALUE', 'Unsupported HTTP message framing');
+      }
+      if (this._hasBody && length !== undefined) {
+        if (!/^\d+$/.test(String(length)) || Array.isArray(length) || !Number.isSafeInteger(+length)) {
+          throw error('ERR_HTTP_INVALID_HEADER_VALUE', 'Invalid Content-Length');
+        }
+        this._length = +length;
+      }
+      this._chunked = this._hasBody && transfer !== undefined;
+      this._head = Buffer.from(start + headers.lines() + '\r\n', 'latin1');
+      this.headersSent = true;
     }
   }
 
@@ -725,7 +726,11 @@
       if (this.headers.has('expect')) this.flushHeaders();
     }
     flushHeaders() {
-      if (!this.headersSent) this._send(empty, false, (reason) => { if (reason) this.destroy(reason); });
+      if (!this.headersSent) {
+        if (['GET', 'HEAD', 'DELETE', 'OPTIONS', 'TRACE', 'CONNECT'].includes(this.method)) this._knownLength ??= 0;
+        this.#prepareHead();
+        this._send(empty, false, (reason) => { if (reason) this.destroy(reason); });
+      }
     }
     _destroy(reason, callback) {
       this.#removeAbort?.();
@@ -876,35 +881,35 @@
         else if (socket || !factory) connected(null, socket);
       });
     }
+    #prepareHead() {
+      const { proxy, agent, method, path, protocol, hostname, port } = this.#config;
+      const headers = this.headers;
+      if (proxy && protocol === 'http:' && method !== 'CONNECT' && !(method === 'OPTIONS' && path === '*') &&
+          (!headers.has('host') || !matchAuthority(headers.get('host'), protocol, hostname, port))) {
+        throw invalid('Host header must match the request authority');
+      }
+      const connection = protocol === 'http:' && (agent.keepAlive || Number.isFinite(agent.maxSockets)) ? 'keep-alive' : 'close';
+      if (!headers.has('connection')) headers.set('connection', connection);
+      if (proxy) {
+        if (!headers.has('proxy-connection')) headers.set('proxy-connection', connection);
+        if ((proxy.username || proxy.password) && !headers.has('proxy-authorization')) {
+          const credentials = decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password);
+          headers.set('proxy-authorization', 'Basic ' + Buffer.from(credentials).toString('base64'));
+        }
+      }
+      if (!headers.has('content-length') && !headers.has('transfer-encoding')) {
+        if (this._knownLength === null) headers.set('transfer-encoding', 'chunked');
+        else if (this._knownLength || ['POST', 'PUT', 'PATCH'].includes(method)) {
+          headers.set('content-length', this._knownLength);
+        }
+      }
+      this._storeHead(method + ' ' + path + ' HTTP/1.1\r\n');
+    }
     _send(data, final, callback) {
       this.#connected.then((socket) => {
         if (!socket || this.destroyed) { callback(); return; }
-        let start;
-        if (!this.headersSent) {
-          const { proxy, agent, method, path, protocol, hostname, port } = this.#config;
-          const headers = this.headers;
-          if (proxy && protocol === 'http:' && method !== 'CONNECT' && !(method === 'OPTIONS' && path === '*') &&
-              (!headers.has('host') || !matchAuthority(headers.get('host'), protocol, hostname, port))) {
-            throw invalid('Host header must match the request authority');
-          }
-          const connection = protocol === 'http:' && (agent.keepAlive || Number.isFinite(agent.maxSockets)) ? 'keep-alive' : 'close';
-          if (!headers.has('connection')) headers.set('connection', connection);
-          if (proxy) {
-            if (!headers.has('proxy-connection')) headers.set('proxy-connection', connection);
-            if ((proxy.username || proxy.password) && !headers.has('proxy-authorization')) {
-              const credentials = decodeURIComponent(proxy.username) + ':' + decodeURIComponent(proxy.password);
-              headers.set('proxy-authorization', 'Basic ' + Buffer.from(credentials).toString('base64'));
-            }
-          }
-          if (!headers.has('content-length') && !headers.has('transfer-encoding')) {
-            if (this._knownLength === null) headers.set('transfer-encoding', 'chunked');
-            else if (this._knownLength || ['POST', 'PUT', 'PATCH'].includes(method)) {
-              headers.set('content-length', this._knownLength);
-            }
-          }
-          start = method + ' ' + path + ' HTTP/1.1\r\n';
-        }
-        this._frame(start, socket, data, final, callback);
+        if (!this.headersSent) this.#prepareHead();
+        this._frame(undefined, socket, data, final, callback);
       }).catch(callback);
     }
     _write(data, encoding, callback) { this._send(data, false, callback); }

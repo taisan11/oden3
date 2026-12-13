@@ -88,6 +88,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_flush_headers_commits_headers_before_connect() {
+    check_https_review("flush");
+}
+
+#[test]
 fn https_agent_accepts_positional_connection_options() {
     check_https_review("positional");
 }
