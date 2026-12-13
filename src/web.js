@@ -284,7 +284,6 @@
     return host('web', 'clone', value, DOMException, transfer, transferBuffer);
   }
   const cryptoToken = {};
-  const cryptoCall = (op, ...args) => host('crypto', op, ...args);
   let keyData;
   class CryptoKey {
     #bytes;
@@ -367,7 +366,7 @@
       throw new DOMException('AES-GCM requires a 12-byte IV and a 128-bit tag', 'OperationError');
     }
     try {
-      return (await cryptoCall('subtleAesGcm', operation === 'encrypt', bytes, iv, aad, data)).buffer;
+      return (await host('crypto', 'subtleAesGcm', operation === 'encrypt', bytes, iv, aad, data)).buffer;
     } catch {
       throw new DOMException('AES-GCM operation failed', 'OperationError');
     }
@@ -380,7 +379,7 @@
     async digest(algorithm, data) {
       this.#check();
       const name = cryptoAlgorithm(algorithm, ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']);
-      return (await cryptoCall('subtleDigest', name, cryptoBytes(data))).buffer;
+      return (await host('crypto', 'subtleDigest', name, cryptoBytes(data))).buffer;
     }
     async generateKey(algorithm, extractable, usages) {
       this.#check();
@@ -390,7 +389,7 @@
       const length = aesKeyLength(Number(value), 'OperationError');
       let bytes;
       try {
-        bytes = cryptoCall('random', length / 8, false);
+        bytes = host('crypto', 'random', length / 8, false);
       } catch {
         throw new DOMException('Key generation failed', 'OperationError');
       }
@@ -402,12 +401,12 @@
       cryptoAlgorithm(algorithm, ['AES-GCM']);
       const data = cryptoBytes(keyData);
       const length = aesKeyLength(data.byteLength * 8, 'DataError');
-      return new CryptoKey(cryptoToken, cryptoCall('subtleCopy', data), length, Boolean(extractable), usages);
+      return new CryptoKey(cryptoToken, host('crypto', 'subtleCopy', data), length, Boolean(extractable), usages);
     }
     async exportKey(format, key) {
       this.#check();
       rawKeyFormat(format);
-      return cryptoCall('subtleCopy', keyData(key, 'exportKey')).buffer;
+      return host('crypto', 'subtleCopy', keyData(key, 'exportKey')).buffer;
     }
     async encrypt(algorithm, key, data) {
       this.#check();

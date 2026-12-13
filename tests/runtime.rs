@@ -3747,6 +3747,36 @@ fn web_crypto_supports_aes_gcm_and_digests() {
 }
 
 #[test]
+fn web_crypto_never_iterates_private_key_arguments_in_js() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { subtle } = crypto;
+      (async () => {
+        const key = await subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt']);
+        const iterator = Array.prototype[Symbol.iterator];
+        let observed = false;
+        Array.prototype[Symbol.iterator] = function () {
+          if (this.length === 5 && this[0] === true && this[1] instanceof Uint8Array &&
+              this[1].length === 16 && this[2] instanceof Uint8Array && this[2].length === 12) {
+            observed = true;
+          }
+          return iterator.call(this);
+        };
+        try {
+          await subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, key, new Uint8Array());
+        } finally {
+          Array.prototype[Symbol.iterator] = iterator;
+        }
+        assert.strictEqual(observed, false);
+        console.log('private key stayed internal');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "private key stayed internal\n");
+}
+
+#[test]
 fn stream_abort_listener_resists_stop_immediate_propagation() {
     let output = Fixture::new().check(
         r#"
