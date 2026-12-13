@@ -128,6 +128,17 @@ fn tls_checks_client_revocation_list() {
 }
 
 #[test]
+fn tls_wrapped_socket_verifies_the_original_hostname() {
+    check_tls_socket_wrap("hostname");
+}
+
+fn check_tls_socket_wrap(mode: &str) {
+    let fixture = tls_fixture();
+    let output = fixture.check(&include_str!("fixtures/tls/wrap.cjs").replace("WRAP_MODE", mode));
+    assert_eq!(stdout(&output).trim(), mode);
+}
+
+#[test]
 fn tls_stream_backpressure_alpn_and_orderly_shutdown() {
     let fixture = tls_fixture();
     let output = fixture.check(

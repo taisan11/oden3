@@ -1005,6 +1005,7 @@
       }
       const port = Number(options.port);
       const hostname = options.host || 'localhost';
+      this._connectHost = hostname;
       const family = options.family || 0;
       const autoSelectFamily = options.autoSelectFamily ?? defaultAutoSelectFamily;
       const attemptTimeout = Math.max(
@@ -1652,7 +1653,7 @@
             remoteAddress: socket.remoteAddress,
             remotePort: socket.remotePort,
             remoteFamily: socket.remoteFamily,
-          });
+          }, socket._connectHost);
         };
         this.connecting = socket.connecting;
         socket.once('error', failed);
@@ -1668,14 +1669,16 @@
       }
     }
 
-    _attachConnection(info) {
+    _attachConnection(info, wrappedHost) {
       this._initConnection(info);
       const options = this._tlsOptions;
       this.servername = options.servername || null;
       let config;
       try {
+        const name = options.servername || options.host || wrappedHost || this._connectHost;
+        if (!name) throw new TypeError('A TLS server name is required for this TCP socket');
         config = {
-          name: options.servername || options.host || info.remoteAddress,
+          name,
           sni: Boolean(options.servername),
           ca: pemList(options.ca), crl: pemList(options.crl), rejectUnauthorized: options.rejectUnauthorized,
           alpn: alpnProtocols(options.ALPNProtocols),
