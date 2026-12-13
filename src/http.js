@@ -1406,7 +1406,11 @@
       return this;
     }
     addTrailers(headers) { this._trailers = { ...this._trailers, ...headers }; }
-    writeContinue() { this.stream.additionalHeaders({ ':status': 100 }); }
+    writeContinue() {
+      if (this.headersSent || this.stream.destroyed) return false;
+      this.stream.additionalHeaders({ ':status': 100 });
+      return true;
+    }
     flushHeaders() { if (!this.headersSent) this.writeHead(this.statusCode); }
     _write(chunk, encoding, callback) {
       try {

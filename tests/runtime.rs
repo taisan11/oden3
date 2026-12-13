@@ -165,6 +165,10 @@ const server = h2.createServer(async (req, res) => {
   if (req.url === '/destroy') return res.destroy();
   if (req.url === '/discard') return res.end('ignored');
   if (req.url === '/flush') return;
+  if (req.url === '/final-first') {
+    assert.equal(res.writeContinue(), false);
+    return;
+  }
   if (req.url === '/continue-checked') assert.fail('checkContinue must replace request');
   await echo(req, res);
 });
@@ -174,6 +178,9 @@ async function echo(req, res) {
   res.end(Buffer.concat(chunks));
 }
 server.on('stream', (stream, headers) => {
+  if (headers[':path'] === '/final-first') {
+    stream.respond({ ':status': 417 }, { endStream: true });
+  }
   if (headers[':path'] === '/flush') {
     stream.end(body);
     stream.close(h2.constants.NGHTTP2_NO_ERROR);
@@ -202,6 +209,12 @@ async function read(stream) {
     return echo(req, res);
   });
   await continueRequest('/continue-checked');
+  server.removeAllListeners('checkContinue');
+  const refused = client.request({ ':path': '/final-first', ':method': 'POST', expect: '100-continue' });
+  const refusedResponse = once(refused, 'response');
+  refused.end();
+  assert.equal((await refusedResponse)[0][':status'], 417);
+  assert.equal((await read(refused)).length, 0);
   const skipped = client.request({ ':path': '/discard', ':method': 'POST' });
   skipped.end(body);
   assert.equal(String(await read(skipped)), 'ignored');
