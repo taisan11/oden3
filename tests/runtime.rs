@@ -3777,6 +3777,44 @@ fn web_crypto_never_iterates_private_key_arguments_in_js() {
 }
 
 #[test]
+fn web_crypto_private_material_is_not_thenable() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { subtle } = crypto;
+      (async () => {
+        const base = await subtle.importKey('raw', Uint8Array.of(1), 'HKDF', false, ['deriveKey']);
+        const params = { name: 'HKDF', salt: new Uint8Array(), info: new Uint8Array(), hash: 'SHA-256' };
+        const aes = { name: 'AES-GCM', length: 128 };
+        const cipher = { name: 'AES-GCM', iv: new Uint8Array(12) };
+        const wrapping = await subtle.generateKey(aes, false, ['wrapKey', 'unwrapKey']);
+        const wrapped = await subtle.wrapKey('raw', await subtle.generateKey(aes, true, ['encrypt']), wrapping, cipher);
+        let lookups = 0;
+        Object.defineProperty(Uint8Array.prototype, 'then', {
+          configurable: true,
+          get() { lookups++; return undefined; }
+        });
+        Object.defineProperty(ArrayBuffer.prototype, 'then', {
+          configurable: true,
+          get() { lookups++; return undefined; }
+        });
+        try {
+          await subtle.generateKey('Ed25519', false, ['sign']);
+          await subtle.deriveKey(params, base, aes, false, ['encrypt']);
+          await subtle.unwrapKey('raw', wrapped, wrapping, cipher, aes, false, ['encrypt']);
+        } finally {
+          delete Uint8Array.prototype.then;
+          delete ArrayBuffer.prototype.then;
+        }
+        assert.equal(lookups, 0);
+        console.log('private material stayed internal');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "private material stayed internal\n");
+}
+
+#[test]
 fn web_crypto_keys_survive_structured_clone_and_message_port() {
     let output = Fixture::new().check(
         r#"

@@ -422,7 +422,8 @@
     if (!privateUsages.length) fail('SyntaxError', 'Private keys require at least one usage');
     let material;
     try {
-      material = await host('crypto', 'subtleGeneratePair', name, curve ?? '', modulusLength ?? 0, exponent ?? empty);
+      const output = await host('crypto', 'subtleGeneratePair', name, curve ?? '', modulusLength ?? 0, exponent ?? empty);
+      material = takeMaterial(output);
     } catch { fail('OperationError', 'Key generation failed'); }
     const publicMaterial = transform(alg, 'public-spki', material, 'OperationError');
     if (includes(rsa, name)) rsaMetadata(alg, material, 'private');
@@ -463,8 +464,11 @@
         ? await host('crypto', 'subtleOaep', encrypt, record.digest, record.bytes, aad, data)
         : await host('crypto', 'subtleAes', encrypt, record.bytes, iv, aad, data,
           name, name === 'AES-GCM' ? length / 8 : length);
-      return call(typedBuffer, output);
+      return output;
     } catch { fail('OperationError', `${name} operation failed`); }
+  }
+  function takeMaterial(output) {
+    return host('crypto', 'subtleMaterial', output);
   }
   function kdfAlgorithm(input) {
     const { name, dict } = algorithm(input, deriveAlgs);
@@ -481,24 +485,26 @@
       if (peer.type !== 'public' || peer.name !== record.name || peer.curve !== record.curve) {
         fail('InvalidAccessError', 'Invalid agreement public key');
       }
-      let data;
-      try { data = await host('crypto', 'subtleAgree', record.name, record.bytes, peer.bytes); }
+      try { return await host('crypto', 'subtleAgree', record.name, record.bytes, peer.bytes); }
       catch { fail('OperationError', 'Key agreement failed'); }
-      const size = call(typedLength, data);
-      if (length === null) return data;
-      if (length > size * 8) fail('OperationError', 'Invalid derivation length');
-      const truncated = host('crypto', 'subtleCopy', new U8(call(typedBuffer, data), 0, ceil(length / 8)));
-      if (length % 8) truncated[ceil(length / 8) - 1] &= 255 << (8 - length % 8);
-      return truncated;
     }
     if (length === null || length % 8 !== 0 || (params.name === 'PBKDF2' && params.iterations === 0)) {
       fail('OperationError', 'Invalid derivation length');
     }
-    if (length === 0) return new U8();
+    if (length === 0) return null;
     try {
       return await host('crypto', 'subtleKdf', params.name, params.digest, record.bytes,
         params.salt, params.info, params.iterations, length / 8);
     } catch { fail('OperationError', 'Key derivation failed'); }
+  }
+  function derivedMaterial(output, params, length) {
+    if (output === null) return new U8();
+    const data = takeMaterial(output);
+    if (params.peer === undefined || length === null) return data;
+    if (length > call(typedLength, data) * 8) fail('OperationError', 'Invalid derivation length');
+    const truncated = host('crypto', 'subtleCopy', new U8(call(typedBuffer, data), 0, ceil(length / 8)));
+    if (length % 8) truncated[ceil(length / 8) - 1] &= 255 << (8 - length % 8);
+    return truncated;
   }
   function signatureAlgorithm(input) {
     const { name, dict } = algorithm(input, signAlgs);
@@ -569,7 +575,8 @@
       bufferView(data);
       const params = cipherAlgorithm(algorithmId, false);
       const input = bytes(data);
-      return crypt('encrypt', params, keyFor(key, params.name, 'encrypt'), input);
+      const output = await crypt('encrypt', params, keyFor(key, params.name, 'encrypt'), input);
+      return call(typedBuffer, takeMaterial(output));
     }
     async decrypt(algorithmId, key, data) {
       this.#check();
@@ -578,7 +585,8 @@
       bufferView(data);
       const params = cipherAlgorithm(algorithmId, false);
       const input = bytes(data);
-      return crypt('decrypt', params, keyFor(key, params.name, 'decrypt'), input);
+      const output = await crypt('decrypt', params, keyFor(key, params.name, 'decrypt'), input);
+      return call(typedBuffer, takeMaterial(output));
     }
     async sign(algorithmId, key, data) {
       this.#check();
@@ -606,7 +614,8 @@
       recordOf(baseKey);
       length = length == null ? null : uint(length, 0xffffffff);
       const params = kdfAlgorithm(algorithmId);
-      return call(typedBuffer, await derive(params, keyFor(baseKey, params.name, 'deriveBits'), length));
+      const output = await derive(params, keyFor(baseKey, params.name, 'deriveBits'), length);
+      return call(typedBuffer, derivedMaterial(output, params, length));
     }
     async deriveKey(algorithmId, baseKey, derivedKeyType, extractable, keyUsage) {
       this.#check();
@@ -618,7 +627,8 @@
       const record = keyFor(baseKey, params.name, 'deriveKey');
       const length = target.name === 'HMAC' ? (target.length ?? hmacBlock(target.digest)) : aesLength(target.length, 'OperationError');
       if (target.name === 'HMAC' && length === 0) fail('TypeError', 'Invalid HMAC key length');
-      const material = await derive(params, record, length);
+      const output = await derive(params, record, length);
+      const material = derivedMaterial(output, params, length);
       return importSecret('raw', material, target, !!extractable, requested);
     }
     async wrapKey(format, key, wrappingKey, algorithmId) {
@@ -637,7 +647,8 @@
         define(safe.key_ops, 'toJSON', { __proto__: null, value: undefined });
         data = ascii(stringify(safe));
       } else data = new U8(exportKeyData(format, record));
-      return crypt('wrapKey', params, wrapping, data);
+      const output = await crypt('wrapKey', params, wrapping, data);
+      return call(typedBuffer, takeMaterial(output));
     }
     async unwrapKey(format, wrappedKey, unwrappingKey, algorithmId, unwrappedKeyAlgorithm, extractable, keyUsage) {
       this.#check();
@@ -650,7 +661,7 @@
       const alg = keyAlgorithm(unwrappedKeyAlgorithm, 'import');
       const wrapped = bytes(wrappedKey);
       const record = keyFor(unwrappingKey, params.name, 'unwrapKey');
-      let material = new U8(await crypt('unwrapKey', params, record, wrapped));
+      let material = takeMaterial(await crypt('unwrapKey', params, record, wrapped));
       if (format === 'jwk') {
         const json = host('crypto', 'subtleDecodeJson', material);
         try {

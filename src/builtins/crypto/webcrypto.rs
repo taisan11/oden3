@@ -1,4 +1,4 @@
-use super::super::{ByteResult, byte_job};
+use super::super::{ByteResult, blocking_job, byte_job, byte_result};
 use crate::host::{bytes, string};
 use aws_lc_rs::{digest, hkdf, hmac, pbkdf2};
 use aws_lc_sys as lc;
@@ -264,12 +264,42 @@ fn derive(
     Some(out)
 }
 
+fn material_job<'s>(
+    scope: &mut PinScope<'s, '_>,
+    job: impl FnOnce() -> ByteResult + Send + 'static,
+) -> Option<Local<'s, Value>> {
+    blocking_job(scope, true, job, |scope, result| {
+        Some(match byte_result(scope, result)? {
+            Ok(bytes) => {
+                let wrapper = v8::Object::with_prototype_and_properties(
+                    scope,
+                    v8::null(scope).into(),
+                    &[],
+                    &[],
+                );
+                let key = v8::Private::for_api(scope, v8::String::new(scope, "webCryptoMaterial"));
+                wrapper.set_private(scope, key, bytes)?;
+                wrapper.set_integrity_level(scope, v8::IntegrityLevel::Frozen)?;
+                Ok(wrapper.into())
+            }
+            Err(error) => Err(error),
+        })
+    })
+}
+
 pub(super) fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     op: &str,
 ) -> Option<Local<'s, Value>> {
     match op {
+        "subtleMaterial" => {
+            let wrapper: Local<v8::Object> = args.get(2).try_into().ok()?;
+            let key = v8::Private::for_api(scope, v8::String::new(scope, "webCryptoMaterial"));
+            let bytes = wrapper.get_private(scope, key)?;
+            wrapper.delete_private(scope, key)?;
+            Some(bytes)
+        }
         "subtleBase64Decode" => {
             let input = string(scope, args.get(2))?;
             crate::host::byte_array(scope, URL_SAFE_NO_PAD.decode(input).ok()?)
@@ -287,7 +317,7 @@ pub(super) fn dispatch<'s>(
             let param = string(scope, args.get(3))?;
             let bits = args.get(4).uint32_value(scope)?;
             let exponent = bytes(scope, args.get(5))?;
-            byte_job(scope, true, move || {
+            material_job(scope, move || {
                 result(asymmetric::generate(&name, &param, bits, &exponent))
             })
         }
@@ -375,7 +405,7 @@ pub(super) fn dispatch<'s>(
             let material = bytes(scope, args.get(4))?;
             let label = bytes(scope, args.get(5))?;
             let input = bytes(scope, args.get(6))?;
-            byte_job(scope, true, move || {
+            material_job(scope, move || {
                 result(asymmetric::oaep(
                     encrypt, &digest, &material, &label, &input,
                 ))
@@ -385,7 +415,7 @@ pub(super) fn dispatch<'s>(
             let name = string(scope, args.get(2))?;
             let material = bytes(scope, args.get(3))?;
             let peer = bytes(scope, args.get(4))?;
-            byte_job(scope, true, move || {
+            material_job(scope, move || {
                 result(if name == "X448" {
                     curve448::derive(&material, &peer)
                 } else {
@@ -409,7 +439,7 @@ pub(super) fn dispatch<'s>(
             let data = bytes(scope, args.get(6))?;
             let mode = string(scope, args.get(7))?;
             let length = args.get(8).uint32_value(scope)?;
-            byte_job(scope, true, move || {
+            material_job(scope, move || {
                 result(match mode.as_str() {
                     "AES-CTR" => ctr(&key, &iv, length, &data),
                     "AES-KW" => kw(encrypt, &key, &data),
@@ -445,7 +475,7 @@ pub(super) fn dispatch<'s>(
             let info = bytes(scope, args.get(6))?;
             let iterations = args.get(7).uint32_value(scope)?;
             let length = args.get(8).uint32_value(scope)? as usize;
-            byte_job(scope, true, move || {
+            material_job(scope, move || {
                 result(derive(&mode, &hash, &key, &salt, &info, iterations, length))
             })
         }
