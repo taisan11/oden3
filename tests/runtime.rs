@@ -317,6 +317,15 @@ server.on('stream', stream => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   assert.deepStrictEqual(Buffer.concat(chunks), body);
+  req.destroy();
+  const writeError = await new Promise(resolve => {
+    assert.equal(req.write('after destroy', resolve), false);
+  });
+  assert.equal(writeError?.code, 'ERR_STREAM_DESTROYED');
+  const endError = await new Promise(resolve => {
+    assert.equal(req.end('after destroy', 'utf8', resolve), req);
+  });
+  assert.equal(endError?.code, 'ERR_STREAM_DESTROYED');
   const close = once(client, 'close');
   client.close();
   await close;

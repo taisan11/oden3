@@ -1148,6 +1148,12 @@
     write(chunk, encoding, callback) {
       if (!this._uploadStopped) return super.write(chunk, encoding, callback);
       if (typeof encoding === 'function') callback = encoding;
+      if (this.destroyed) {
+        if (typeof callback === 'function') {
+          process.nextTick(callback, error('ERR_STREAM_DESTROYED', 'Cannot call write after a stream was destroyed'));
+        }
+        return false;
+      }
       if (typeof callback === 'function') process.nextTick(callback);
       return true;
     }
@@ -1156,6 +1162,12 @@
       if (!this._uploadStopped) return super.end(chunk, encoding, callback);
       if (typeof chunk === 'function') callback = chunk;
       else if (typeof encoding === 'function') callback = encoding;
+      if (this.destroyed) {
+        if (typeof callback === 'function') {
+          process.nextTick(callback, error('ERR_STREAM_DESTROYED', 'Cannot call end after a stream was destroyed'));
+        }
+        return this;
+      }
       if (!this.writableEnded) return super.end(callback);
       if (typeof callback === 'function') process.nextTick(callback);
       return this;
