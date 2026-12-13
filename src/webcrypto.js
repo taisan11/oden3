@@ -181,7 +181,7 @@
     constructor(brand, key) {
       if (brand !== token) throw new TypeError('Illegal constructor');
       this.#key = key;
-      host('web', 'registerCryptoKey', this, () => new CryptoKey(token, key));
+      host('web', 'registerClone', this, () => new CryptoKey(token, key));
     }
     get type() { return this.#key.type; }
     get extractable() { return this.#key.extractable; }

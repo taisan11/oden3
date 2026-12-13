@@ -13,15 +13,22 @@ pub struct Web {
     decoders: HashMap<u32, Decoder>,
 }
 
-type CryptoKeyClones = Rc<RefCell<Vec<Global<v8::Object>>>>;
+#[derive(Default)]
+struct CloneData {
+    objects: Vec<Global<v8::Object>>,
+    buffers: Vec<v8::SharedRef<v8::BackingStore>>,
+}
+
+type SharedCloneData = Rc<RefCell<CloneData>>;
 
 struct Serializer {
     exception: Global<v8::Function>,
-    crypto_key_clones: CryptoKeyClones,
+    ports: Global<Value>,
+    data: SharedCloneData,
 }
 
-fn crypto_key_clone_slot<'s>(scope: &mut PinScope<'s, '_>) -> Local<'s, v8::Private> {
-    let name = v8::String::new(scope, "oden3:CryptoKey#clone").unwrap();
+fn clone_slot<'s>(scope: &mut PinScope<'s, '_>) -> Local<'s, v8::Private> {
+    let name = v8::String::new(scope, "oden3:structuredClone").unwrap();
     v8::Private::for_api(scope, Some(name))
 }
 
@@ -55,7 +62,7 @@ impl v8::ValueSerializerImpl for Serializer {
         scope: &mut PinScope<'s, '_>,
         object: Local<'s, v8::Object>,
     ) -> Option<bool> {
-        let slot = crypto_key_clone_slot(scope);
+        let slot = clone_slot(scope);
         object.has_private(scope, slot)
     }
 
@@ -65,17 +72,37 @@ impl v8::ValueSerializerImpl for Serializer {
         object: Local<'s, v8::Object>,
         serializer: &dyn ValueSerializerHelper,
     ) -> Option<bool> {
-        let slot = crypto_key_clone_slot(scope);
-        let clone: Local<v8::Function> = object.get_private(scope, slot)?.try_into().ok()?;
-        let cloned: Local<v8::Object> = clone.call(scope, object.into(), &[])?.try_into().ok()?;
-        let mut keys = self.crypto_key_clones.borrow_mut();
-        serializer.write_uint32(u32::try_from(keys.len()).ok()?);
-        keys.push(Global::new(scope, cloned));
+        let slot = clone_slot(scope);
+        let callback = object.get_private(scope, slot)?;
+        let Ok(clone) = Local::<v8::Function>::try_from(callback) else {
+            let message = v8::String::new(scope, "Unsupported object type")?;
+            self.throw_data_clone_error(scope, message);
+            return None;
+        };
+        let ports = Local::new(scope, &self.ports);
+        let cloned: Local<v8::Object> = clone
+            .call(scope, object.into(), &[ports])?
+            .try_into()
+            .ok()?;
+        let mut data = self.data.borrow_mut();
+        serializer.write_uint32(u32::try_from(data.objects.len()).ok()?);
+        data.objects.push(Global::new(scope, cloned));
         Some(true)
+    }
+
+    fn get_shared_array_buffer_id<'s>(
+        &self,
+        _scope: &mut PinScope<'s, '_>,
+        buffer: Local<'s, v8::SharedArrayBuffer>,
+    ) -> Option<u32> {
+        let mut data = self.data.borrow_mut();
+        let id = u32::try_from(data.buffers.len()).ok()?;
+        data.buffers.push(buffer.get_backing_store());
+        Some(id)
     }
 }
 
-struct Deserializer(CryptoKeyClones);
+struct Deserializer(SharedCloneData);
 impl v8::ValueDeserializerImpl for Deserializer {
     fn read_host_object<'s>(
         &self,
@@ -86,7 +113,17 @@ impl v8::ValueDeserializerImpl for Deserializer {
         if !deserializer.read_uint32(&mut id) {
             return None;
         }
-        Some(Local::new(scope, self.0.borrow().get(id as usize)?))
+        Some(Local::new(scope, self.0.borrow().objects.get(id as usize)?))
+    }
+
+    fn get_shared_array_buffer_from_id<'s>(
+        &self,
+        scope: &mut PinScope<'s, '_>,
+        id: u32,
+    ) -> Option<Local<'s, v8::SharedArrayBuffer>> {
+        let data = self.0.borrow();
+        let store = data.buffers.get(id as usize)?;
+        Some(v8::SharedArrayBuffer::with_backing_store(scope, store))
     }
 }
 
@@ -96,6 +133,8 @@ fn clone_value<'s>(
     exception: Local<'s, v8::Function>,
     transfer: Local<'s, v8::Array>,
     transfer_buffer: Local<'s, v8::Function>,
+    ports: Local<'s, Value>,
+    validate_ports: Option<Local<'s, v8::Function>>,
 ) -> Option<Local<'s, Value>> {
     let context = scope.get_current_context();
     let mut buffers = Vec::new();
@@ -107,16 +146,17 @@ fn clone_value<'s>(
         {
             buffers.push(buffer);
         } else {
-            let message = js_string(scope, "Value is not a transferable ArrayBuffer");
+            let message = js_string(scope, "Value is not transferable");
             clone_error(scope, exception, message);
             return None;
         }
     }
-    let crypto_key_clones = CryptoKeyClones::default();
+    let data = SharedCloneData::default();
     let serialized = {
         let delegate = Serializer {
             exception: Global::new(scope, exception),
-            crypto_key_clones: crypto_key_clones.clone(),
+            ports: Global::new(scope, ports),
+            data: data.clone(),
         };
         let serializer = v8::ValueSerializer::new(scope, Box::new(delegate));
         for (index, buffer) in buffers.iter().enumerate() {
@@ -126,6 +166,10 @@ fn clone_value<'s>(
         serializer.write_value(context, value).filter(|ok| *ok)?;
         serializer.release()
     };
+    if let Some(validate) = validate_ports {
+        let undefined = v8::undefined(scope).into();
+        validate.call(scope, undefined, &[])?;
+    }
     if buffers.iter().any(|buffer| buffer.was_detached()) {
         let message = js_string(scope, "ArrayBuffer is detached");
         clone_error(scope, exception, message);
@@ -136,11 +180,7 @@ fn clone_value<'s>(
         let replacement = transfer_buffer.call(scope, buffer.into(), &[])?;
         received.push(Local::<v8::ArrayBuffer>::try_from(replacement).ok()?);
     }
-    let deserializer = v8::ValueDeserializer::new(
-        scope,
-        Box::new(Deserializer(crypto_key_clones)),
-        &serialized,
-    );
+    let deserializer = v8::ValueDeserializer::new(scope, Box::new(Deserializer(data)), &serialized);
     for (index, buffer) in received.into_iter().enumerate() {
         deserializer.transfer_array_buffer(index as u32, buffer);
     }
@@ -155,11 +195,11 @@ pub fn dispatch<'s>(
     let op = string(scope, args.get(1))?;
     let value = args.get(2);
     match op.as_str() {
-        "registerCryptoKey" => {
-            let key: Local<v8::Object> = value.try_into().ok()?;
+        "registerClone" => {
+            let object: Local<v8::Object> = value.try_into().ok()?;
             let clone: Local<v8::Function> = args.get(3).try_into().ok()?;
-            let slot = crypto_key_clone_slot(scope);
-            key.set_private(scope, slot, clone.into())?;
+            let slot = clone_slot(scope);
+            object.set_private(scope, slot, clone.into())?;
             None
         }
         "clone" => clone_value(
@@ -168,6 +208,8 @@ pub fn dispatch<'s>(
             args.get(3).try_into().ok()?,
             args.get(4).try_into().ok()?,
             args.get(5).try_into().ok()?,
+            args.get(6),
+            args.get(7).try_into().ok(),
         ),
         "random" => {
             let mut data = vec![0; value.uint32_value(scope)?.min(65536) as usize];

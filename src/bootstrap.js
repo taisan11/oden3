@@ -242,7 +242,7 @@
   Object.assign(globalThis, timers, webTimers, {
     process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
-  const web = makeWeb(host, timers, Buffer, reportException);
+  const web = makeWeb(host, timers, Buffer, reportException, builtins.events);
   Object.assign(globalThis, web.globals);
   builtins.perf_hooks.performance = web.globals.performance;
   const { EventTarget, ErrorEvent, PromiseRejectionEvent } = web.globals;
@@ -288,7 +288,7 @@
       },
     });
   }
-  for (const [name, value] of Object.entries(web.cryptoClasses)) {
+  for (const [name, value] of Object.entries({ ...web.cryptoClasses, ...web.messagingClasses })) {
     Object.defineProperty(globalThis, name, { value, writable: true, enumerable: false, configurable: true });
   }
   const { TextEncoder, TextDecoder, Blob, File } = web.globals;
@@ -444,76 +444,7 @@
   }
   {
     const EventEmitter = builtins.events;
-    class MessagePort extends EventEmitter {
-      #peer;
-      #closed = false;
-      #referenced = true;
-      #started = false;
-      #queue = [];
-      #pending;
-      #listen(name) {
-        if (name === 'message' && this.listenerCount(name) === 1) this.start();
-        return this;
-      }
-      #unlisten(name) {
-        if (name === 'message' && this.listenerCount(name) === 0) this.#started = false;
-        return this;
-      }
-      addListener(name, listener) { return super.addListener(name, listener).#listen(name); }
-      on(name, listener) { return this.addListener(name, listener); }
-      prependListener(name, listener) { return super.prependListener(name, listener).#listen(name); }
-      removeListener(name, listener) { return super.removeListener(name, listener).#unlisten(name); }
-      off(name, listener) { return this.removeListener(name, listener); }
-      removeAllListeners(...args) { return super.removeAllListeners(...args).#unlisten(args.length ? args[0] : 'message'); }
-      static pair() {
-        const port1 = new MessagePort(), port2 = new MessagePort();
-        port1.#peer = port2;
-        port2.#peer = port1;
-        return { port1, port2 };
-      }
-      postMessage(value, transfer) {
-        const peer = this.#peer;
-        if (this.#closed || peer.#closed) return;
-        peer.#queue.push(structuredClone(value, { transfer }));
-        peer.#schedule();
-      }
-      #schedule() {
-        if (this.#closed || !this.#started || this.#pending || !this.#queue.length) return;
-        this.#pending = timers.setImmediate(() => {
-          this.#pending = undefined;
-          if (!this.#closed && this.#started) {
-            const message = this.#queue.shift();
-            this.#schedule();
-            this.emit('message', message);
-          }
-        });
-        if (!this.#referenced) this.#pending.unref();
-      }
-      start() {
-        this.#started = true;
-        this.#schedule();
-      }
-      ref() {
-        this.#referenced = true;
-        this.#pending?.ref();
-      }
-      unref() {
-        this.#referenced = false;
-        this.#pending?.unref();
-      }
-      hasRef() { return this.#referenced; }
-      close() {
-        if (this.#closed) return;
-        this.#closed = true;
-        if (this.#pending) timers.clearImmediate(this.#pending);
-        this.#pending = undefined;
-        this.#queue.length = 0;
-        nextTick(() => this.emit('close'));
-      }
-    }
-    class MessageChannel {
-      constructor() { Object.assign(this, MessagePort.pair()); }
-    }
+    const { MessageChannel, MessagePort } = web.messagingClasses;
     class Worker extends EventEmitter {
       constructor(filename, options = {}) {
         super();

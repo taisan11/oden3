@@ -1,4 +1,4 @@
-(function (host, timers, Buffer, reportException) {
+(function (host, timers, Buffer, reportException, EventEmitter) {
   'use strict';
 
   const usv = (value) => String(value).toWellFormed();
@@ -18,6 +18,13 @@
 
   const kResistStopPropagation = Symbol('kResistStopPropagation');
   let initEvent, dispatchEvent, dispatchTrustedEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
+  const registerClone = (object, clone) => host('web', 'registerClone', object, clone);
+  function rejectClone() { throw new DOMException('Unsupported object type', 'DataCloneError'); }
+  function isObject(value) { return value !== null && (typeof value === 'object' || typeof value === 'function'); }
+  function dictionary(value) {
+    if (value != null && !isObject(value)) throw new TypeError('Expected a dictionary');
+    return value ?? {};
+  }
   const names = ['IndexSizeError', 'DOMStringSizeError', 'HierarchyRequestError', 'WrongDocumentError',
     'InvalidCharacterError', 'NoDataAllowedError', 'NoModificationAllowedError', 'NotFoundError',
     'NotSupportedError', 'InUseAttributeError', 'InvalidStateError', 'SyntaxError',
@@ -25,7 +32,11 @@
     'TypeMismatchError', 'SecurityError', 'NetworkError', 'AbortError', 'URLMismatchError',
     'QuotaExceededError', 'TimeoutError', 'InvalidNodeTypeError', 'DataCloneError'];
   class DOMException extends Error {
-    constructor(message = '', name = 'Error') { super(String(message)); this.name = String(name); }
+    constructor(message = '', name = 'Error') {
+      super(message = String(message));
+      this.name = name = String(name);
+      registerClone(this, () => new DOMException(message, name));
+    }
     get code() { return names.indexOf(this.name) + 1; }
   }
   const exceptionConstants = [
@@ -45,9 +56,12 @@
     #quota;
     #requested;
     constructor(message = '', options = {}) {
-      super(message, 'QuotaExceededError');
+      super(message = String(message), 'QuotaExceededError');
       this.#quota = options?.quota == null ? null : +options.quota;
       this.#requested = options?.requested == null ? null : +options.requested;
+      registerClone(this, () => new QuotaExceededError(message, {
+        quota: this.#quota, requested: this.#requested,
+      }));
     }
     get quota() { return this.#quota; }
     get requested() { return this.#requested; }
@@ -185,6 +199,40 @@
     get promise() { return this.#promise; }
     get reason() { return this.#reason; }
   }
+  let createMessageEvent;
+  class MessageEvent extends Event {
+    #data;
+    #origin;
+    #lastEventId;
+    #source;
+    #ports;
+    constructor(type, init = {}) {
+      if (!arguments.length) throw new TypeError('Event type is required');
+      super(type, init = dictionary(init));
+      const { data = null, origin = '', lastEventId = '', source = null, ports = [] } = init;
+      this.#data = data;
+      this.#origin = usv(origin);
+      this.#lastEventId = String(lastEventId);
+      this.#source = source;
+      if (this.#source !== null && !isMessagePort(this.#source)) throw new TypeError('Invalid message source');
+      const copiedPorts = [...dictionary(ports)];
+      if (!copiedPorts.every(isMessagePort)) throw new TypeError('Expected MessagePorts');
+      this.#ports = Object.freeze(copiedPorts);
+      registerClone(this, rejectClone);
+    }
+    static {
+      createMessageEvent = (data, ports) => {
+        const event = new MessageEvent('message', { ports });
+        event.#data = data;
+        return event;
+      };
+    }
+    get data() { return this.#data; }
+    get origin() { return this.#origin; }
+    get lastEventId() { return this.#lastEventId; }
+    get source() { return this.#source; }
+    get ports() { return this.#ports; }
+  }
   function performanceNow() { return host('uptime') * 1000; }
   function listenerCallback(callback) {
     if (callback == null) return null;
@@ -201,11 +249,16 @@
     if (records.length === 0) listeners.delete(type);
   }
   const globalListeners = new Map();
+  let prependEventListener;
   class EventTarget {
     #listeners = new Map();
     static {
       eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
       dispatchTrustedEvent = (target, event) => dispatchEvent(event, target, EventTarget.#of(target), true);
+      prependEventListener = (target, type) => {
+        const records = EventTarget.#of(target).get(type);
+        records.unshift(records.pop());
+      };
     }
     static #of(target) {
       target ??= globalThis;
@@ -260,6 +313,202 @@
     get [Symbol.toStringTag]() { return 'Performance'; }
   }
   const performance = new Performance(performanceToken);
+  const portToken = Symbol();
+  const emitter = EventEmitter.prototype;
+  const nodeListenerAdapters = new WeakMap();
+  let isMessagePort, connectPorts, preparePortTransfer;
+  class MessagePort extends EventTarget {
+    #endpoint;
+    #referenced = true;
+    #started = false;
+    #pending;
+    #closeNotified = false;
+    #handlers = new Map();
+    constructor(token) {
+      super();
+      if (token !== portToken) throw new TypeError('Illegal constructor');
+      this.#endpoint = { owner: this, peer: null, queue: [] };
+      registerClone(this, (ports) => {
+        const replacement = ports?.get(this);
+        if (!replacement) throw new DOMException('MessagePort must be transferred', 'DataCloneError');
+        return replacement;
+      });
+    }
+    static {
+      isMessagePort = (value) => isObject(value) && #endpoint in value;
+      connectPorts = (port1, port2) => {
+        port1.#endpoint.peer = port2.#endpoint;
+        port2.#endpoint.peer = port1.#endpoint;
+      };
+      preparePortTransfer = (port) => {
+        function validate() {
+          if (!port.#endpoint) throw new DOMException('MessagePort is detached', 'DataCloneError');
+        }
+        validate();
+        const replacement = new MessagePort(portToken);
+        return { replacement, validate, move() {
+          const endpoint = port.#endpoint;
+          port.#detach();
+          replacement.#endpoint = endpoint;
+          endpoint.owner = replacement;
+        } };
+      };
+    }
+    postMessage(value, options) {
+      const endpoint = this.#endpoint;
+      if (!arguments.length) throw new TypeError('Message is required');
+      const peer = endpoint?.peer;
+      options = dictionary(options);
+      const transfer = options[Symbol.iterator] == null ? options.transfer : options;
+      const { data, ports } = cloneMessage(value, transfer, this);
+      if (!peer || endpoint.peer !== peer || ports.includes(peer.owner)) return;
+      peer.queue.push({ data, ports });
+      peer.owner.#schedule();
+    }
+    #detach() {
+      this.#endpoint = null;
+      if (this.#pending) timers.clearImmediate(this.#pending);
+      this.#pending = undefined;
+    }
+    #schedule() {
+      const endpoint = this.#endpoint;
+      if (this.#pending || !endpoint || (!endpoint.closing && (!endpoint.queue.length ||
+          (!this.#started && !emitter.listenerCount.call(this, 'message'))))) return;
+      this.#pending = timers.setImmediate(() => {
+        this.#pending = undefined;
+        if (this.#endpoint !== endpoint) return;
+        if (!endpoint.queue.length || (!this.#started && !emitter.listenerCount.call(this, 'message'))) {
+          if (endpoint.closing) {
+            endpoint.queue.length = 0;
+            this.#detach();
+            this.#notifyClose();
+          }
+          return;
+        }
+        const { data, ports } = endpoint.queue.shift();
+        this.#schedule();
+        dispatchTrustedEvent(this, createMessageEvent(data, ports));
+      });
+      if (!this.#referenced) this.#pending.unref();
+    }
+    #addNodeListener(name, listener, prepend) {
+      const add = prepend ? emitter.prependListener : emitter.addListener;
+      if (typeof name === 'symbol' || typeof listener !== 'function') return add.call(this, name, listener);
+      name = String(name);
+      const wrapped = (...args) => Reflect.apply(listener, this, args);
+      wrapped.listener = listener.listener ?? listener;
+      const dispatch = (event) => {
+        if (event instanceof MessageEvent) wrapped(event.data);
+        else if (event.type === 'close') wrapped();
+        else wrapped(event);
+      };
+      nodeListenerAdapters.set(wrapped, { listener, dispatch });
+      add.call(this, name, wrapped);
+      super.addEventListener(name, dispatch);
+      if (prepend) prependEventListener(this, name);
+      if (name === 'message') this.#schedule();
+      return this;
+    }
+    addListener(name, listener) { return this.#addNodeListener(name, listener, false); }
+    on(name, listener) { return this.addListener(name, listener); }
+    prependListener(name, listener) { return this.#addNodeListener(name, listener, true); }
+    removeListener(name, listener) {
+      const wrapped = emitter.rawListeners.call(this, name).findLast((candidate) =>
+        candidate === listener || candidate.listener === listener ||
+        nodeListenerAdapters.get(candidate)?.listener === listener);
+      const adapter = nodeListenerAdapters.get(wrapped);
+      if (adapter) super.removeEventListener(name, adapter.dispatch);
+      return emitter.removeListener.call(this, name, wrapped ?? listener);
+    }
+    off(name, listener) { return this.removeListener(name, listener); }
+    removeAllListeners(...args) {
+      const names = args.length ? args : emitter.eventNames.call(this);
+      const listeners = names.map(name => [name, emitter.rawListeners.call(this, name)]);
+      emitter.removeAllListeners.apply(this, args);
+      for (const [name, previous] of listeners) {
+        const active = emitter.rawListeners.call(this, name);
+        for (const wrapped of previous) {
+          const adapter = nodeListenerAdapters.get(wrapped);
+          if (adapter && !active.includes(wrapped)) super.removeEventListener(name, adapter.dispatch);
+        }
+      }
+      return this;
+    }
+    rawListeners(name) {
+      return emitter.rawListeners.call(this, name).map(listener => nodeListenerAdapters.get(listener)?.listener ?? listener);
+    }
+    start() {
+      this.#started = true;
+      this.#schedule();
+    }
+    ref() {
+      this.#referenced = true;
+      this.#pending?.ref();
+    }
+    unref() {
+      this.#referenced = false;
+      this.#pending?.unref();
+    }
+    hasRef() { return this.#referenced; }
+    get onmessage() { return this.#handlers.get('message')?.callback ?? null; }
+    set onmessage(value) {
+      this.#setHandler('message', value);
+      this.start();
+    }
+    get onmessageerror() { return this.#handlers.get('messageerror')?.callback ?? null; }
+    set onmessageerror(value) { this.#setHandler('messageerror', value); }
+    #setHandler(name, value) {
+      const handler = this.#handlers.get(name);
+      if (typeof value !== 'function') {
+        if (handler) {
+          super.removeEventListener(name, handler.listener);
+          this.#handlers.delete(name);
+        }
+      } else if (handler) handler.callback = value;
+      else {
+        const record = { callback: value, listener: (event) => record.callback.call(this, event) };
+        this.#handlers.set(name, record);
+        super.addEventListener(name, record.listener);
+      }
+    }
+    #notifyClose() {
+      if (this.#closeNotified) return;
+      this.#closeNotified = true;
+      dispatchTrustedEvent(this, new Event('close'));
+    }
+    close() {
+      const endpoint = this.#endpoint;
+      if (!endpoint) return;
+      const peer = endpoint.peer;
+      endpoint.peer = null;
+      endpoint.queue.length = 0;
+      this.#detach();
+      if (peer) {
+        peer.peer = null;
+        peer.closing = true;
+        peer.owner.#schedule();
+      }
+      timers.setImmediate(() => this.#notifyClose());
+    }
+  }
+  for (const name of Object.keys(emitter)) {
+    if (!Object.hasOwn(MessagePort.prototype, name)) {
+      Object.defineProperty(MessagePort.prototype, name, { value: emitter[name], writable: true, configurable: true });
+    }
+  }
+  class MessageChannel {
+    #port1 = new MessagePort(portToken);
+    #port2 = new MessagePort(portToken);
+    constructor() {
+      connectPorts(this.#port1, this.#port2);
+      registerClone(this, rejectClone);
+    }
+    get port1() { return this.#port1; }
+    get port2() { return this.#port2; }
+  }
+  for (const type of [MessageEvent, MessageChannel, MessagePort]) {
+    Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
+  }
   const signalToken = Symbol();
   const dependentSignals = new FinalizationRegistry((remove) => { for (const off of remove) off(); });
   class AbortSignal extends EventTarget {
@@ -531,10 +780,34 @@
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: ctor.name, configurable: true });
   }
   const transferBuffer = ArrayBuffer.prototype.transfer;
+  const emptyTransfer = Object.freeze([]);
+  function cloneMessage(value, transfer, sender) {
+    if (transfer === undefined) return {
+      data: host('web', 'clone', value, DOMException, emptyTransfer, transferBuffer),
+      ports: emptyTransfer,
+    };
+    const list = [...dictionary(transfer)];
+    if (!list.every(isObject)) throw new TypeError('Transfer list entries must be objects');
+    if (new Set(list).size !== list.length) throw new DOMException('Duplicate transferable', 'DataCloneError');
+    const buffers = [], ports = [], pending = [];
+    const replacements = new Map();
+    for (const item of list) {
+      if (item === sender) throw new DOMException('Cannot transfer the sending port', 'DataCloneError');
+      if (isMessagePort(item)) {
+        const move = preparePortTransfer(item);
+        replacements.set(item, move.replacement);
+        ports.push(move.replacement);
+        pending.push(move);
+      } else buffers.push(item);
+    }
+    const validate = pending.length ? () => { for (const move of pending) move.validate(); } : undefined;
+    const data = host('web', 'clone', value, DOMException, buffers, transferBuffer, replacements, validate);
+    for (const move of pending) move.move();
+    return { data, ports };
+  }
   function structuredClone(value, options = {}) {
-    const transfer = options?.transfer === undefined ? [] : [...options.transfer];
-    if (new Set(transfer).size !== transfer.length) throw new DOMException('Duplicate transferable', 'DataCloneError');
-    return host('web', 'clone', value, DOMException, transfer, transferBuffer);
+    if (!arguments.length) throw new TypeError('Value is required');
+    return cloneMessage(value, dictionary(options).transfer).data;
   }
   const { crypto, Crypto, CryptoKey, SubtleCrypto } = makeWebCrypto(host, DOMException, QuotaExceededError);
 
@@ -599,6 +872,7 @@
       };
     }
   }
+  let copyBlobData;
   class Blob {
     #bytes;
     #type;
@@ -616,6 +890,7 @@
       }));
       const type = String(options?.type ?? '');
       this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase();
+      registerClone(this, () => copyBlobData(this, new Blob()));
     }
     get size() { return this.#bytes.length; }
     get type() { return this.#type; }
@@ -629,7 +904,14 @@
         controller.close();
       } });
     }
-    static { blobBytes = (blob) => blob.#bytes.slice(); }
+    static {
+      blobBytes = (blob) => blob.#bytes.slice();
+      copyBlobData = (source, destination) => {
+        destination.#bytes = source.#bytes;
+        destination.#type = source.#type;
+        return destination;
+      };
+    }
   }
   class File extends Blob {
     #name;
@@ -639,6 +921,7 @@
       super(parts, options);
       this.#name = usv(name);
       this.#lastModified = Number(options?.lastModified ?? Date.now());
+      registerClone(this, () => copyBlobData(this, new File([], this.#name, { lastModified: this.#lastModified })));
     }
     get name() { return this.#name; }
     get lastModified() { return this.#lastModified; }
@@ -700,6 +983,7 @@
       TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream,
       structuredClone, crypto, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
+    messagingClasses: { MessageChannel, MessagePort, MessageEvent },
     onAbort, eventListeners, dispatchTrustedEvent, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })
