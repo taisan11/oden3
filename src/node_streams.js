@@ -1260,7 +1260,6 @@
     this.emitClose = options.emitClose !== false;
     this.buffered = [];
     this.finishCallbacks = [];
-    this.idleCallbacks = [];
     this.pendingcb = 0;
   }
 
@@ -1316,10 +1315,6 @@
           state.needDrain = false;
           stream.emit('drain');
         }
-      }
-      if (!state.writing && state.buffered.length === 0 && state.idleCallbacks.length > 0 && !state.destroyed) {
-        const cbs = state.idleCallbacks.splice(0);
-        for (const cb of cbs) cb();
       }
       maybeFinish(stream, state);
     }
@@ -1885,15 +1880,10 @@
       }
     };
 
-    const cleanups = [];
     const done = (err) => {
       if (settled) return;
       settled = true;
       if (abortDisp) abortDisp[Symbol.dispose]();
-      if (!err) {
-        for (const c of cleanups) c();
-        cleanups.length = 0;
-      }
       callback(err || null);
     };
 
@@ -1927,7 +1917,7 @@
     const expectedFinished = options.end === false ? total - 1 : total;
     streams.forEach((s, idx) => {
       const isLastUnended = options.end === false && idx === total - 1;
-      cleanups.push(eos(s, {
+      eos(s, {
         readable: idx < total - 1,
         writable: idx > 0,
       }, (err) => {
@@ -1940,18 +1930,10 @@
         if (!isLastUnended) {
           finishedCount++;
           if (finishedCount === expectedFinished) {
-            if (options.end === false) {
-              const dest = streams[total - 1];
-              const w = dest && dest._writableState;
-              if (w && (w.writing || w.buffered.length > 0) && !w.destroyed) {
-                w.idleCallbacks.push(() => done(error));
-                return;
-              }
-            }
             done(error);
           }
         }
-      }));
+      });
     });
 
     return streams[streams.length - 1];
