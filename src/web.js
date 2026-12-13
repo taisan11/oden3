@@ -823,7 +823,6 @@
       throw Object.assign(new TypeError('Not enough arguments'), { code: 'ERR_MISSING_ARGS' });
     }
   }
-  const isObject = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
   class URLSearchParams {
     #entries = [];
     #update;

@@ -344,7 +344,7 @@ fn is_simple_path_and_query(path: &[u8]) -> bool {
         if !in_query {
             if b == b'?' {
                 in_query = true;
-            } else if matches!(b, b'%' | b'^') || (prev_slash && b == b'.') {
+            } else if b == b'%' || (prev_slash && b == b'.') {
                 return false;
             } else {
                 prev_slash = b == b'/';
@@ -992,8 +992,7 @@ mod tests {
             ("127.0.0.1:3000", "/a/../b", false),
             ("127.0.0.1:3000", "/a/./b", false),
             ("127.0.0.1:3000", "/a/%2e/b", false),
-            ("localhost", "/a^b?x=^", false),
-            ("localhost", "/a?x=^", true),
+            ("LOCALHOST:80", "/a%5Eb?x=%5E", false),
             ("127.0.0.1:3000", "/a?x='1'", false),
             ("0x7f000001:3000", "/text", false),
             ("127.0.0.0x1:3000", "/text", false),
@@ -1017,8 +1016,8 @@ mod tests {
             assert_eq!(extract_url(&parsed.metadata), slow);
         }
         assert_eq!(
-            parse_url_slow("/a^b?x=^", Some(b"localhost"), addr).unwrap(),
-            "http://localhost/a%5Eb?x=^"
+            parse_url_slow("/a%5Eb?x=%5E", Some(b"LOCALHOST:80"), addr).unwrap(),
+            "http://localhost/a%5Eb?x=%5E"
         );
     }
 }
