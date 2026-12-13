@@ -2,17 +2,25 @@
 
 ## Current boundary
 
-`src/builtins/socket.rs` binds and registers TCP listeners, wraps Tokio streams,
-coalesces small vectored writes in a reusable per-connection buffer, and handles
-peer errors separately from read EOF. The socket must remain writable after a
-clean read half-close. The transport runs on the owning isolate's Tokio
-`current_thread` runtime; it does not enter V8 from an I/O task.
+`src/builtins/socket.rs` binds and registers TCP listeners, owns the socket
+setup, and handles peer errors separately from read EOF. The socket must remain
+writable after a clean read half-close. The transport runs on the owning
+isolate's Tokio `current_thread` runtime; it does not enter V8 from an I/O task.
 
-`Oden.serve` uses this transport below Hyper. Hyper still owns the receive buffer
-and HTTP/1.1 framing. The server returns request arrivals and exchange closures
-in bounded batches to one receive loop, including closures during shutdown.
-Request admission and streaming body writes retain backpressure. Closures do
-not wait for another HTTP request to arrive.
+`Oden.serve` uses a native HTTP/1.1 codec (`src/builtins/serve_http1.rs`) over
+the socket core. It uses `httparse` for request headers and chunk framing, one
+reusable read buffer for headers and uploads, and one reusable serialization
+buffer for response headers and body. Buffered responses normally take a
+single send; partial writes are retried and streaming responses flush as chunks
+arrive. Pipelined requests are processed in response order. An interim
+`100 Continue` is sent when the application starts reading the upload. The
+server closes after an early response to an unread upload rather than blocking
+on draining an upload the client may never send.
+
+The server returns request arrivals and exchange closures in bounded batches
+to one receive loop, including closures during shutdown. Request admission and
+streaming body writes retain backpressure. Closures do not wait for another
+HTTP request to arrive.
 
 Keep transport, codec, and JavaScript API separate. A socket API should share
 the transport, not the HTTP request/response bridge. Keep buffer ownership with
@@ -31,10 +39,9 @@ listener shutdown, and per-handle ordering.
 2. **`node:http`**: share the HTTP framing layer over the same transport while
    preserving Node's stream and connection API. Cover pipelining, partial
    headers and bodies, framing errors, keep-alive, chunked bodies, interim
-   responses, and upgrades before replacing the current implementation. A lean
-   codec is a separate, measurable replacement; it must pass the same wire
-   tests before it can replace Hyper for `Oden.serve`, which has no upgrade API
-   today.
+   responses, and upgrades before replacing the current implementation.
+   `Oden.serve` has no upgrade API today; Node's upgrade hooks belong at the
+   boundary between the codec and the stream API.
 3. **`node:tls` and `node:https`**: add real TLS handshakes over TCP using a
    maintained TLS library with protocol and certificate validation intact.
    Reuse the HTTP layer over the encrypted transport. Verify handshake failures,
