@@ -400,6 +400,10 @@
       if (!this.writableFinished) this.socket.destroy();
       callback(reason);
     }
+    writeContinue(callback) {
+      this._sent100 = true;
+      this.socket.write('HTTP/1.1 100 Continue\r\n\r\n', callback);
+    }
     writeHead(status, message, headers) {
       if (this.headersSent) throw error('ERR_HTTP_HEADERS_SENT', 'Cannot write headers after they are sent');
       if (typeof message !== 'string') { headers = message; message = undefined; }
@@ -427,7 +431,7 @@
           else if (this.req.httpVersion !== '1.0') headers.set('transfer-encoding', 'chunked');
           else this.shouldKeepAlive = false;
         }
-        this.shouldKeepAlive &&= !closes(headers.get('connection'));
+        this.shouldKeepAlive &&= !closes(headers.get('connection')) && (!this._expectContinue || this._sent100);
         if (!this.shouldKeepAlive) headers.set('connection', 'close');
         else if (this.req.httpVersion === '1.0') headers.set('connection', 'keep-alive');
         if (this.sendDate && !headers.has('date')) {
@@ -481,9 +485,11 @@
               return;
             }
             const res = new ServerResponse(req);
+            res._expectContinue = version === '1.1' && /\b100-continue\b/i.test(headers.expect ?? '');
             let leftover;
             const advance = () => {
-              if (!res.writableFinished || leftover === undefined || socket.destroyed) return;
+              if (!res.writableFinished || leftover === undefined || socket.destroyed ||
+                  (res._expectContinue && !res._sent100)) return;
               const pending = leftover;
               leftover = undefined;
               if (!res.shouldKeepAlive || !this.listening ||
@@ -493,12 +499,21 @@
             };
             req.once(bodyComplete, (bytes) => { leftover = bytes; advance(); });
             res.once('finish', () => {
+              if (res._expectContinue && !res._sent100) {
+                socket.end(() => socket.destroy());
+                return;
+              }
               if (req.readableFlowing === null && !req.readableDidRead) req.resume();
               else if (req.readableFlowing === false && !req.listenerCount('readable') &&
                   !req._readableState.pipes.length) discardBody();
               advance();
             });
-            this.emit('request', req, res);
+            if (res._expectContinue && this.listenerCount('checkContinue')) {
+              this.emit('checkContinue', req, res);
+            } else {
+              if (res._expectContinue) res.writeContinue();
+              this.emit('request', req, res);
+            }
             return req;
           }, receiveError, { pending, upgrade: this.listenerCount('upgrade') !== 0 });
         };

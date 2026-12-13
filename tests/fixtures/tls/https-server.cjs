@@ -48,6 +48,44 @@ const { once } = require('node:events');
   const [revocationError] = await once(revoked, 'error');
   assert.equal(revocationError.code, 'CERT_REVOKED');
   assert((await exchange({ ca })).reusedSocket);
+  async function uploadWithExpect(path, expectedStatus, shouldContinue) {
+    const req = https.request(new URL(path, url), {
+      agent, ca, method: 'POST', headers: { Expect: '100-continue', 'Content-Length': 7 },
+    });
+    let continued = false;
+    req.on('continue', () => {
+      continued = true;
+      req.end('payload');
+    });
+    const [res] = await once(req, 'response');
+    assert.equal(res.statusCode, expectedStatus);
+    assert.equal(continued, shouldContinue);
+    let body = '';
+    for await (const chunk of res) body += chunk;
+    if (continued) assert.equal(body, path + 'payload');
+    else {
+      assert.equal(res.headers.connection, 'close');
+      req.end();
+    }
+  }
+  await uploadWithExpect('/auto', 200, true);
+  server.on('checkContinue', async (req, res) => {
+    if (req.url === '/reject') {
+      res.statusCode = 403;
+      res.end('denied');
+      return;
+    }
+    res.writeContinue();
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    res.end(req.url + body);
+  });
+  server.prependListener('request', (req) => {
+    assert.notEqual(req.url, '/manual');
+    assert.notEqual(req.url, '/reject');
+  });
+  await uploadWithExpect('/manual', 200, true);
+  await uploadWithExpect('/reject', 403, false);
   server.close();
   await once(server, 'close');
   clearTimeout(timer);
