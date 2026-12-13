@@ -54,7 +54,49 @@ impl Servers {
 
 struct Listener {
     stop: CancellationToken,
-    incoming: Arc<Mutex<mpsc::Receiver<Exchange>>>,
+    events: Arc<Mutex<SocketEvents>>,
+}
+
+#[derive(Clone)]
+struct SocketFeed {
+    incoming: mpsc::Sender<Exchange>,
+    closed: mpsc::UnboundedSender<u64>,
+}
+
+struct SocketEvents {
+    incoming: mpsc::Receiver<Exchange>,
+    closed: mpsc::UnboundedReceiver<u64>,
+}
+
+#[derive(Default)]
+struct EventBatch {
+    incoming: Vec<Exchange>,
+    closed: Vec<u64>,
+}
+
+impl SocketEvents {
+    async fn recv(&mut self) -> EventBatch {
+        let mut batch = EventBatch::default();
+        tokio::select! {
+            biased;
+            Some(id) = self.closed.recv() => batch.closed.push(id),
+            Some(exchange) = self.incoming.recv() => batch.incoming.push(exchange),
+            else => return batch,
+        }
+        while batch.closed.len() < REQUEST_BATCH_SIZE {
+            let Ok(id) = self.closed.try_recv() else {
+                break;
+            };
+            batch.closed.push(id);
+        }
+        while batch.incoming.len() < REQUEST_BATCH_SIZE {
+            let Ok(exchange) = self.incoming.try_recv() else {
+                break;
+            };
+            batch.incoming.push(exchange);
+        }
+        batch
+    }
 }
 
 struct Exchange {
@@ -68,24 +110,23 @@ struct Exchange {
     disconnected: CancellationToken,
 }
 
-#[derive(Default)]
 enum CloseState {
-    #[default]
     Pending,
-    Waiting(Box<dyn FnOnce() + Send>),
+    Registered(u64),
     Closed,
 }
 
 struct CloseGuard {
     state: Arc<SyncMutex<CloseState>>,
+    closed: mpsc::UnboundedSender<u64>,
     _upload: Option<DropGuard>,
 }
 
 impl Drop for CloseGuard {
     fn drop(&mut self) {
         let state = std::mem::replace(&mut *self.state.lock().unwrap(), CloseState::Closed);
-        if let CloseState::Waiting(complete) = state {
-            complete();
+        if let CloseState::Registered(id) = state {
+            let _ = self.closed.send(id);
         }
     }
 }
@@ -233,7 +274,7 @@ fn request_url(parts: &hyper::http::request::Parts, address: SocketAddr) -> Opti
 async fn exchange(
     request: Request<Incoming>,
     address: SocketAddr,
-    incoming: mpsc::Sender<Exchange>,
+    feed: SocketFeed,
     disconnected: CancellationToken,
     read_eof: CancellationToken,
 ) -> Result<Response<Download>, Infallible> {
@@ -283,6 +324,7 @@ async fn exchange(
     });
     let guard = CloseGuard {
         state: closed.clone(),
+        closed: feed.closed,
         _upload: upload_guard,
     };
     let exchange = Exchange {
@@ -295,7 +337,7 @@ async fn exchange(
         closed,
         disconnected,
     };
-    if incoming.send(exchange).await.is_err() {
+    if feed.incoming.send(exchange).await.is_err() {
         return Ok(empty(StatusCode::SERVICE_UNAVAILABLE));
     }
     let Ok(mut response) = recv.await else {
@@ -309,7 +351,7 @@ async fn serve_connection(
     stream: tokio::net::TcpStream,
     address: SocketAddr,
     stop: CancellationToken,
-    incoming: mpsc::Sender<Exchange>,
+    feed: SocketFeed,
 ) -> io::Result<()> {
     let (stream, peer) = TcpTransport::with_peer_monitor(stream)?;
     let disconnected = CancellationToken::new();
@@ -320,7 +362,7 @@ async fn serve_connection(
         exchange(
             request,
             address,
-            incoming.clone(),
+            feed.clone(),
             peer_state.clone(),
             request_eof.clone(),
         )
@@ -362,7 +404,7 @@ async fn listen(
     listener: TcpListener,
     address: SocketAddr,
     stop: CancellationToken,
-    incoming: mpsc::Sender<Exchange>,
+    feed: SocketFeed,
 ) -> io::Result<()> {
     let listener = socket::register(listener)?;
     let mut connections = JoinSet::new();
@@ -376,7 +418,7 @@ async fn listen(
                     Ok(connection) => connection,
                     Err(error) => break Err(error),
                 };
-                connections.spawn(serve_connection(stream, address, stop.clone(), incoming.clone()));
+                connections.spawn(serve_connection(stream, address, stop.clone(), feed.clone()));
             }
         }
     };
@@ -386,22 +428,18 @@ async fn listen(
     result
 }
 
-fn finish_listener<'s>(
-    scope: &mut PinScope<'s, '_>,
-    (id, result): (u64, io::Result<()>),
-) -> Settled<'s> {
-    scope
-        .get_slot_mut::<Runtime>()?
-        .servers
-        .listeners
-        .remove(&id);
+fn finish_listener<'s>(scope: &mut PinScope<'s, '_>, result: io::Result<()>) -> Settled<'s> {
     Some(match result {
         Ok(()) => Ok(v8::undefined(scope).into()),
         Err(error) => Err(exception(scope, &error.to_string())),
     })
 }
 
-fn request_info<'s>(scope: &mut PinScope<'s, '_>, exchange: Exchange) -> Option<Local<'s, Value>> {
+fn request_info<'s>(
+    scope: &mut PinScope<'s, '_>,
+    exchange: Exchange,
+    closed: &mut Vec<u64>,
+) -> Option<Local<'s, Value>> {
     let url = js_string(scope, &exchange.url);
     let method = js_string(scope, exchange.method.as_str());
     let upload = v8::Boolean::new(scope, exchange.upload.is_some()).into();
@@ -418,23 +456,49 @@ fn request_info<'s>(scope: &mut PinScope<'s, '_>, exchange: Exchange) -> Option<
     let pairs = v8::Array::new_with_elements(scope, &pairs).into();
     let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
     let id = servers.next_id();
+    {
+        let mut state = exchange.closed.lock().unwrap();
+        if matches!(*state, CloseState::Closed) {
+            closed.push(id);
+        } else {
+            *state = CloseState::Registered(id);
+        }
+    }
     servers.exchanges.insert(id, exchange);
     let id = v8::BigInt::new_from_u64(scope, id).into();
     Some(v8::Array::new_with_elements(scope, &[id, url, method, pairs, upload]).into())
 }
 
-fn finish_exchanges<'s>(scope: &mut PinScope<'s, '_>, exchanges: Vec<Exchange>) -> Settled<'s> {
-    if exchanges.is_empty() {
+fn finish_events<'s>(
+    scope: &mut PinScope<'s, '_>,
+    (id, mut batch): (u64, EventBatch),
+) -> Settled<'s> {
+    if batch.incoming.is_empty() && batch.closed.is_empty() {
+        scope
+            .get_slot_mut::<Runtime>()?
+            .servers
+            .listeners
+            .remove(&id);
         return Some(Ok(v8::null(scope).into()));
     }
-    let requests = exchanges
+    let requests = batch
+        .incoming
         .into_iter()
-        .map(|exchange| request_info(scope, exchange))
+        .map(|exchange| request_info(scope, exchange, &mut batch.closed))
         .collect::<Option<Vec<_>>>()?;
-    Some(Ok(v8::Array::new_with_elements(scope, &requests).into()))
+    let closed = batch
+        .closed
+        .into_iter()
+        .map(|id| close_info(scope, id))
+        .collect::<Option<Vec<_>>>()?;
+    let requests = v8::Array::new_with_elements(scope, &requests).into();
+    let closed = v8::Array::new_with_elements(scope, &closed).into();
+    Some(Ok(
+        v8::Array::new_with_elements(scope, &[requests, closed]).into()
+    ))
 }
 
-fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, id: u64) -> Settled<'s> {
+fn close_info<'s>(scope: &mut PinScope<'s, '_>, id: u64) -> Option<Local<'s, Value>> {
     let exchange = scope
         .get_slot_mut::<Runtime>()?
         .servers
@@ -444,7 +508,9 @@ fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, id: u64) -> Settled<'s> {
     if let Some(upload) = exchange.upload {
         upload.discard();
     }
-    Some(Ok(v8::Boolean::new(scope, disconnected).into()))
+    let id = v8::BigInt::new_from_u64(scope, id).into();
+    let disconnected = v8::Boolean::new(scope, disconnected).into();
+    Some(v8::Array::new_with_elements(scope, &[id, disconnected]).into())
 }
 
 fn finish_upload<'s>(
@@ -485,17 +551,21 @@ fn start<'s>(
     let runtime = scope.get_slot_mut::<Runtime>()?;
     let id = runtime.servers.next_id();
     let stop = CancellationToken::new();
-    let (send, recv) = mpsc::channel(32);
+    let (incoming, incoming_rx) = mpsc::channel(REQUEST_BATCH_SIZE);
+    let (closed, closed_rx) = mpsc::unbounded_channel();
     runtime.servers.listeners.insert(
         id,
         Listener {
             stop: stop.clone(),
-            incoming: Arc::new(Mutex::new(recv)),
+            events: Arc::new(Mutex::new(SocketEvents {
+                incoming: incoming_rx,
+                closed: closed_rx,
+            })),
         },
     );
     runtime.io.submit(
         resolver,
-        async move { (id, listen(listener, address, stop, send).await) },
+        listen(listener, address, stop, SocketFeed { incoming, closed }),
         finish_listener,
     );
     let id = v8::BigInt::new_from_u64(scope, id).into();
@@ -600,36 +670,22 @@ pub fn dispatch<'s>(
     let exchange = runtime.servers.exchanges.get_mut(&id);
     match op.as_str() {
         "next" => {
-            let incoming = runtime
+            let events = runtime
                 .servers
                 .listeners
                 .get(&id)
-                .map(|listener| listener.incoming.clone());
+                .map(|listener| listener.events.clone());
             runtime.io.submit(
                 resolver,
                 async move {
-                    let mut exchanges = Vec::new();
-                    if let Some(incoming) = incoming {
-                        incoming
-                            .lock()
-                            .await
-                            .recv_many(&mut exchanges, REQUEST_BATCH_SIZE)
-                            .await;
-                    }
-                    exchanges
+                    let batch = match events {
+                        Some(events) => events.lock().await.recv().await,
+                        None => EventBatch::default(),
+                    };
+                    (id, batch)
                 },
-                finish_exchanges,
+                finish_events,
             );
-        }
-        "closed" => {
-            let exchange = exchange?;
-            let (_, complete) = runtime.io.defer(resolver, true, finish_closed);
-            let mut state = exchange.closed.lock().unwrap();
-            if matches!(*state, CloseState::Closed) {
-                complete(id);
-            } else {
-                *state = CloseState::Waiting(Box::new(move || complete(id)));
-            }
         }
         "read" => {
             let upload = exchange.and_then(|exchange| exchange.upload.clone());
@@ -680,7 +736,8 @@ pub fn dispatch<'s>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, CancellationToken, Listener, Mutex, Servers, TcpTransport, Upload, UploadBody, mpsc,
+        Arc, CancellationToken, Listener, Mutex, Servers, SocketEvents, TcpTransport, Upload,
+        UploadBody, mpsc,
     };
 
     #[tokio::test]
@@ -725,11 +782,12 @@ mod tests {
         assert_eq!(servers.next_id(), 1 << 32);
 
         let (_, incoming) = mpsc::channel(1);
+        let (_, closed) = mpsc::unbounded_channel();
         servers.listeners.insert(
             0,
             Listener {
                 stop: CancellationToken::new(),
-                incoming: Arc::new(Mutex::new(incoming)),
+                events: Arc::new(Mutex::new(SocketEvents { incoming, closed })),
             },
         );
         servers.next = u64::MAX;

@@ -801,6 +801,86 @@ server.finished.then(() => clearTimeout(watchdog));
 }
 
 #[test]
+fn oden_serve_handles_continue_and_large_pipelined_responses() {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpStream,
+        process::Stdio,
+        time::Duration,
+    };
+
+    fn read_response(reader: &mut impl BufRead, status: u16) -> Vec<u8> {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{line:?}");
+        let mut len = None;
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("content-length: ") {
+                len = Some(value.trim().parse().unwrap());
+            }
+        }
+        let mut body = vec![0; if status == 100 { 0 } else { len.unwrap() }];
+        reader.read_exact(&mut body).unwrap();
+        body
+    }
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+const server = Oden.serve({ port: 0, async fetch(request) {
+  switch (new URL(request.url).pathname) {
+    case '/upload': return new Response(String((await request.bytes()).byteLength));
+    case '/large': return new Response('x'.repeat(70000));
+    default:
+      server.stop();
+      return new Response('last');
+  }
+} });
+const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 5000);
+server.finished.then(() => clearTimeout(watchdog));
+console.log(server.port);
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let mut client =
+        TcpStream::connect(("127.0.0.1", port.trim().parse::<u16>().unwrap())).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(client.try_clone().unwrap());
+    client
+        .write_all(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 70000\r\nExpect: 100-continue\r\n\r\n")
+        .unwrap();
+    assert!(read_response(&mut reader, 100).is_empty());
+    let upload = vec![b'a'; 70000];
+    for chunk in upload.chunks(4096) {
+        client.write_all(chunk).unwrap();
+    }
+    client
+        .write_all(b"GET /large HTTP/1.1\r\nHost: localhost\r\n\r\nGET /final HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    assert_eq!(read_response(&mut reader, 200), b"70000");
+    assert_eq!(read_response(&mut reader, 200), vec![b'x'; 70000]);
+    assert_eq!(read_response(&mut reader, 200), b"last");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
 fn oden_serve_aborts_when_client_resets_an_unread_upload() {
     check_oden_serve_truncated_upload(b"Content-Length: 65536", &[b'a'; 16384], true, false);
 }

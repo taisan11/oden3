@@ -55,22 +55,12 @@ impl Jobs {
         job: impl Future<Output = T> + Send + 'static,
         finish: Finish<T>,
     ) -> usize {
-        let (id, complete) = self.defer(resolver, refed, finish);
-        self.runtime.spawn(async move { complete(job.await) });
-        id
-    }
-
-    pub fn defer<T: Send + 'static>(
-        &mut self,
-        resolver: Global<PromiseResolver>,
-        refed: bool,
-        finish: Finish<T>,
-    ) -> (usize, impl FnOnce(T) + Send + 'static + use<T>) {
         let id = self.next_id;
         self.next_id += 1;
         self.promises.insert(id, (resolver, refed));
         let sender = self.sender.clone();
-        (id, move |result| {
+        self.runtime.spawn(async move {
+            let result = job.await;
             let settle: Settle = Box::new(move |scope, resolver| {
                 match finish(scope, result)? {
                     Ok(value) => resolver.resolve(scope, value),
@@ -79,7 +69,8 @@ impl Jobs {
                 Some(())
             });
             let _ = sender.send((id, settle));
-        })
+        });
+        id
     }
 
     pub fn set_ref(&mut self, id: usize, refed: bool) {
