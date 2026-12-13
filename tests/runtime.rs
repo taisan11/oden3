@@ -2804,6 +2804,68 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
 }
 
 #[test]
+fn wintertc_fetch_waits_for_upload_after_early_response_headers() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { createServer } = require('node:net');
+const { once } = require('node:events');
+const encoder = new TextEncoder();
+const sockets = new Set();
+let finishUpload;
+const received = new Promise(resolve => { finishUpload = resolve; });
+const server = createServer(socket => {
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  let request = '';
+  let replied = false;
+  socket.on('data', chunk => {
+    request += chunk.toString();
+    if (!replied && request.includes('\r\n\r\n')) {
+      replied = true;
+      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+    }
+    if (request.endsWith('0\r\n\r\n')) finishUpload(request);
+  });
+});
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  let finished = false;
+  let cancelled = false;
+  const body = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode('first'));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (cancelled) return;
+      controller.enqueue(encoder.encode('last'));
+      finished = true;
+      controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  const watchdog = setTimeout(() => { throw new Error('Upload did not finish'); }, 3000);
+  try {
+    const response = await fetch('http://127.0.0.1:' + server.address().port, {
+      method: 'POST', duplex: 'half', body, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(finished, true);
+    assert.equal(cancelled, false);
+    assert.equal(await response.text(), 'ok');
+    assert.match(await received, /4\r\nlast\r\n0\r\n\r\n$/);
+    console.log('fetch waited for upload');
+  } finally {
+    clearTimeout(watchdog);
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "fetch waited for upload\n");
+}
+
+#[test]
 fn wintertc_fetch_uploads_incrementally_and_checks_integrity() {
     let output = Fixture::new().check(
         r#"

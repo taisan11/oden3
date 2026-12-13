@@ -23,7 +23,7 @@ use std::{
     sync::Arc,
     task::{Context, Poll},
 };
-use tokio::sync::{Mutex, OnceCell, mpsc};
+use tokio::sync::{Mutex, OnceCell, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
@@ -51,14 +51,17 @@ struct Request {
     method: String,
     headers: Vec<(String, Vec<u8>)>,
     body: Option<Vec<u8>>,
-    upload: Option<Upload>,
+    upload: Option<(Upload, oneshot::Receiver<()>)>,
     redirect: String,
     proxies: Option<(String, String, String)>,
     referrer: String,
     referrer_policy: String,
 }
 
-struct Upload(mpsc::Receiver<Bytes>);
+struct Upload {
+    chunks: mpsc::Receiver<Bytes>,
+    complete: Option<oneshot::Sender<()>>,
+}
 
 impl Body for Upload {
     type Data = Bytes;
@@ -68,9 +71,15 @@ impl Body for Upload {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<std::result::Result<Frame<Bytes>, Infallible>>> {
-        self.0
-            .poll_recv(cx)
-            .map(|chunk| chunk.map(|bytes| Ok(Frame::data(bytes))))
+        match std::task::ready!(self.chunks.poll_recv(cx)) {
+            Some(bytes) => Poll::Ready(Some(Ok(Frame::data(bytes)))),
+            None => {
+                if let Some(complete) = self.complete.take() {
+                    let _ = complete.send(());
+                }
+                Poll::Ready(None)
+            }
+        }
     }
 }
 
@@ -308,14 +317,17 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         if let Some(referrer) = &referrer {
             request = request.header(header::REFERER, referrer.as_str());
         }
+        let mut upload_complete = None;
         if let Some(body) = &body {
             request = request.body(body.clone());
-        } else if let Some(upload) = upload.take() {
+        } else if let Some((upload, complete)) = upload.take() {
             request = request.body(reqwest::Body::wrap(upload));
+            upload_complete = Some(complete);
         }
         let response = request.send().await.map_err(failed)?;
         let status = response.status().as_u16();
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
+            wait_for_upload(upload_complete).await?;
             return Ok(Head::Response(response, redirects != 0));
         }
         match input.redirect.as_str() {
@@ -324,6 +336,7 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
             _ => {}
         }
         let Some(location) = response.headers().get(header::LOCATION) else {
+            wait_for_upload(upload_complete).await?;
             return Ok(Head::Response(response, redirects != 0));
         };
         if let Some(policy) = redirect_referrer_policy(response.headers()) {
@@ -363,6 +376,15 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         url = next;
     }
     unreachable!()
+}
+
+async fn wait_for_upload(complete: Option<oneshot::Receiver<()>>) -> Result<()> {
+    if let Some(complete) = complete {
+        complete
+            .await
+            .map_err(|_| "Connection closed before the request body was sent".to_owned())?;
+    }
+    Ok(())
 }
 
 type Settled<'s> = Option<std::result::Result<Local<'s, Value>, Local<'s, Value>>>;
@@ -468,8 +490,13 @@ pub fn dispatch<'s>(
             headers.push((string(scope, name)?, bytes(scope, value)?));
         }
         let (sender, upload) = if args.get(5).is_true() {
-            let (sender, receiver) = mpsc::channel(1);
-            (Some(sender), Some(Upload(receiver)))
+            let (sender, chunks) = mpsc::channel(1);
+            let (complete, completed) = oneshot::channel();
+            let upload = Upload {
+                chunks,
+                complete: Some(complete),
+            };
+            (Some(sender), Some((upload, completed)))
         } else {
             (None, None)
         };
