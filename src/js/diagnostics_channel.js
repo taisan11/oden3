@@ -1,4 +1,4 @@
-(function (invalidArgument, reportException) {
+(function (invalidArgument, reportException, nextTick) {
   const channels = new Map();
   const active = new Set();
   const checkName = (name) => {
@@ -37,7 +37,7 @@
     }
     publish(message) {
       for (const fn of this.#subscribers.slice()) {
-        try { fn(message, this.name); } catch (error) { reportException(error); }
+        try { fn(message, this.name); } catch (error) { nextTick(() => { throw error; }); }
       }
     }
     bindStore(store, transform) { this.#stores.set(store, transform); this.#keepAlive(); }

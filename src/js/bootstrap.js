@@ -199,7 +199,7 @@
     module.exports = openAddon(path.resolve(filename), module.exports, Buffer.prototype);
   };
   builtins.async_hooks = asyncHooks.builtin;
-  builtins.diagnostics_channel = makeDiagnosticsChannel(invalidArgumentValue, reportException);
+  builtins.diagnostics_channel = makeDiagnosticsChannel(invalidArgumentValue, reportException, nextTick);
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
   process.getActiveResourcesInfo = () => [
