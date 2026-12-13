@@ -307,6 +307,13 @@ server.on('stream', stream => {
   req.write(Buffer.alloc(256 * 1024));
   await finished;
   assert.equal(req.destroyed, false);
+  await new Promise((resolve, reject) => {
+    assert.equal(req.write('discard this', err => err ? reject(err) : resolve()), true);
+  });
+  await new Promise((resolve, reject) => {
+    assert.equal(req.end('discard this too', 'utf8', err => err ? reject(err) : resolve()), req);
+  });
+  assert.equal(req.destroyed, false);
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
   assert.deepStrictEqual(Buffer.concat(chunks), body);

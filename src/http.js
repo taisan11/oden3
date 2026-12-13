@@ -1144,7 +1144,23 @@
     }
   }
 
-  class ClientHttp2Stream extends Http2Stream {}
+  class ClientHttp2Stream extends Http2Stream {
+    write(chunk, encoding, callback) {
+      if (!this._uploadStopped) return super.write(chunk, encoding, callback);
+      if (typeof encoding === 'function') callback = encoding;
+      if (typeof callback === 'function') process.nextTick(callback);
+      return true;
+    }
+
+    end(chunk, encoding, callback) {
+      if (!this._uploadStopped) return super.end(chunk, encoding, callback);
+      if (typeof chunk === 'function') callback = chunk;
+      else if (typeof encoding === 'function') callback = encoding;
+      if (!this.writableEnded) return super.end(callback);
+      if (typeof callback === 'function') process.nextTick(callback);
+      return this;
+    }
+  }
 
   class Http2Session extends builtins.events {
     constructor(socket, server, origin) {
