@@ -23,7 +23,6 @@ globset = "0.4.21"
 getrandom = "0.4.4"
 hmac = "0.12"
 http = "1"
-httparse = "1"
 httpdate = "1"
 idna = "1.1.0"
 md-5 = "0.10"
@@ -35,6 +34,7 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
 scrypt = { version = "0.11", default-features = false }
 sha1 = "0.10"
 sha2 = "0.10"
+shiguredo_http11 = { path = "src/vendor/shiguredo_http11" }
 simdutf8 = "0.1"
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2.6"

@@ -60,3 +60,11 @@ CommonJS export lexer
 src/vendor/cjs-module-lexer contains the JavaScript lexer from
 cjs-module-lexer 2.2.0 (https://github.com/nodejs/cjs-module-lexer).
 Its MIT license is in that directory.
+
+Shiguredo HTTP/1.1
+==================
+
+src/vendor/shiguredo_http11 contains shiguredo_http11 2026.7.0-canary.3
+(https://github.com/shiguredo/http11-rs/tree/aa68df6fd6910e1ec79030361956943fe67935d2).
+It is licensed under Apache-2.0; see the included LICENSE. Oden adds an opt-in
+trailer compatibility mode, chunk-prefix decoding, and head encoding APIs.
