@@ -50,7 +50,7 @@
   const signAlgs = ['HMAC', 'RSA-PSS', 'RSASSA-PKCS1-V1_5', 'ECDSA', ...ed];
   const deriveAlgs = [...kdfs, ...agreement];
   const formats = ['raw', 'pkcs8', 'spki', 'jwk'];
-  const allUsages = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey', 'sign', 'verify', 'deriveKey', 'deriveBits',
+  const allUsages = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey',
     'encapsulateKey', 'encapsulateBits', 'decapsulateKey', 'decapsulateBits'];
 
   function includes(list, value) {
@@ -132,11 +132,11 @@
     });
     return out;
   }
-  function intersectionUsages(allowed, requested) {
+  function normalizedUsages(requested) {
     const out = [];
-    for (let i = 0; i < requested.length; i++) {
-      const usage = requested[i];
-      if (includes(allowed, usage) && !includes(out, usage)) define(out, out.length, {
+    for (let i = 0; i < allUsages.length; i++) {
+      const usage = allUsages[i];
+      if (includes(requested, usage)) define(out, out.length, {
         __proto__: null, value: usage, writable: true, enumerable: true, configurable: true,
       });
     }
@@ -219,7 +219,7 @@
   }
   function create(alg, material, extractable, requested, type = 'secret') {
     if (type !== 'public' && !requested.length) fail('SyntaxError', 'Secret and private keys require at least one usage');
-    return new CryptoKey(token, { __proto__: null, ...alg, type, bytes: material, usages: intersectionUsages(allUsages, requested), extractable });
+    return new CryptoKey(token, { __proto__: null, ...alg, type, bytes: material, usages: normalizedUsages(requested), extractable });
   }
 
   function jwkAlgorithm(alg, length) {

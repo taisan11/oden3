@@ -3872,6 +3872,9 @@ fn web_crypto_symmetric_keys_and_derivation() {
         const partial = await subtle.importKey('raw', Uint8Array.of(255),
           { name: 'HMAC', hash: 'SHA-256', length: 1 }, true, ['sign']);
         assert.deepStrictEqual(new Uint8Array(await subtle.exportKey('raw', partial)), Uint8Array.of(128));
+        const hmac = await subtle.generateKey({ name: 'HMAC', hash: 'SHA-256' }, true, ['verify', 'sign', 'verify']);
+        assert.deepStrictEqual(hmac.usages, ['sign', 'verify']);
+        assert.deepStrictEqual((await subtle.exportKey('jwk', hmac)).key_ops, ['sign', 'verify']);
         const hkdf = await subtle.importKey('raw', Buffer.alloc(22, 0x0b), 'HKDF', false, ['deriveKey', 'deriveBits']);
         const params = { name: 'hkdf', hash: 'SHA-256', salt: Buffer.from('000102030405060708090a0b0c', 'hex'),
           info: Buffer.from('f0f1f2f3f4f5f6f7f8f9', 'hex') };
