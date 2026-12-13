@@ -301,15 +301,22 @@ async fn peer_error(socket: std::net::TcpStream, read_eof: CancellationToken) ->
     }
 }
 
+fn connection_sockets(
+    stream: tokio::net::TcpStream,
+) -> io::Result<(tokio::net::TcpStream, std::net::TcpStream)> {
+    stream.set_nodelay(true)?;
+    let socket = stream.into_std()?;
+    let peer = socket.try_clone()?;
+    Ok((tokio::net::TcpStream::from_std(socket)?, peer))
+}
+
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     address: SocketAddr,
     stop: CancellationToken,
     incoming: mpsc::Sender<Exchange>,
 ) -> io::Result<()> {
-    let socket = stream.into_std()?;
-    let peer = socket.try_clone()?;
-    let stream = tokio::net::TcpStream::from_std(socket)?;
+    let (stream, peer) = connection_sockets(stream)?;
     let disconnected = CancellationToken::new();
     let peer_state = disconnected.clone();
     let read_eof = CancellationToken::new();
@@ -658,7 +665,21 @@ pub fn dispatch<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::{Arc, CancellationToken, Listener, Mutex, Servers, Upload, UploadBody, mpsc};
+    use super::{
+        Arc, CancellationToken, Listener, Mutex, Servers, Upload, UploadBody, connection_sockets,
+        mpsc,
+    };
+
+    #[tokio::test]
+    async fn accepted_http_connection_uses_tcp_nodelay() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let _client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (accepted, _) = listener.accept().await.unwrap();
+        let (stream, _peer) = connection_sockets(accepted).unwrap();
+        assert!(stream.nodelay().unwrap());
+    }
 
     #[tokio::test]
     async fn upload_read_rejects_after_eof_watcher_observes_failure() {

@@ -34,13 +34,18 @@ not just Hono routing; host load and connection settings can change the results.
 ## Example results
 
 One default run on an Ubuntu 22.04.5 x86-64 VM with 8 vCPUs (Intel Xeon).
-Bun 1.4.5, Oden release build from `94440b1`, Hono 4.13.26, oha 1.17.0:
+Bun 1.4.5, Oden release build with `TCP_NODELAY` enabled, Hono 4.13.26, oha 1.17.0:
 
 | Runtime | Route | Requests/s | p50 (ms) | p99 (ms) |
 | --- | --- | ---: | ---: | ---: |
-| Bun.serve | /text | 95698.08 | 0.450 | 1.321 |
-| Bun.serve | /json | 75922.04 | 0.540 | 2.271 |
-| Bun.serve | /users/42 | 71991.85 | 0.590 | 1.908 |
-| Oden.serve | /text | 1212.39 | 40.999 | 48.055 |
-| Oden.serve | /json | 1206.56 | 40.999 | 54.123 |
-| Oden.serve | /users/42 | 1213.44 | 40.999 | 46.581 |
+| Bun.serve | /text | 96620.30 | 0.453 | 1.198 |
+| Bun.serve | /json | 83066.46 | 0.517 | 1.427 |
+| Bun.serve | /users/42 | 75868.81 | 0.550 | 1.665 |
+| Oden.serve | /text | 8647.04 | 5.159 | 12.894 |
+| Oden.serve | /json | 8374.64 | 5.320 | 15.081 |
+| Oden.serve | /users/42 | 8656.86 | 5.408 | 12.913 |
+
+Before enabling `TCP_NODELAY`, Oden measured about 1,200 requests/s and 41 ms
+p50 on all three routes. A loopback packet trace showed that the server sent
+the response headers promptly, but the small body and chunk terminator went out
+only after the client ACKed the headers about 40 ms later.
