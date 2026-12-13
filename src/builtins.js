@@ -225,12 +225,14 @@
     return Object.assign(new TypeError('The "' + name + '" argument must be ' + expectation +
       '. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
   }
-  function invalidArgumentValue(name, expectation, value) {
-    const received = value == null ? String(value) :
+  function describeReceived(value) {
+    return value == null ? String(value) :
       typeof value === 'object' && typeof value.constructor?.name === 'string'
         ? 'an instance of ' + value.constructor.name
         : 'type ' + typeof value + ' (' + inspect(value) + ')';
-    return invalidArgument(name, expectation, received);
+  }
+  function invalidArgumentValue(name, expectation, value) {
+    return invalidArgument(name, expectation, describeReceived(value));
   }
   function bufferRange(name, range, value) {
     let received = String(value);
@@ -337,11 +339,8 @@
     try { return sharedByteLength.call(value); } catch {}
   }
   function invalidBufferInput(value) {
-    const received = value == null ? String(value) :
-      typeof value === 'object' && typeof value.constructor?.name === 'string' ?
-        'an instance of ' + value.constructor.name : 'type ' + typeof value + ' (' + inspect(value) + ')';
     return Object.assign(new TypeError('The first argument must be of type string or an instance of ' +
-      'Buffer, ArrayBuffer, or Array or an Array-like Object. Received ' + received), { code: 'ERR_INVALID_ARG_TYPE' });
+      'Buffer, ArrayBuffer, or Array or an Array-like Object. Received ' + describeReceived(value)), { code: 'ERR_INVALID_ARG_TYPE' });
   }
   const BufferView = class Buffer extends Uint8Array {
     static from(value, encodingOrOffset, length) {
@@ -686,14 +685,12 @@
   class Dir {
     #entries;
     constructor(path, entries) { this.path = path; this.#entries = entries.values(); }
-    readSync() {
+    #open() {
       if (!this.#entries) throw Object.assign(new Error('Directory handle was closed'), { code: 'ERR_DIR_CLOSED' });
-      return this.#entries.next().value ?? null;
+      return this.#entries;
     }
-    closeSync() {
-      if (!this.#entries) throw Object.assign(new Error('Directory handle was closed'), { code: 'ERR_DIR_CLOSED' });
-      this.#entries = null;
-    }
+    readSync() { return this.#open().next().value ?? null; }
+    closeSync() { this.#open(); this.#entries = null; }
     read(cb) { return dirCallback(cb, () => this.readSync()); }
     close(cb) { return dirCallback(cb, () => this.closeSync()); }
     async *[Symbol.asyncIterator]() {
@@ -916,8 +913,7 @@
       for (const name of previous.keys()) if (!current.has(name)) emit('rename', name);
       previous = current;
     }, 100);
-    watcher.ref = () => { timer.ref(); return watcher; };
-    watcher.unref = () => { timer.unref(); return watcher; };
+    timerRefs(watcher, timer);
     watcher.close = () => {
       if (closed) return;
       closed = true;
@@ -930,6 +926,10 @@
     else if (signal) abortCleanup = webEvents.onAbort(signal, watcher.close);
     return watcher;
   };
+  function timerRefs(watcher, timer) {
+    watcher.ref = () => { timer.ref(); return watcher; };
+    watcher.unref = () => { timer.unref(); return watcher; };
+  }
   const statWatchers = new Map();
   const statWatchPath = (name) => path.resolve(filePath(name).toString());
   function watchedStat(filename, bigint) {
@@ -963,8 +963,7 @@
           watcher.emit('change', watchStats(current, bigint), watchStats(old, bigint));
         }
       }, interval);
-      watcher.ref = () => { timer.ref(); return watcher; };
-      watcher.unref = () => { timer.unref(); return watcher; };
+      timerRefs(watcher, timer);
       watcher.stop = () => {
         if (statWatchers.get(filename)?.watcher !== watcher) return;
         timers.clearInterval(timer);
@@ -1613,15 +1612,17 @@
             (!(expected === Error || expected.prototype instanceof Error) && expected(error) === true)) return;
       }
       if (typeof expected === 'object' && !(expected instanceof RegExp) && error != null &&
-          Object.keys(expected).every((key) => expected[key] instanceof RegExp && typeof error[key] === 'string'
-            ? expected[key].test(error[key]) : deepStrict(error[key], expected[key]))) return;
+          Object.keys(expected).every((key) => matchesKey(error, expected, key))) return;
       assertion(error, expected, 'throws', message);
     }
-    const error = new AssertionError({ expected, operator: 'throws',
-      message: 'Missing expected exception' + (expected?.name ? ' (' + expected.name + ')' : '') +
+    throw missingError('exception', 'throws', expected, message, throws);
+  }
+  function missingError(what, operator, expected, message, caller) {
+    const error = new AssertionError({ expected, operator,
+      message: 'Missing expected ' + what + (expected?.name ? ' (' + expected.name + ')' : '') +
         (message ? ': ' + message : '.') });
-    Error.captureStackTrace(error, throws);
-    throw error;
+    Error.captureStackTrace(error, caller);
+    return error;
   }
   const noRejection = Symbol('no rejection');
   async function promiseRejection(promiseFn) {
@@ -1630,10 +1631,8 @@
     if (!(promise instanceof Promise) && !(promise && typeof promise === 'object' &&
         typeof promise.then === 'function' && typeof promise.catch === 'function')) {
       if (callable) {
-        const type = promise == null ? String(promise) : typeof promise === 'object' && promise.constructor ?
-          'an instance of ' + promise.constructor.name : 'type ' + typeof promise + ' (' + inspect(promise) + ')';
         throw Object.assign(new TypeError('Expected instance of Promise to be returned from the "promiseFn" function but got ' +
-          type + '.'), { code: 'ERR_INVALID_RETURN_VALUE' });
+          describeReceived(promise) + '.'), { code: 'ERR_INVALID_RETURN_VALUE' });
       }
       throw invalidArgumentValue('promiseFn', 'of type function or an instance of Promise', promiseFn);
     }
@@ -1643,6 +1642,10 @@
     } catch (actual) {
       return { actual };
     }
+  }
+  function matchesKey(actual, expected, key) {
+    return expected[key] instanceof RegExp && typeof actual[key] === 'string'
+      ? expected[key].test(actual[key]) : deepStrict(actual[key], expected[key]);
   }
   function rejectionMatch(actual, expected) {
     if (expected == null) return { matched: true };
@@ -1661,19 +1664,12 @@
         { code: 'ERR_INVALID_ARG_VALUE' });
     }
     return { matched: actual !== null && typeof actual === 'object' &&
-      keys.every((key) => key in actual && (expected[key] instanceof RegExp && typeof actual[key] === 'string'
-        ? expected[key].test(actual[key]) : deepStrict(actual[key], expected[key]))) };
+      keys.every((key) => key in actual && matchesKey(actual, expected, key)) };
   }
   async function rejects(promiseFn, expected, message) {
     const { actual } = await promiseRejection(promiseFn);
     if (typeof expected === 'string') [message, expected] = [expected, undefined];
-    if (actual === noRejection) {
-      const error = new AssertionError({ expected, operator: 'rejects',
-        message: 'Missing expected rejection' + (expected?.name ? ' (' + expected.name + ')' : '') +
-          (message ? ': ' + message : '.') });
-      Error.captureStackTrace(error, rejects);
-      throw error;
-    }
+    if (actual === noRejection) throw missingError('rejection', 'rejects', expected, message, rejects);
     const { matched, validation, result } = rejectionMatch(actual, expected);
     if (matched) return;
     const generated = message == null;

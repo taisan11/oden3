@@ -67,25 +67,15 @@
   class Headers {
     #entries = new Map();
     constructor(input, checkHost = false) {
-      if (Array.isArray(input)) {
-        const pairs = Array.isArray(input[0]);
-        for (let i = 0; i < input.length; i += pairs ? 1 : 2) {
-          if (pairs && !Array.isArray(input[i])) {
-            throw invalid('Each header must be an array when headers is passed as an array of pairs');
-          }
-          const [name, value] = pairs ? input[i] : [input[i], input[i + 1]];
-          if (checkHost && String(name).toLowerCase() === 'host' && this.has('host')) {
-            throw invalid('Headers must not contain duplicate Host headers');
-          }
-          this.set(name, value);
+      const pairs = !Array.isArray(input) ? Object.entries(input || {}) : Array.isArray(input[0]) ? input :
+        Array.from({ length: Math.ceil(input.length / 2) }, (_, i) => [input[2 * i], input[2 * i + 1]]);
+      for (const pair of pairs) {
+        if (!Array.isArray(pair)) throw invalid('Each header must be an array when headers is passed as an array of pairs');
+        const [name, value] = pair;
+        if (checkHost && String(name).toLowerCase() === 'host' && this.has('host')) {
+          throw invalid('Headers must not contain duplicate Host headers');
         }
-      } else if (input) {
-        for (const [name, value] of Object.entries(input)) {
-          if (checkHost && name.toLowerCase() === 'host' && this.has('host')) {
-            throw invalid('Headers must not contain duplicate Host headers');
-          }
-          this.set(name, value);
-        }
+        this.set(name, value);
       }
     }
     set(name, value) {
@@ -333,6 +323,8 @@
       }
       return super.end(chunk, encoding, callback);
     }
+    _write(data, encoding, callback) { this._send(data, false, callback); }
+    _final(callback) { this._send(empty, true, callback); }
     _frame(start, socket, data, final, callback) {
       try {
         if (!this.headersSent) this._storeHead(start);
@@ -444,8 +436,6 @@
       }
       this._frame(start, this.socket, data, final, callback);
     }
-    _write(data, encoding, callback) { this._send(data, false, callback); }
-    _final(callback) { this._send(empty, true, callback); }
   }
 
   const httpServer = (Base, secure) => class extends Base {
@@ -529,6 +519,7 @@
   class Server extends httpServer(net.Server, false) {}
   class HttpsServer extends httpServer(tls.Server, true) {}
 
+  const discardEvents = ['end', 'data', 'error'];
   class Agent extends builtins.events {
     #active = new Map();
     #waiting = new Map();
@@ -590,9 +581,7 @@
       const remove = () => {
         clearTimeout(timer);
         socket.removeListener('close', remove);
-        socket.removeListener('end', discard);
-        socket.removeListener('data', discard);
-        socket.removeListener('error', discard);
+        for (const event of discardEvents) socket.removeListener(event, discard);
         free.splice(free.indexOf(entry), 1);
         if (!free.length) this.#free.delete(name);
       };
@@ -602,9 +591,7 @@
       free.push(entry);
       this.#free.set(name, free);
       socket.once('close', remove);
-      socket.once('end', discard);
-      socket.once('data', discard);
-      socket.once('error', discard);
+      for (const event of discardEvents) socket.once(event, discard);
       socket.unref();
       socket.resume();
     }
@@ -959,8 +946,6 @@
         this._frame(undefined, socket, data, final, callback);
       }).catch(callback);
     }
-    _write(data, encoding, callback) { this._send(data, false, callback); }
-    _final(callback) { this._send(empty, true, callback); }
   }
 
   function moduleFor(protocol, AgentClass, globalAgent) {
