@@ -576,6 +576,7 @@
     #onabort = null;
     #handler = (event) => this.#onabort?.call(this, event);
     #steps = new Set();
+    #cleanup = null;
     #sources = null;
     #dependents = new Set();
     #timer = null;
@@ -631,15 +632,18 @@
         const weak = new WeakRef(signal);
         const remove = Array.from(sources, (source) => {
           source.#dependents.add(weak);
-          return () => source.#dependents.delete(weak);
+          return () => {
+            source.#dependents.delete(weak);
+            syncAbortTimerRef(source);
+          };
         });
         const key = {};
         dependentSignals.register(signal, remove, key);
-        onAbort(signal, () => {
+        signal.#cleanup = () => {
           dependentSignals.unregister(key);
           for (const off of remove) off();
           sources.clear();
-        });
+        };
       }
       return signal;
     }
@@ -656,6 +660,8 @@
           affected.#reason = reason;
         }
         for (const affected of pending) {
+          affected.#cleanup?.();
+          affected.#cleanup = null;
           for (const step of affected.#steps) step();
           affected.#steps.clear();
           dispatchTrustedEvent(affected, new Event('abort'));
