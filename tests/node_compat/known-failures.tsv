@@ -4,7 +4,7 @@ node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upst
 node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: { '0': 120, '1': 121, '2': 122, '3': 10 } deepStrictEqual <Buffer 78 79 7a 0a>
 node	node/parallel/test-assert-esm-cjs-message-verify.js	missing-api	TypeError: spawnPromisified is not a function
-node	node/parallel/test-assert-fail-deprecation.js	missing-api	TypeError: expectWarning is not a function
+node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
 node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed
 node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-assert-partial-deep-equal.js	behavior-mismatch	not ok - Object Comparison Tests > partialDeepStrictEqual
@@ -13,14 +13,14 @@ node	node/parallel/test-assert.js	behavior-mismatch	not ok - Errors created in d
 node	node/parallel/test-buffer-alloc.js	behavior-mismatch	TypeError: x.inspect is not a function
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-bytelength.js	behavior-mismatch	AssertionError: TypeError: Expected a string or buffer
-node	node/parallel/test-buffer-constructor-deprecation-error.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-buffer-constructor-deprecation-error.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '
 node	node/parallel/test-buffer-constructor-node-modules.js	missing-fixture	Error: Cannot find module '../common/child_process' from
-node	node/parallel/test-buffer-constructor-outside-node-modules.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-buffer-constructor-outside-node-modules.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-fill.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/errors' from
 node	node/parallel/test-buffer-from.js	behavior-mismatch	AssertionError: <Buffer 00 00 00 00> deepStrictEqual
 node	node/parallel/test-buffer-inspect.js	behavior-mismatch	AssertionError: '<Buffer 31 32 33 34>' strictEqual '<Buffer 31 32 ... 2 more bytes>
-node	node/parallel/test-buffer-pending-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-buffer-pending-deprecation.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-pool-untransferable.js	behavior-mismatch	AssertionError: {} strictEqual {}
 node	node/parallel/test-buffer-prototype-inspect.js	behavior-mismatch	AssertionError: '<Buffer>' strictEqual '<Buffer >
 node	node/parallel/test-buffer-set-inspect-max-bytes.js	behavior-mismatch	AssertionError: Missing expected exception (RangeError).
@@ -35,22 +35,22 @@ node	node/parallel/test-events-on-async-iterator.js	missing-builtin-or-dependenc
 node	node/parallel/test-events-static-geteventlisteners.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/event_target' from
 node	node/parallel/test-fs-existssync-memleak-longpath.js	missing-fixture	Error: Cannot find module '../common/gc' from
 node	node/parallel/test-fs-readfilesync-enoent.js	platform-or-upstream-skip	Error: Upstream skipped: Windows specific test.
-node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	behavior-mismatch	called 0 times; expected 1
+node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-module-children.js	missing-fixture	exit status: 1
-node	node/parallel/test-module-circular-dependency-warning.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-circular-dependency-warning.js	behavior-mismatch	called 0 times; expected 3
 node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	AssertionError: false == true
-node	node/parallel/test-module-loading-deprecated.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-loading-deprecated.js	missing-fixture	Error: Cannot find module '../fixtures/packages/missing-main'
 node	node/parallel/test-module-loading-error.js	missing-fixture	AssertionError: Error: Cannot find module '../fixtures/module-loading-error.node' from
 node	node/parallel/test-module-loading-globalpaths.js	upstream-harness	Error: Cannot find module '../common/shared-lib-util' from
 node	node/parallel/test-module-main-extension-lookup.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-module-main-fail.js	missing-fixture	oden3: No such file or directory
 node	node/parallel/test-module-main-preserve-symlinks-fail.js	behavior-mismatch	AssertionError: null == true
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
-node	node/parallel/test-module-parent-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-module-parent-setter-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
+node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	AssertionError: <ref *1> {
+node	node/parallel/test-module-parent-setter-deprecation.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-module-prototype-mutation.js	missing-fixture	/node/fixtures/es-module-specifiers/node_modules/no-main-field' from
 node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
 node	node/parallel/test-module-run-main-monkey-patch.js	behavior-mismatch	AssertionError: 1 strictEqual 0
@@ -67,56 +67,22 @@ node	node/parallel/test-os-userinfo-handles-getter-errors.js	behavior-mismatch	A
 node	node/parallel/test-os.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
-node	node/parallel/test-process-assert.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-process-beforeexit-throw-exit.js	behavior-mismatch	exit status: 1:
-node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	TypeError: process.binding is not a function
-node	node/parallel/test-process-binding-util.js	missing-api	TypeError: process.binding is not a function
-node	node/parallel/test-process-binding.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-process-chdir-errormessage.js	behavior-mismatch	AssertionError: Error: ENOENT:
+node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-process-dlopen-error-message-crash.js	missing-fixture	access 'test/addons/not-a-binding'
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
 node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'has')
-node	node/parallel/test-process-env-deprecation.js	upstream-harness	TypeError: common.expectWarning is not a function
-node	node/parallel/test-process-env-ignore-getter-setter.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
-node	node/parallel/test-process-env-symbols.js	behavior-mismatch	AssertionError: Missing expected exception (TypeError).
 node	node/parallel/test-process-env-tz.js	behavior-mismatch	AssertionError:
-node	node/parallel/test-process-env.js	behavior-mismatch	AssertionError: [Function: hasOwnProperty] strictEqual undefined
-node	node/parallel/test-process-euid-egid.js	missing-api	TypeError: process.seteuid is not a function
-node	node/parallel/test-process-exception-capture-should-abort-on-uncaught-setflagsfromstring.js	missing-api	TypeError: v8.setFlagsFromString is not a function
+node	node/parallel/test-process-env.js	behavior-mismatch	DataCloneError: #<Object> could not be cloned.
 node	node/parallel/test-process-exec-argv.js	missing-api	reading 'setEncoding'
-node	node/parallel/test-process-execve-abort.js	missing-api	AssertionError:
-node	node/parallel/test-process-execve-on-exit.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-permission-fail.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-permission-granted.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve-socket.js	behavior-mismatch	Error: listen EADDRINUSE
-node	node/parallel/test-process-execve-validation.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-execve.js	missing-api	TypeError: process.execve is not a function
-node	node/parallel/test-process-exit-code-validation.js	behavior-mismatch	AssertionError: Missing expected exception.
-node	node/parallel/test-process-exit-code.js	missing-fixture	Error: Cannot find module '../common/process-exit-code-cases' from
+node	node/parallel/test-process-execve-abort.js	behavior-mismatch	AssertionError: process.execve failed with error code ENOENT
+node	node/parallel/test-process-execve-permission-fail.js	unsupported-feature	AssertionError: process.execve should not have been allowed.
 node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
-node	node/parallel/test-process-getactivehandles.js	missing-api	TypeError: process._getActiveHandles is not a function
-node	node/parallel/test-process-getactiverequests.js	missing-api	TypeError: process._getActiveRequests is not a function
-node	node/parallel/test-process-getactiveresources-track-active-handles.js	behavior-mismatch	AssertionError: 0 strictEqual 16
-node	node/parallel/test-process-getgroups.js	platform-or-upstream-skip	Error: Upstream skipped: requires process.getgroups
-node	node/parallel/test-process-initgroups.js	missing-api	TypeError: process.initgroups is not a function
-node	node/parallel/test-process-kill-null.js	missing-api	Only process existence checks are supported on Unix
-node	node/parallel/test-process-kill-pid.js	behavior-mismatch	The "pid" argument must be a positive process ID
 node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
-node	node/parallel/test-process-raw-debug.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
-node	node/parallel/test-process-really-exit.js	behavior-mismatch	AssertionError: '' strictEqual 'really exited
-node	node/parallel/test-process-redirect-warnings-env.js	missing-fixture	exit status: 1
-node	node/parallel/test-process-redirect-warnings.js	behavior-mismatch	TypeError: fork only supports running an oden3 script directly
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
-node	node/parallel/test-process-setgroups.js	missing-api	TypeError: process.setgroups is not a function
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
-node	node/parallel/test-process-title-cli.js	behavior-mismatch	AssertionError: undefined strictEqual 'foo
-node	node/parallel/test-process-uid-gid.js	missing-api	TypeError: process.setuid is not a function
-node	node/parallel/test-process-umask.js	behavior-mismatch	AssertionError: TypeError: The "mode" argument must be of type number
-node	node/parallel/test-process-uncaught-exception-monitor.js	behavior-mismatch	AssertionError: AssertionError:
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
-node	node/parallel/test-process-warning.js	missing-fixture	Error: Cannot find module '../common/hijackstdio' from
 node	node/parallel/test-require-cache.js	missing-fixture	Error: Cannot find module '../fixtures/semicolon' from
 node	node/parallel/test-require-delete-array-iterator.js	upstream-harness	Cannot import module '../fixtures/es-modules/test-esm-ok.mjs'
 node	node/parallel/test-require-exceptions.js	missing-fixture	AssertionError: Error: Cannot find module

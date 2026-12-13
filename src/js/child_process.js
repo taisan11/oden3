@@ -240,11 +240,26 @@
       if (!Array.isArray(args)) [args, options] = [[], args ?? options];
       options ??= {};
       if (typeof file !== 'string' || !file) throw new TypeError('Expected a script path');
-      if (options.execArgv?.length || options.execPath || options.shell) {
+      if (options.execPath || options.shell) {
         throw new TypeError('fork only supports running an oden3 script directly');
       }
+      let execArgv = options.execArgv;
+      if (execArgv === undefined || execArgv === null) {
+        execArgv = [];
+        const inherited = process.execArgv;
+        for (let i = 0; i < inherited.length; i++) {
+          const flag = inherited[i];
+          if (flag === '-e' || flag === '--eval') { i++; continue; }
+          if (flag.startsWith('--eval=')) continue;
+          execArgv.push(flag);
+          if (['--title', '--redirect-warnings', '--max-old-space-size', '--max-semi-space-size'].includes(flag)) {
+            execArgv.push(inherited[++i]);
+          }
+        }
+      }
+      if (!Array.isArray(execArgv)) throw new TypeError('Expected execArgv to be an array');
       const stdio = options.stdio ?? (options.silent ? 'pipe' : 'inherit');
-      return launch(normalize(process.execPath, [file, ...args], { ...options, stdio })).child;
+      return launch(normalize(process.execPath, [...execArgv, file, ...args], { ...options, stdio })).child;
     },
   };
 })

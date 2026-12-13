@@ -698,7 +698,13 @@
     if (typeof mode === 'string' && /^[0-7]+$/.test(mode)) mode = Number.parseInt(mode, 8);
     return fileNumber('mode', mode, 0, 0xffffffff);
   }
-  const fsCall = (op, async, ...args) => host('fs', op, async, ...args);
+  const activeFileRequests = new Set();
+  function fsCall(op, async, ...args) {
+    const result = host('fs', op, async, ...args);
+    if (!async) return result;
+    activeFileRequests.add(result);
+    return result.finally(() => activeFileRequests.delete(result));
+  }
   const mapFile = (async, value, map) => async ? value.then(map) : map(value);
   const fileKinds = new WeakMap();
   class Stats {
@@ -2089,16 +2095,84 @@
     clearScreenDown(stream, callback) { return stream.write('\x1b[0J', callback); },
   };
   const platform = host('platform');
-  const env = new Proxy(Object.assign(Object.create(null), Object.fromEntries(host('env'))), {
+  const pendingDeprecation = execArgv.includes('--pending-deprecation');
+  let warnedEnvCoercion = false;
+  function setEnvironmentValue(object, key, value) {
+    if (typeof key === 'symbol' || typeof value === 'symbol') {
+      throw new TypeError('Cannot convert a Symbol value to a string');
+    }
+    if (pendingDeprecation && !warnedEnvCoercion && !['boolean', 'number', 'string'].includes(typeof value)) {
+      warnedEnvCoercion = true;
+      process.emitWarning('Assigning any value other than a string, number, or boolean to a ' +
+        'process.env property is deprecated. Please make sure to convert the value ' +
+        'to a string before setting process.env with it.', 'DeprecationWarning', 'DEP0104');
+    }
+    value = String(value).split('\0', 1)[0];
+    key = key.split('\0', 1)[0];
+    if (key && !key.includes('=')) {
+      Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+    }
+    return true;
+  }
+  const env = new Proxy(Object.fromEntries(host('env')), {
     set(object, key, value) {
-      object[key] = String(value);
-      return true;
+      return setEnvironmentValue(object, key, value);
+    },
+    defineProperty(object, key, descriptor) {
+      const invalidDescriptor = (reason) => Object.assign(new TypeError("'process.env' " + reason),
+        { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+      if ('get' in descriptor || 'set' in descriptor) {
+        throw invalidDescriptor('does not accept an accessor(getter/setter) descriptor');
+      }
+      if (!('value' in descriptor) || !descriptor.configurable || !descriptor.writable || !descriptor.enumerable) {
+        throw invalidDescriptor('only accepts a configurable, writable, and enumerable data descriptor');
+      }
+      return setEnvironmentValue(object, key, descriptor.value);
     },
   });
-  function Process() {
-    return Object.setPrototypeOf(new EventEmitter(), Process.prototype);
+  function createProcess() {
+    function process() {
+      return Object.setPrototypeOf(new EventEmitter(), process.prototype);
+    }
+    Object.setPrototypeOf(process.prototype, EventEmitter.prototype);
+    return new process();
   }
-  Object.setPrototypeOf(Process.prototype, EventEmitter.prototype);
+  const mainThread = host('workerThreads', 'isMainThread');
+  const signals = Object.fromEntries(host('signals'));
+  function credentialId(id, name) {
+    if (typeof id === 'string') return id;
+    if (typeof id !== 'number') throw invalidArgumentValue(name, 'one of type number or string', id);
+    return fileNumber(name, id, 0, 0xffffffff);
+  }
+  function execve(execPath, args = [], env = process.env) {
+    if (platform === 'win32') {
+      throw Object.assign(new TypeError('process.execve is not supported on this platform'),
+        { code: 'ERR_FEATURE_UNAVAILABLE_ON_PLATFORM' });
+    }
+    const validString = (value) => typeof value === 'string' && !value.includes('\0');
+    const invalidValue = (name, expectation, value) =>
+      Object.assign(new TypeError("The argument '" + name + "' must be " + expectation +
+        '. Received ' + inspect(value)), { code: 'ERR_INVALID_ARG_VALUE' });
+    if (typeof execPath !== 'string') throw invalidArgumentValue('execPath', 'of type string', execPath);
+    if (!validString(execPath)) throw invalidValue('execPath', 'a string without null bytes', execPath);
+    if (!Array.isArray(args)) throw invalidArgumentValue('args', 'an instance of Array', args);
+    args = Array.from(args, (arg, index) => {
+      if (!validString(arg)) throw invalidValue('args[' + index + ']', 'a string without null bytes', arg);
+      return arg;
+    });
+    if (env === null || typeof env !== 'object' || Array.isArray(env)) {
+      throw invalidArgumentValue('env', 'of type object', env);
+    }
+    const entries = Object.entries(env).map(([key, value]) => {
+      if (!validString(key) || !validString(value)) {
+        throw invalidValue('env', 'an object with string keys and values without null bytes', env);
+      }
+      return key + '=' + value;
+    });
+    const code = host('execve', execPath, args, entries);
+    process.stderr.write('process.execve failed with error code ' + code + '\n');
+    host('abort');
+  }
   function hrtime(time) {
     if (time !== undefined) {
       if (!Array.isArray(time)) throw invalidArgumentValue('time', 'an instance of Array', time);
@@ -2137,9 +2211,25 @@
   }
   const nodeVersion = host('processVersion');
   const nodeRelease = 'https://nodejs.org/download/release/v' + nodeVersion + '/node-v' + nodeVersion;
-  const process = Object.assign(new Process(), {
+  let warnedProcessAssert = false;
+  let warningFileFlag, processTitle;
+  for (let i = 0; i < execArgv.length; i++) {
+    const arg = execArgv[i];
+    if (arg === '--redirect-warnings') warningFileFlag = execArgv[++i];
+    else if (arg.startsWith('--redirect-warnings=')) warningFileFlag = arg.slice('--redirect-warnings='.length);
+    else if (arg === '--title') processTitle = execArgv[++i];
+    else if (arg.startsWith('--title=')) processTitle = arg.slice('--title='.length);
+    else if (['-e', '--eval', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
+  }
+  const utilBinding = Object.fromEntries([
+    'isAnyArrayBuffer', 'isArrayBuffer', 'isArrayBufferView', 'isAsyncFunction', 'isDataView',
+    'isDate', 'isExternal', 'isMap', 'isMapIterator', 'isNativeError', 'isPromise', 'isRegExp',
+    'isSet', 'isSetIterator', 'isTypedArray', 'isUint8Array',
+  ].map((name) => [name, types[name]]));
+  const process = Object.assign(createProcess(), {
     argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
+    title: processTitle ?? host('argv0'),
     version: 'v' + nodeVersion, versions: { node: nodeVersion },
     release: {
       name: 'node', lts: 'Jod',
@@ -2150,23 +2240,56 @@
       cached_builtins: false, require_module: false, typescript: false },
     cpuUsage, availableMemory: () => host('memory', 'available'),
     constrainedMemory: () => host('memory', 'constrained'),
+    _getActiveRequests: () => [...activeFileRequests],
+    _rawDebug(...args) { host('stderr', format(...args) + os.EOL); },
+    assert(value, message) {
+      if (!warnedProcessAssert) {
+        warnedProcessAssert = true;
+        process.emitWarning('process.assert() is deprecated. Please use the `assert` module instead.',
+          'DeprecationWarning', 'DEP0100');
+      }
+      if (!value) throw Object.assign(new Error(message || 'assertion error'), { code: 'ERR_ASSERTION' });
+    },
+    binding(name) {
+      if (String(name) === 'util') return utilBinding;
+      throw new Error('No such module: ' + String(name));
+    },
+    _kill(pid, signal) {
+      return host('killProcess', pid, signal);
+    },
     kill(pid, signal) {
-      if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) {
-        throw invalidArgumentValue('pid', 'a positive process ID', pid);
+      if ((typeof pid !== 'number' && typeof pid !== 'string') || (pid | 0) != pid) {
+        throw invalidArgumentValue('pid', 'of type number', pid);
       }
-      if (signal !== 0 || platform === 'win32') {
-        throw Object.assign(new Error('Only process existence checks are supported on Unix'), { code: 'ERR_NOT_IMPLEMENTED' });
+      if (!signal && signal !== 0) signal = 'SIGTERM';
+      if (!Number.isInteger(signal)) {
+        if (typeof signal !== 'string' || !Object.hasOwn(signals, signal)) {
+          throw Object.assign(new TypeError('Unknown signal: ' + String(signal)), { code: 'ERR_UNKNOWN_SIGNAL' });
+        }
+        signal = signals[signal];
       }
-      const code = host('checkProcess', pid);
+      const code = process._kill(pid | 0, signal);
       if (code) throw Object.assign(new Error('kill ' + code), { code, syscall: 'kill' });
       return true;
     },
     cwd: () => host('cwd'),
     chdir(directory) {
+      if (!mainThread) {
+        throw Object.assign(new Error('process.chdir is not supported in workers'),
+          { code: 'ERR_WORKER_UNSUPPORTED_OPERATION' });
+      }
       if (typeof directory !== 'string') throw invalidArgumentValue('directory', 'of type string', directory);
       host('chdir', directory);
     },
     umask(mask) {
+      if (mask !== undefined && !mainThread) {
+        throw Object.assign(new Error('Setting process.umask is not supported in workers'),
+          { code: 'ERR_WORKER_UNSUPPORTED_OPERATION' });
+      }
+      if (typeof mask === 'string' && !/^[0-7]+$/.test(mask)) {
+        throw Object.assign(new TypeError("The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received " + inspect(mask)),
+          { code: 'ERR_INVALID_ARG_VALUE' });
+      }
       return host('umask', mask === undefined ? mask : fileMode(mask));
     },
     hrtime, uptime: () => host('uptime'),
@@ -2175,14 +2298,39 @@
     stdin: Object.assign(new EventEmitter(), { fd: 0, ...(tty.isatty(0) ? { isTTY: true } : {}) }),
     stdout: stream('stdout', 1), stderr: stream('stderr', 2),
     _exiting: false,
-    ...(host('workerThreads', 'isMainThread') ? {
+    execve: mainThread ? execve : function execve() {
+      throw Object.assign(new TypeError('process.execve is not supported in workers'),
+        { code: 'ERR_WORKER_UNSUPPORTED_OPERATION' });
+    },
+    ...(mainThread ? {
       abort() {
         host('abort');
       },
     } : {}),
-    exit(code = process.exitCode ?? 0) {
-      process.exitCode = code;
-      host('exit', finishExit());
+    ...(platform !== 'win32' ? {
+      getuid: () => host('getuid'), geteuid: () => host('geteuid'),
+      getgid: () => host('getgid'), getegid: () => host('getegid'),
+      getgroups: () => host('getgroups'),
+      ...(mainThread ? {
+        setuid: (id) => host('setuid', credentialId(id, 'id')),
+        seteuid: (id) => host('seteuid', credentialId(id, 'id')),
+        setgid: (id) => host('setgid', credentialId(id, 'id')),
+        setegid: (id) => host('setegid', credentialId(id, 'id')),
+        setgroups(groups) {
+          if (!Array.isArray(groups)) throw invalidArgumentValue('groups', 'an instance of Array', groups);
+          host('setgroups', Array.from(groups, (id, i) => credentialId(id, 'groups[' + i + ']')));
+        },
+        initgroups(user, extraGroup) {
+          host('initgroups', credentialId(user, 'user'), credentialId(extraGroup, 'extraGroup'));
+        },
+      } : {}),
+    } : {}),
+    reallyExit(code) {
+      host('exit', code);
+    },
+    exit(code) {
+      if (arguments.length !== 0) process.exitCode = code;
+      process.reallyExit(finishExit());
     },
     emitWarning(warning, type, code, constructor) {
       if (!(warning instanceof Error)) {
@@ -2193,7 +2341,8 @@
         } else if (typeof type === 'function') {
           constructor = type;
           type = undefined;
-        } else if (typeof code === 'function') {
+        }
+        if (typeof code === 'function') {
           constructor = code;
           code = undefined;
         }
@@ -2206,12 +2355,41 @@
         Error.captureStackTrace(warning, constructor || process.emitWarning);
       }
       if (warning.name === 'DeprecationWarning' && process.noDeprecation) return;
+      if (warning.name === 'DeprecationWarning' && process.throwDeprecation) {
+        nextTick(() => { throw warning; });
+        return;
+      }
       nextTick(() => {
-        if (!process.emit('warning', warning) && !execArgv.includes('--no-warnings')) {
-          process.stderr.write((warning.code ? '[' + warning.code + '] ' : '') +
-            warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n');
+        const suppressed = execArgv.includes('--no-warnings');
+        const filename = warningFileFlag ?? process.env.NODE_REDIRECT_WARNINGS;
+        const formatWarning = () => '(node:' + process.pid + ') ' + (warning.code ? '[' + warning.code + '] ' : '') +
+          warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n';
+        let redirected = false;
+        if (!suppressed && filename) {
+          try {
+            fs.appendFileSync(filename, formatWarning());
+            redirected = true;
+          } catch {}
+        }
+        if (!process.emit('warning', warning) && !suppressed && !redirected) {
+          process.stderr.write(formatWarning());
         }
       });
+    },
+  });
+  let exitCode;
+  Object.defineProperty(process, 'exitCode', {
+    enumerable: true,
+    get: () => exitCode,
+    set(code) {
+      if (code == null) { exitCode = undefined; return; }
+      if (typeof code === 'string' && code.length && !Number.isNaN(Number(code))) code = Number(code);
+      if (typeof code !== 'number') throw invalidArgumentValue('code', 'of type number', code);
+      if (!Number.isInteger(code)) throw bufferRange('code', 'an integer', code);
+      if (!Number.isSafeInteger(code)) {
+        throw bufferRange('code', '>= -9007199254740991 && <= 9007199254740991', code);
+      }
+      exitCode = code;
     },
   });
   if (execArgv.includes('--no-deprecation')) process.noDeprecation = true;
@@ -2326,7 +2504,7 @@
     networkInterfaces: () => host('networkInterfaces'),
     endianness: () => host('endianness'),
     freemem: () => host('memory', 'free'), totalmem: () => host('memory', 'total'),
-    constants: Object.assign(Object.create(null), { priority }),
+    constants: Object.assign(Object.create(null), { priority, signals: Object.assign(Object.create(null), signals) }),
     getPriority(pid = 0) { return host('priority', osInteger('pid', pid, -(2 ** 31), 2 ** 31 - 1)); },
     setPriority(pid, priority) {
       if (priority === undefined) { priority = pid; pid = 0; }
@@ -2340,7 +2518,17 @@
   const builtins = {
     console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
     querystring, url, tty, readline, perf_hooks: {},
-    v8: { startupSnapshot: { isBuildingSnapshot: () => false } },
+    v8: {
+      startupSnapshot: { isBuildingSnapshot: () => false },
+      setFlagsFromString(flags) {
+        if (typeof flags !== 'string') throw invalidArgumentValue('flags', 'of type string', flags);
+        for (const flag of flags.trim().split(/\s+/)) {
+          const normalized = flag.replaceAll('_', '-');
+          if (normalized === '--abort-on-uncaught-exception') host('setAbortOnUncaught', true);
+          else if (normalized === '--no-abort-on-uncaught-exception') host('setAbortOnUncaught', false);
+        }
+      },
+    },
     events: EventEmitter, util, 'util/types': types, os, buffer: {
       Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,
       isAscii: input => checkBufferEncoding('isAscii', input),

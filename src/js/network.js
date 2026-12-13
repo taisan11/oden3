@@ -1,6 +1,15 @@
 (function installNetwork(host, builtins, invalidArgumentValue) {
   const { EventEmitter } = builtins.events ? { EventEmitter: builtins.events } : {};
   const { process } = builtins;
+  const sockets = new Set();
+  const servers = new Set();
+  process._getActiveHandles = () => [...sockets, ...servers].filter((handle) => handle._refed);
+  const activeResources = process.getActiveResourcesInfo;
+  process.getActiveResourcesInfo = () => [
+    ...activeResources(),
+    ...Array.from(sockets).filter((socket) => socket._refed).map(() => 'TCPSocketWrap'),
+    ...Array.from(servers).filter((server) => server._refed).map(() => 'TCPServerWrap'),
+  ];
 
   // --- node:domain ---
   class Domain extends EventEmitter {
@@ -680,6 +689,7 @@
 
     _initConnection(info) {
       this._id = info.id;
+      sockets.add(this);
       this.localAddress = info.localAddress;
       this.localPort = info.localPort;
       this.localFamily = info.localFamily;
@@ -846,6 +856,7 @@
     }
 
     _destroy(err, callback) {
+      sockets.delete(this);
       this._clearTimeout();
       this._cancelAllAttempts(null);
       this.connecting = false;
@@ -1121,9 +1132,17 @@
           code: 'ERR_SOCKET_BAD_PORT',
         });
       }
+      let info;
+      try {
+        info = host('net', 'listen', hostAddr, port, this._tlsConfig);
+      } catch (error) {
+        if (error.code !== 'EADDRINUSE') throw error;
+        process.nextTick(() => this.emit('error', error));
+        return this;
+      }
       if (typeof cb === 'function') this.once('listening', cb);
-      const info = host('net', 'listen', hostAddr, port, this._tlsConfig);
       this._id = info.id;
+      servers.add(this);
       this._address = { address: info.address, family: info.family, port: info.port };
       this.listening = true;
       if (!this._refed) host('net', 'setServerRef', this._id, false);
@@ -1193,6 +1212,7 @@
         const id = this._id;
         this._id = null;
         this.listening = false;
+        servers.delete(this);
         host('net', 'closeServer', id);
         this.#emitCloseIfDrained();
       }

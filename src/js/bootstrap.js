@@ -484,6 +484,7 @@
   }
   const exposeInternals = host('exposeInternals');
   const internalBindings = {
+    buffer: { Buffer },
     process_methods: {
       causeSegfault() {
         host('causeSegfault');
@@ -971,12 +972,35 @@
       microtaskFailed = true;
     }
   }
-  function dispatchUncaught(error) {
-    if (fireGlobal(errorEvent(error))) return;
+  process._fatalException = function fatalException(error) {
+    if (fireGlobal(errorEvent(error))) return true;
     const origin = 'uncaughtException';
     process.emit('uncaughtExceptionMonitor', error, origin);
-    if (captureCallback) captureCallback(error);
-    else if (!process.emit('uncaughtException', error, origin)) throw error;
+    if (!captureCallback) return process.emit('uncaughtException', error, origin);
+    captureCallback(error);
+    return true;
+  };
+  function dispatchUncaught(error) {
+    if (!host('workerThreads', 'isMainThread')) {
+      if (!process._fatalException(error)) throw error;
+      return;
+    }
+    if (!captureCallback && host('abortOnUncaught')) {
+      if (!fireGlobal(errorEvent(error))) throw error;
+      return;
+    }
+    if (typeof process._fatalException !== 'function') {
+      host('stderr', (error?.stack ?? String(error)) + '\n');
+      process.reallyExit(6);
+    }
+    let handled;
+    try {
+      handled = process._fatalException(error);
+    } catch (fatal) {
+      host('stderr', (fatal?.stack ?? String(fatal)) + '\n');
+      process.reallyExit(7);
+    }
+    if (!handled) throw error;
   }
 
   function invoke(callback, receiver, args) {
@@ -1053,6 +1077,10 @@
     }
     if (operation === 'exit') {
       testBuiltin.check();
+      return finishExit();
+    }
+    if (operation === 'fatalExit') {
+      process.exitCode = 1;
       return finishExit();
     }
     if (operation === 'ticks') {

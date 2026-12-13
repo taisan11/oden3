@@ -5387,6 +5387,224 @@ fn process_exit_events_and_warnings() {
 }
 
 #[test]
+fn fork_does_not_inherit_eval_source() {
+    let f = Fixture::new();
+    f.write("child.js", "console.log(process.execArgv.join(','));");
+    let script = r#"
+      const assert = require('node:assert/strict');
+      if (process.argv.length !== 1) process.exit(99);
+      const child = require('node:child_process').fork('child.js');
+      child.on('exit', code => assert.strictEqual(code, 0));
+    "#;
+    for args in [
+        vec!["--no-warnings", "-e", script],
+        vec!["--no-warnings", "--eval", script],
+        vec!["--no-warnings", &format!("--eval={script}")],
+    ] {
+        let output = f.run(&args);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "--no-warnings\n");
+    }
+}
+
+#[test]
+fn worker_abort_on_uncaught_flag_does_not_abort_parent() {
+    let f = Fixture::new();
+    f.write(
+        "worker.js",
+        "require('node:v8').setFlagsFromString('--abort-on-uncaught-exception'); throw Error('worker failed');",
+    );
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { Worker } = require('node:worker_threads');
+      const worker = new Worker('./worker.js');
+      let failed = false;
+      worker.on('error', error => {
+        assert.match(error.message, /worker failed/);
+        failed = true;
+      });
+      worker.on('exit', code => {
+        assert.strictEqual(code, 1);
+        assert.ok(failed);
+      });
+      process.on('exit', () => assert.ok(failed));
+    "#,
+    );
+}
+
+#[test]
+fn process_accepts_space_separated_title_and_warning_file() {
+    let f = Fixture::new();
+    f.write("main.js", "console.log(process.title); process.emitWarning('redirected');");
+    let out = f.run(&[
+        "--title", "my title", "--redirect-warnings", "warnings.log", "main.js",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "my title\n");
+    assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+    assert!(fs::read_to_string(f.0.join("warnings.log")).unwrap().contains("Warning: redirected"));
+}
+
+#[test]
+#[cfg(unix)]
+fn abort_on_uncaught_bypasses_exception_listener() {
+    use std::os::unix::process::ExitStatusExt;
+    let f = Fixture::new();
+    let out = f.run(&[
+        "--abort-on-uncaught-exception",
+        "-e",
+        "process.on('uncaughtException', () => { throw Error('listener'); }); throw Error('original');",
+    ]);
+    assert_eq!(out.status.signal(), Some(libc::SIGABRT), "{}", stderr(&out));
+    assert!(stderr(&out).contains("Error: original"), "{}", stderr(&out));
+}
+
+#[test]
+fn process_options_do_not_consume_following_flags_as_values() {
+    let f = Fixture::new();
+    for flag in ["--title", "--redirect-warnings"] {
+        let out = f.run(&[flag, "--no-warnings", "-e", "console.log('ran')"]);
+        assert!(!out.status.success());
+        assert!(stdout(&out).is_empty());
+        assert!(stderr(&out).contains(&format!("{flag} requires an argument")));
+    }
+}
+
+#[test]
+fn fork_inherits_exec_argv_when_null() {
+    let f = Fixture::new();
+    f.write("child.js", "console.log(process.execArgv.join(','));");
+    let out = f.run(&[
+        "--no-warnings",
+        "-e",
+        "require('node:child_process').fork('child.js', { execArgv: null });",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "--no-warnings\n");
+}
+
+#[test]
+fn global_error_listener_can_prevent_abort_on_uncaught() {
+    let f = Fixture::new();
+    let out = f.run(&[
+        "--abort-on-uncaught-exception",
+        "-e",
+        r#"
+      addEventListener('error', event => {
+        console.log(event.error.message);
+        event.preventDefault();
+      });
+      process.on('uncaughtException', () => console.log('unexpected listener'));
+      setTimeout(() => { throw Error('handled timer'); }, 1);
+    "#,
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "handled timer\n");
+}
+
+#[test]
+fn process_redirects_warnings_with_an_event_listener() {
+    let f = Fixture::new();
+    let out = f.run(&[
+        "--redirect-warnings=warnings.log",
+        "-e",
+        "process.on('warning', warning => console.log(warning.message)); process.emitWarning('redirected');",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "redirected\n");
+    assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+    assert!(
+        fs::read_to_string(f.0.join("warnings.log"))
+            .unwrap()
+            .contains("Warning: redirected")
+    );
+}
+
+#[test]
+fn process_env_define_property_requires_value() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const attributes = { configurable: true, enumerable: true, writable: true };
+      process.env.ODEN_TEST_VALUE = 'original';
+      assert.throws(() => Object.defineProperty(process.env, 'ODEN_TEST_VALUE', attributes),
+        { code: 'ERR_INVALID_OBJECT_DEFINE_PROPERTY' });
+      assert.strictEqual(process.env.ODEN_TEST_VALUE, 'original');
+      Object.defineProperty(process.env, 'ODEN_TEST_VALUE', { ...attributes, value: undefined });
+      assert.strictEqual(process.env.ODEN_TEST_VALUE, 'undefined');
+    "#,
+    );
+}
+
+#[test]
+fn process_exit_code_validation_and_before_exit_errors() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      assert.throws(() => { process.exitCode = ''; }, { code: 'ERR_INVALID_ARG_TYPE' });
+      assert.throws(() => { process.exitCode = 0.5; }, { code: 'ERR_OUT_OF_RANGE' });
+      process.exitCode = '12';
+      assert.strictEqual(process.exitCode, 12);
+      process.on('beforeExit', (code) => {
+        assert.strictEqual(code, 12);
+        throw new Error('beforeExit failed');
+      });
+      process.on('exit', (code) => {
+        assert.strictEqual(code, 1);
+        process.exitCode = 0;
+        console.log('exit listener ran');
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "exit listener ran\n");
+    assert!(stderr(&output).contains("Error: beforeExit failed"));
+}
+
+#[test]
+#[cfg(unix)]
+fn process_execve_replaces_current_process_without_exit_events() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      if (process.argv[2] === 'replaced') {
+        assert.strictEqual(process.env.ODEN_EXECVE_TEST, String(process.pid));
+        assert.strictEqual(process.env.ODEN3_TEST, undefined);
+        console.log('replaced');
+      } else {
+        process.on('exit', () => { throw new Error('unexpected exit event'); });
+        process.execve(process.execPath, ['custom-argv0', __filename, 'replaced'], {
+          ODEN_EXECVE_TEST: String(process.pid),
+        });
+        assert.fail('execve returned');
+      }
+    "#,
+    );
+    assert_eq!(stdout(&output), "replaced\n");
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn process_linux_signal_aliases_and_constants() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { signals } = require('node:os').constants;
+      assert.strictEqual(signals.SIGIOT, signals.SIGABRT);
+      assert.strictEqual(signals.SIGPOLL, signals.SIGIO);
+      for (const signal of ['SIGIOT', 'SIGPOLL', 'SIGPWR', ...('SIGSTKFLT' in signals ? ['SIGSTKFLT'] : [])]) {
+        assert.ok(Number.isInteger(signals[signal]));
+        assert.throws(() => process.kill(2147483647, signal), { code: 'ESRCH' });
+      }
+    "#,
+    );
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn node_main_preload_bootstraps_common_without_mocking_test_imports() {
     let f = Fixture::new();
