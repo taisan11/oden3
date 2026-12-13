@@ -241,10 +241,14 @@
   builtins['test/reporters'] = testBuiltin.reporters;
   Object.assign(globalThis, timers, webTimers, {
     process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
-  globalThis.URL = builtins.url.URL;
   const web = makeWeb(host, timers, Buffer, reportException, builtins.events);
   Object.assign(globalThis, web.globals);
   builtins.perf_hooks.performance = web.globals.performance;
+  for (const [name, value] of Object.entries({
+    URL: builtins.url.URL, URLSearchParams: web.globals.URLSearchParams, URLPattern: web.globals.URLPattern,
+  })) {
+    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true, enumerable: false });
+  }
   const { EventTarget, ErrorEvent, PromiseRejectionEvent } = web.globals;
   Object.setPrototypeOf(globalThis, EventTarget.prototype);
   const navigatorToken = Symbol();
@@ -517,7 +521,8 @@
   Object.defineProperty(globalThis, 'Oden', {
     value: { serve: makeServe(host, web, makeServerRequest, takeServerBody, serverResponseHeaders) }, writable: true, configurable: true,
   });
-  builtins.url.URLSearchParams = URLSearchParams;
+  builtins.url.URLPattern = web.globals.URLPattern;
+  builtins.url.URLSearchParams = web.globals.URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);
   delete builtins.url.bindSearchParams;
 

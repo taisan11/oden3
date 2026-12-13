@@ -3,6 +3,17 @@
 version = 4
 
 [[package]]
+name = "ada-url"
+version = "4.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c153db7a5a9f8a92a313dff0fecbbb28198542fc98bf024b961baf9896408347"
+dependencies = [
+ "cc",
+ "link_args",
+ "regex",
+]
+
+[[package]]
 name = "addchain"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3447,6 +3458,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "link_args"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2c7721e472624c9aaad27a5eb6b7c9c6045c7a396f2efb6dabaec1b640d5e89b"
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.4.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3795,6 +3812,7 @@ dependencies = [
 name = "oden3"
 version = "0.1.0"
 dependencies = [
+ "ada-url",
  "aws-lc-rs",
  "aws-lc-sys 0.48.0",
  "base64 0.22.1",
@@ -3822,6 +3840,7 @@ dependencies = [
  "memchr",
  "pbkdf2",
  "pkcs8 0.11.0",
+ "regress",
  "reqwest",
  "rustls",
  "scrypt",
@@ -3837,6 +3856,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-util",
  "url",
+ "urlpattern",
  "v8",
  "webpki-roots",
  "x509-parser",
@@ -4512,6 +4532,15 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "regress"
+version = "0.12.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32eef8b209c3c1c15dbad02c1f30f9539f00dc7253e0cbcdaae442a50a09d7c1"
+dependencies = [
+ "memchr",
+]
 
 [[package]]
 name = "reqwest"
@@ -6310,6 +6339,16 @@ dependencies = [
  "percent-encoding",
  "serde",
  "serde_derive",
+]
+
+[[package]]
+name = "urlpattern"
+version = "0.6.0"
+dependencies = [
+ "icu_properties",
+ "regex",
+ "serde",
+ "url",
 ]
 
 [[package]]

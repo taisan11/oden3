@@ -76,62 +76,84 @@
   };
 
   let bindSearchParams;
+  const urlParts = Symbol();
+  const urlString = (value) => `${value}`;
   class URL {
     #parts;
     #searchParams;
     #updateSearchParams;
-    constructor(input, base) {
+    constructor(input, base = undefined) {
+      if (base === urlParts) {
+        this.#parts = input;
+        return;
+      }
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      const parts = host('url', 0, String(input), base === undefined ? undefined : String(base));
-      if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: String(input) });
-      this.#parts = parts;
+      this.#parts = URL.#parse(input, base);
     }
-    static canParse(input, base) {
+    static canParse(input, base = undefined) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      return host('url', 0, String(input), base === undefined ? undefined : String(base)) !== null;
+      return host('url', 7, urlString(input), base === undefined ? undefined : urlString(base));
     }
-    static parse(input, base) {
+    static parse(input, base = undefined) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-      const text = String(input);
-      const parent = base === undefined ? undefined : String(base);
-      return URL.canParse(text, parent) ? new URL(text, parent) : null;
+      const parts = host('url', 0, urlString(input), base === undefined ? undefined : urlString(base));
+      return parts === null ? null : new URL(parts, urlParts);
+    }
+    static #parse(input, base) {
+      const value = urlString(input);
+      const parts = host('url', 0, value, base === undefined ? undefined : urlString(base));
+      if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: value });
+      return parts;
+    }
+    #set(field, value) {
+      const input = urlString(value);
+      this.#parts = host('url', 6, this.#parts[10], field, input);
     }
     get href() { return this.#parts[0]; }
-    set href(input) {
-      const value = String(input);
-      const parts = host('url', 0, value);
-      if (!parts) throw Object.assign(new TypeError('Invalid URL'), { code: 'ERR_INVALID_URL', input: value });
-      this.#parts = parts;
-      this.#updateSearchParams?.(this.search);
+    set href(input) { this.#setHref(input); }
+    #setHref(input) {
+      this.#parts = URL.#parse(input);
+      this.#updateSearchParams?.(this.#parts[8]);
     }
     get origin() { return this.#parts[1]; }
-    get protocol() { return this.#parts[2] + ':'; }
+    get protocol() { return this.#parts[2]; }
+    set protocol(value) { this.#set(3, value); }
     get username() { return this.#parts[3]; }
+    set username(value) { this.#set(4, value); }
     get password() { return this.#parts[4]; }
+    set password(value) { this.#set(5, value); }
     get hostname() { return this.#parts[5]; }
+    set hostname(value) { this.#set(6, value); }
     get port() { return this.#parts[6]; }
-    get host() { return this.hostname + (this.port ? ':' + this.port : ''); }
+    set port(value) { this.#set(7, value); }
+    get host() { return this.#parts[5] + (this.#parts[6] ? ':' + this.#parts[6] : ''); }
+    set host(value) { this.#set(8, value); }
     get pathname() { return this.#parts[7]; }
-    set pathname(value) { this.#parts = host('url', 6, this.href, 2, String(value)); }
-    get search() { return this.#parts[8] ? '?' + this.#parts[8] : ''; }
+    set pathname(value) { this.#set(2, value); }
+    get search() { return this.#parts[8]; }
     set search(value) {
-      this.#parts = host('url', 6, this.href, 0, String(value));
-      this.#updateSearchParams?.(this.search);
+      this.#set(0, value);
+      this.#updateSearchParams?.(this.#parts[8]);
     }
     get searchParams() {
       if (!this.#searchParams) {
-        this.#searchParams = new URLSearchParams(this.search);
-        this.#updateSearchParams = bindSearchParams(this.#searchParams, (query) => {
-          this.#parts = host('url', 6, this.href, 0, query ? '?' + query : '');
+        [this.#searchParams, this.#updateSearchParams] = bindSearchParams(this.#parts[8], (query) => {
+          this.#set(0, query);
         });
       }
       return this.#searchParams;
     }
-    get hash() { return this.#parts[9] ? '#' + this.#parts[9] : ''; }
-    set hash(value) { this.#parts = host('url', 6, this.href, 1, String(value)); }
-    toString() { return this.href; }
-    toJSON() { return this.href; }
+    get hash() { return this.#parts[9]; }
+    set hash(value) { this.#set(1, value); }
+    toString() { return this.#parts[0]; }
+    toJSON() { return this.#parts[0]; }
   }
+  Object.defineProperty(URL.prototype, Symbol.toStringTag, { value: 'URL', configurable: true });
+  for (const name of Object.getOwnPropertyNames(URL.prototype)) {
+    if (name !== 'constructor') Object.defineProperty(URL.prototype, name, { enumerable: true });
+  }
+  Object.defineProperty(URL, 'canParse', { enumerable: true });
+  Object.defineProperty(URL, 'parse', { enumerable: true });
   function fileURLToPath(input) {
     const url = typeof input === 'string' ? new URL(input) : input;
     if (!(url instanceof URL)) throw invalidArgument('path', 'a string or URL', typeof url);

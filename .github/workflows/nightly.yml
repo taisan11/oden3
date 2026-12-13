@@ -62,7 +62,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake clang libclang-dev
+          sudo apt-get install -y cmake clang libclang-dev g++-12
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - name: Install native build dependencies (macOS)
         if: runner.os == 'macOS'
         run: |
@@ -110,6 +111,7 @@ jobs:
           for library in web-streams-polyfill cjs-module-lexer; do
             cp "build/node_modules/$library/LICENSE" "package/licenses/$library.txt"
           done
+          cp src/vendor/urlpattern/LICENSE package/licenses/urlpattern.txt
       - name: Package Unix binary
         if: github.event_name != 'pull_request' && runner.os != 'Windows'
         shell: bash

@@ -8,6 +8,7 @@ A small experimental Node.js-compatible runtime in Rust, using V8 directly. The 
 Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64 and Windows x86-64).
 The first build downloads the prebuilt rusty_v8 static library from GitHub Releases.
 Building the Node-API dependencies also requires C/C++ build tools, CMake, and libclang with its matching headers.
+The URL parser requires a C++20 standard library; on Ubuntu 22.04 use GCC 12 or newer (for example, `CXX=g++-12 cargo build --release --locked`).
 Node.js 22.12 or later and npm are required at build time: Cargo runs Rolldown to minify and embed the runtime JavaScript.
 
 ```sh

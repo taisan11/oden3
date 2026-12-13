@@ -369,11 +369,11 @@ fn parse_url_slow(raw_path: &str, host: Option<&[u8]>, address: SocketAddr) -> i
         Some(_) => return Err(invalid("Invalid authority")),
         None => format!("http://{address}{path}"),
     };
-    let url = url::Url::parse(&url).map_err(|_| invalid("Invalid request URL"))?;
-    if !url.username().is_empty() || url.password().is_some_and(|password| !password.is_empty()) {
+    let url = super::url::parse_url(&url, None).ok_or_else(|| invalid("Invalid request URL"))?;
+    if url.has_credentials() {
         return Err(invalid("Invalid request URL"));
     }
-    Ok(url.into())
+    Ok(url.href().to_owned())
 }
 
 impl RequestHead {
@@ -992,6 +992,7 @@ mod tests {
             ("127.0.0.1:3000", "/a/../b", false),
             ("127.0.0.1:3000", "/a/./b", false),
             ("127.0.0.1:3000", "/a/%2e/b", false),
+            ("LOCALHOST:80", "/a%5Eb?x=%5E", false),
             ("127.0.0.1:3000", "/a?x='1'", false),
             ("0x7f000001:3000", "/text", false),
             ("127.0.0.0x1:3000", "/text", false),
@@ -1014,5 +1015,9 @@ mod tests {
             let slow = parse_url_slow(path, Some(host.as_bytes()), addr).unwrap();
             assert_eq!(extract_url(&parsed.metadata), slow);
         }
+        assert_eq!(
+            parse_url_slow("/a%5Eb?x=%5E", Some(b"LOCALHOST:80"), addr).unwrap(),
+            "http://localhost/a%5Eb?x=%5E"
+        );
     }
 }
