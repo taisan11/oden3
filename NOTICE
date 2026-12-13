@@ -53,6 +53,5 @@ dependencies.
 URLPattern
 ==========
 
-vendor/urlpattern contains rust-urlpattern 0.6.0
-(https://github.com/denoland/rust-urlpattern), with the spec's ECMAScript
-segment wildcard restored. Its MIT license is in that directory.
+oden3 uses rust-urlpattern (https://github.com/denoland/rust-urlpattern,
+MIT license) from crates.io. Its license is included in release archives.

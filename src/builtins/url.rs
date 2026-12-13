@@ -130,19 +130,23 @@ fn set_url<'s>(
     Some(parts(scope, &url, record))
 }
 
-struct PatternRegexp {
+struct PatternRegexp<const PROTECTED: bool> {
     source: String,
     ignore_case: bool,
 }
 
-impl RegExp for PatternRegexp {
+impl<const PROTECTED: bool> RegExp for PatternRegexp<PROTECTED> {
     fn syntax() -> RegexSyntax {
         RegexSyntax::EcmaScript
     }
 
     fn parse(source: &str, flags: &str, _: bool) -> Result<Self, ()> {
         Ok(Self {
-            source: source.to_owned(),
+            source: if PROTECTED {
+                restore_segment_wildcards(source)
+            } else {
+                source.to_owned()
+            },
             ignore_case: flags.contains('i'),
         })
     }
@@ -204,6 +208,55 @@ fn pattern_input<'s>(
     }))
 }
 
+fn protect_pattern_regexps(pattern: &mut String, delimiterless: bool) {
+    if !(pattern.contains(".+?")
+        || pattern.contains('\0')
+        || delimiterless && pattern.contains("([^]+?)"))
+    {
+        return;
+    }
+
+    let mut output = String::with_capacity(pattern.len());
+    let mut chars = pattern.char_indices();
+    let (mut depth, mut start, mut copied) = (0, 0, 0);
+    while let Some((index, ch)) = chars.next() {
+        match ch {
+            '\\' => {
+                chars.next();
+            }
+            '(' => {
+                if depth == 0 {
+                    start = index + 1;
+                }
+                depth += 1;
+            }
+            ')' if depth > 0 => {
+                depth -= 1;
+                if depth == 0 {
+                    output.push_str(&pattern[copied..start]);
+                    let regexp = &pattern[start..index];
+                    if delimiterless && regexp == "[^]+?" {
+                        output.push_str(".+?");
+                    } else {
+                        output.push_str(&regexp.replace('\0', "\0n").replace(".+?", "\0d"));
+                    }
+                    copied = index;
+                }
+            }
+            _ => {}
+        }
+    }
+    output.push_str(&pattern[copied..]);
+    *pattern = output;
+}
+
+fn restore_segment_wildcards(text: &str) -> String {
+    // URL literals cannot contain a raw NUL after canonicalization.
+    text.replace(".+?", "[^]+?")
+        .replace("\0d", ".+?")
+        .replace("\0n", "\0")
+}
+
 fn resolve_pattern_pathname(init: &mut urlpattern::UrlPatternInit) {
     let (Some(base), Some(pathname)) = (&init.base_url, &mut init.pathname) else {
         return;
@@ -229,20 +282,14 @@ fn resolve_pattern_pathname(init: &mut urlpattern::UrlPatternInit) {
     *pathname = resolved;
 }
 
-fn needs_opaque_pathname(
+fn has_special_protocol(
     init: &urlpattern::UrlPatternInit,
     options: &UrlPatternOptions,
+    leading_slash: bool,
 ) -> Result<bool, urlpattern::Error> {
-    if !init
-        .pathname
-        .as_ref()
-        .is_some_and(|path| path.starts_with('/'))
-    {
-        return Ok(false);
-    }
     const SPECIAL_SCHEMES: [&str; 6] = ["ftp", "file", "http", "https", "ws", "wss"];
     let is_special = if let Some(protocol) = &init.protocol {
-        let protocol = urlpattern::UrlPattern::<PatternRegexp>::parse(
+        let parsed = urlpattern::UrlPattern::<PatternRegexp<false>>::parse(
             urlpattern::UrlPatternInit {
                 protocol: Some(protocol.clone()),
                 ..Default::default()
@@ -250,16 +297,17 @@ fn needs_opaque_pathname(
             options.clone(),
         )?
         .protocol;
-        protocol.pattern_string.is_empty()
+        matches!(protocol.as_str(), "" | ":")
+            || leading_slash && parsed.pattern_string.is_empty()
             || SPECIAL_SCHEMES
                 .iter()
-                .any(|scheme| protocol.matcher.matches(scheme).is_some())
+                .any(|scheme| parsed.matcher.matches(scheme).is_some())
     } else {
         init.base_url
             .as_ref()
             .is_none_or(|base| SPECIAL_SCHEMES.contains(&base.scheme()))
     };
-    Ok(!is_special)
+    Ok(is_special)
 }
 
 fn compile_pattern(
@@ -267,15 +315,46 @@ fn compile_pattern(
     options: UrlPatternOptions,
 ) -> Result<quirks::UrlPattern, urlpattern::Error> {
     resolve_pattern_pathname(&mut init);
-    if !needs_opaque_pathname(&init, &options)? {
-        return quirks::parse_pattern::<PatternRegexp>(init, options);
+    let leading_slash = init
+        .pathname
+        .as_ref()
+        .is_some_and(|path| path.starts_with('/'));
+    let opaque = (leading_slash
+        || init
+            .pathname
+            .as_ref()
+            .is_some_and(|path| path.contains("([^]+?)")))
+        && !has_special_protocol(&init, &options, leading_slash)?;
+    // The crate uses .+? for delimiterless segments. Keep authored regexps
+    // distinct while the crate recognizes and canonicalizes its wildcard.
+    for field in [
+        &mut init.protocol,
+        &mut init.username,
+        &mut init.password,
+        &mut init.port,
+        &mut init.search,
+        &mut init.hash,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        protect_pattern_regexps(field, true);
+    }
+    if let Some(pattern) = &mut init.hostname {
+        protect_pattern_regexps(pattern, false);
+    }
+    if let Some(pattern) = &mut init.pathname {
+        protect_pattern_regexps(pattern, opaque);
+    }
+    if !(opaque && leading_slash) {
+        return quirks::parse_pattern::<PatternRegexp<true>>(init, options);
     }
 
     let pathname = init.pathname.replace("/".into()).unwrap();
-    let mut compiled = quirks::parse_pattern::<PatternRegexp>(init, options.clone())?;
+    let mut compiled = quirks::parse_pattern::<PatternRegexp<true>>(init, options.clone())?;
     // A leading slash selects the crate's slash-delimited mode. A fixed prefix
     // forces opaque mode and keeps the opaque canonicalizer from escaping the slash.
-    let mut opaque = quirks::parse_pattern::<PatternRegexp>(
+    let mut opaque = quirks::parse_pattern::<PatternRegexp<true>>(
         urlpattern::UrlPatternInit {
             protocol: Some("dummy".into()),
             pathname: Some(format!("-{pathname}")),
@@ -306,7 +385,7 @@ fn pattern<'s>(
                 .transpose()
                 .map_err(urlpattern::Error::Url)
                 .and_then(|base| {
-                    urlpattern::UrlPatternInit::parse_constructor_string::<PatternRegexp>(
+                    urlpattern::UrlPatternInit::parse_constructor_string::<PatternRegexp<false>>(
                         &text, base,
                     )
                 }),
@@ -332,7 +411,7 @@ fn pattern<'s>(
         ];
         let components = components.map(|component| {
             let source = js_string(scope, &component.regexp_string);
-            let pattern = js_string(scope, &component.pattern_string);
+            let pattern = js_string(scope, &restore_segment_wildcards(&component.pattern_string));
             let groups: Vec<_> = component
                 .group_name_list
                 .iter()
