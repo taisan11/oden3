@@ -95,11 +95,17 @@ pub(super) fn respond<'s>(
 pub(super) struct Upload {
     chunks: Mutex<mpsc::Receiver<Chunk>>,
     discard: CancellationToken,
+    expect_continue: Option<CancellationToken>,
 }
 
 impl Upload {
     pub(super) async fn read(&self) -> io::Result<Option<Vec<u8>>> {
         let mut chunks = self.chunks.lock().await;
+        if let Some(expect_continue) = &self.expect_continue
+            && !self.discard.is_cancelled()
+        {
+            expect_continue.cancel();
+        }
         tokio::select! {
             biased;
             _ = self.discard.cancelled() => Err(io::Error::other("Request body is closed")),
@@ -388,6 +394,16 @@ struct RequestHead {
 }
 
 impl RequestHead {
+    fn expects_continue(&self) -> bool {
+        self.has_body
+            && self.headers.get_all(header::EXPECT).iter().any(|value| {
+                value
+                    .as_bytes()
+                    .split(|&byte| byte == b',')
+                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"100-continue"))
+            })
+    }
+
     fn metadata(&self) -> Box<[u8]> {
         let mut bytes = Vec::new();
         for field in [self.method.as_str(), &self.url] {
@@ -540,10 +556,12 @@ async fn request(
         let connect = head.method == Method::CONNECT;
         let (tx, rx) = mpsc::channel(1);
         let discard = CancellationToken::new();
+        let expect_continue = head.expects_continue().then(CancellationToken::new);
         let upload = head.has_body.then(|| {
             RequestUpload::Http3(Arc::new(Upload {
                 chunks: Mutex::new(rx),
                 discard: discard.clone(),
+                expect_continue: expect_continue.clone(),
             }))
         });
         let (exchange, response, close) = Exchange::http3(
@@ -562,9 +580,22 @@ async fn request(
                     .send(exchange)
                     .await
                     .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))?;
-                response
-                    .await
-                    .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
+                let mut response = response;
+                if let Some(expect_continue) = expect_continue {
+                    tokio::select! {
+                        biased;
+                        result = &mut response => result,
+                        _ = expect_continue.cancelled() => {
+                            let headers = [Header::new(":status", "100").unwrap()];
+                            protocol.lock().unwrap().send_response(id, &headers, false)?;
+                            flush(&protocol, &mut send).await?;
+                            response.await
+                        }
+                    }
+                } else {
+                    response.await
+                }
+                .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR))
             };
             write_response(&protocol, &mut send, response, head_only).await
         };
