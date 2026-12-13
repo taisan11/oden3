@@ -246,7 +246,8 @@ fn is_simple_authority(authority: &[u8]) -> bool {
     }
     let mut all_digit_or_dot = true;
     let mut prev_dot = false;
-    for &b in host {
+    let mut last_label_start = 0;
+    for (i, &b) in host.iter().enumerate() {
         match b {
             b'0'..=b'9' => prev_dot = false,
             b'.' => {
@@ -254,6 +255,7 @@ fn is_simple_authority(authority: &[u8]) -> bool {
                     return false;
                 }
                 prev_dot = true;
+                last_label_start = i + 1;
             }
             b'a'..=b'z' | b'-' => {
                 all_digit_or_dot = false;
@@ -265,7 +267,7 @@ fn is_simple_authority(authority: &[u8]) -> bool {
     if all_digit_or_dot {
         is_canonical_ipv4(host)
     } else {
-        true
+        !host[last_label_start].is_ascii_digit()
     }
 }
 
@@ -278,14 +280,17 @@ fn is_simple_path_and_query(path: &[u8]) -> bool {
     for &b in path {
         if b < 0x21
             || b > 0x7e
-            || matches!(b, b'\\' | b'#' | b'"' | b'<' | b'>' | b'`' | b'{' | b'}')
+            || matches!(
+                b,
+                b'\\' | b'#' | b'"' | b'\'' | b'<' | b'>' | b'`' | b'{' | b'}'
+            )
         {
             return false;
         }
         if !in_query {
             if b == b'?' {
                 in_query = true;
-            } else if prev_slash && b == b'.' {
+            } else if b == b'%' || (prev_slash && b == b'.') {
                 return false;
             } else {
                 prev_slash = b == b'/';
@@ -788,6 +793,10 @@ mod tests {
             ("[::1]:3000", "/text", false),
             ("127.0.0.1:3000", "/a/../b", false),
             ("127.0.0.1:3000", "/a/./b", false),
+            ("127.0.0.1:3000", "/a/%2e/b", false),
+            ("127.0.0.1:3000", "/a?x='1'", false),
+            ("0x7f000001:3000", "/text", false),
+            ("127.0.0.0x1:3000", "/text", false),
             ("127.0.0.1:3000", "/a?b=1#frag", false),
             ("127.0.0.1:3000", "http://example.com/a", false),
         ];
