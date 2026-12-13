@@ -275,7 +275,10 @@ pub fn dispatch<'s>(
         }
         "new" => {
             let level = args.get(3).int32_value(scope)?;
-            let limit = args.get(4).uint32_value(scope)? as usize;
+            let limit = match args.get(4).uint32_value(scope)? {
+                0 => usize::MAX,
+                n => n as usize,
+            };
             let params = if id == 6 {
                 Some(brotli_params(scope, args.get(5))?)
             } else {

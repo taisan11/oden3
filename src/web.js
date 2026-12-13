@@ -430,7 +430,7 @@
     if (base === undefined) throw new TypeError('Unsupported compression format: ' + format);
     const kind = base + (decompress ? 1 : 0);
     const params = kind === 6 ? [0, 11, 22, 0, 0, 0] : undefined;
-    let id = host('zlib', 'new', kind, -1, 0xffffffff, params);
+    let id = host('zlib', 'new', kind, -1, 0, params);
     const token = {};
     compressionCleanup.register(token, id, token);
     const release = () => {
