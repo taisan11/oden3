@@ -367,6 +367,131 @@
       return result;
     }
   }
+  class TextEncoderStream {
+    #transform;
+    #pendingHighSurrogate = null;
+    constructor() {
+      this.#transform = new TransformStream({
+        transform: (chunk, controller) => {
+          let input = '' + chunk;
+          if (input.length === 0) return;
+          if (this.#pendingHighSurrogate !== null) {
+            input = this.#pendingHighSurrogate + input;
+            this.#pendingHighSurrogate = null;
+          }
+          const last = input.charCodeAt(input.length - 1);
+          if (last >= 0xd800 && last <= 0xdbff) {
+            this.#pendingHighSurrogate = input[input.length - 1];
+            input = input.slice(0, -1);
+          }
+          if (input.length > 0) controller.enqueue(utf8(input));
+        },
+        flush: (controller) => {
+          if (this.#pendingHighSurrogate !== null) {
+            this.#pendingHighSurrogate = null;
+            controller.enqueue(new Uint8Array([0xef, 0xbf, 0xbd]));
+          }
+        },
+      });
+    }
+    get encoding() { return 'utf-8'; }
+    get readable() { return this.#transform.readable; }
+    get writable() { return this.#transform.writable; }
+  }
+  class TextDecoderStream {
+    #decoder;
+    #transform;
+    constructor(label = 'utf-8', options = {}) {
+      if (options !== null && typeof options !== 'object') throw new TypeError('Expected an object');
+      const decoder = new TextDecoder(label, options ?? {});
+      this.#decoder = decoder;
+      this.#transform = new TransformStream({
+        transform(chunk, controller) {
+          const output = decoder.decode(view(chunk), { stream: true });
+          if (output.length > 0) controller.enqueue(output);
+        },
+        flush(controller) {
+          const output = decoder.decode(new Uint8Array(), { stream: false });
+          if (output.length > 0) controller.enqueue(output);
+        },
+      });
+    }
+    get encoding() { return this.#decoder.encoding; }
+    get fatal() { return this.#decoder.fatal; }
+    get ignoreBOM() { return this.#decoder.ignoreBOM; }
+    get readable() { return this.#transform.readable; }
+    get writable() { return this.#transform.writable; }
+  }
+  const compressionFormats = Object.assign(Object.create(null), { deflate: 0, gzip: 2, 'deflate-raw': 4, brotli: 6 });
+  const compressionCleanup = new FinalizationRegistry((id) => host('zlib', 'drop', id));
+  function createCompressionTransform(format, decompress) {
+    if (format === undefined) throw new TypeError('Compression format is required');
+    const base = compressionFormats['' + format];
+    if (base === undefined) throw new TypeError('Unsupported compression format: ' + format);
+    const kind = decompress && base === 2 ? 8 : base + (decompress ? 1 : 0);
+    const params = kind === 6 ? [0, 11, 22, 0, 0, 0] : undefined;
+    let id = host('zlib', 'new', kind, -1, 0, params);
+    const token = {};
+    compressionCleanup.register(token, id, token);
+    const release = () => {
+      if (id === undefined) return;
+      host('zlib', 'drop', id);
+      compressionCleanup.unregister(token);
+      id = undefined;
+    };
+    const process = (chunk, finish) => {
+      try {
+        const [output, ended] = host('zlib', 'process', id, chunk, finish, decompress);
+        if (finish) {
+          compressionCleanup.unregister(token);
+          id = undefined;
+        }
+        if (decompress && ended) {
+          release();
+          throw new TypeError('Junk found after end of compressed data');
+        }
+        return output;
+      } catch (error) {
+        if (finish) {
+          compressionCleanup.unregister(token);
+          id = undefined;
+        } else {
+          release();
+        }
+        throw error instanceof TypeError ? error : new TypeError(error?.message || 'Compression error');
+      }
+    };
+    return new TransformStream({
+      transform(chunk, controller) {
+        const input = view(chunk);
+        if (input.byteLength === 0) return;
+        const output = process(input, false);
+        if (output.byteLength > 0) controller.enqueue(output);
+      },
+      flush(controller) {
+        const output = process(new Uint8Array(), true);
+        if (output.byteLength > 0) controller.enqueue(output);
+      },
+      cancel() {
+        release();
+      },
+    });
+  }
+  class CompressionStream {
+    #transform;
+    constructor(format) { this.#transform = createCompressionTransform(format, false); }
+    get readable() { return this.#transform.readable; }
+    get writable() { return this.#transform.writable; }
+  }
+  class DecompressionStream {
+    #transform;
+    constructor(format) { this.#transform = createCompressionTransform(format, true); }
+    get readable() { return this.#transform.readable; }
+    get writable() { return this.#transform.writable; }
+  }
+  for (const ctor of [TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream]) {
+    Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: ctor.name, configurable: true });
+  }
   const transferBuffer = ArrayBuffer.prototype.transfer;
   function structuredClone(value, options = {}) {
     const transfer = options?.transfer === undefined ? [] : [...options.transfer];
@@ -534,7 +659,8 @@
 
   return {
     globals: { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, Performance, performance, atob, btoa,
-      TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
+      TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream,
+      structuredClone, crypto, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
     onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
