@@ -2814,6 +2814,8 @@ const encoder = new TextEncoder();
 const sockets = new Set();
 let finishUpload;
 const received = new Promise(resolve => { finishUpload = resolve; });
+let finishValidation;
+const validated = new Promise(resolve => { finishValidation = resolve; });
 const server = createServer(socket => {
   sockets.add(socket);
   socket.on('close', () => sockets.delete(socket));
@@ -2825,10 +2827,13 @@ const server = createServer(socket => {
       replied = true;
       if (request.startsWith('POST /reject ')) {
         socket.end('HTTP/1.1 413 Content Too Large\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntoo big');
+      } else if (request.startsWith('POST /validate ')) {
+        socket.write('HTTP/1.1 422 Unprocessable Content\r\nContent-Length: 3\r\n\r\nbad');
       } else socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
     }
     if (request.endsWith('0\r\n\r\n')) {
-      finishUpload(request);
+      if (request.startsWith('POST /validate ')) finishValidation(request);
+      else finishUpload(request);
       socket.end();
     }
   });
@@ -2869,6 +2874,24 @@ const server = createServer(socket => {
     assert.equal(rejected.status, 413);
     assert.equal(await rejected.text(), 'too big');
     assert.equal(rejectedUploadCancelled, true);
+    let validationCancelled = false;
+    const validationUpload = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(encoder.encode('first'));
+        await new Promise(resolve => setTimeout(resolve, 100));
+        if (validationCancelled) return;
+        controller.enqueue(encoder.encode('last'));
+        controller.close();
+      },
+      cancel() { validationCancelled = true; },
+    });
+    const result = await fetch('http://127.0.0.1:' + server.address().port + '/validate', {
+      method: 'POST', duplex: 'half', body: validationUpload, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(result.status, 422);
+    assert.equal(await result.text(), 'bad');
+    assert.equal(validationCancelled, false);
+    assert.match(await validated, /4\r\nlast\r\n0\r\n\r\n$/);
     console.log('fetch waited for upload');
   } finally {
     clearTimeout(watchdog);

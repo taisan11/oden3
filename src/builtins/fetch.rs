@@ -327,9 +327,7 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         let response = request.send().await.map_err(failed)?;
         let status = response.status().as_u16();
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-            if status < 400 {
-                wait_for_upload(upload_complete).await?;
-            }
+            wait_for_upload(upload_complete, status).await?;
             return Ok(Head::Response(response, redirects != 0));
         }
         match input.redirect.as_str() {
@@ -338,7 +336,7 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
             _ => {}
         }
         let Some(location) = response.headers().get(header::LOCATION) else {
-            wait_for_upload(upload_complete).await?;
+            wait_for_upload(upload_complete, status).await?;
             return Ok(Head::Response(response, redirects != 0));
         };
         if let Some(policy) = redirect_referrer_policy(response.headers()) {
@@ -380,11 +378,11 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
     unreachable!()
 }
 
-async fn wait_for_upload(complete: Option<oneshot::Receiver<()>>) -> Result<()> {
+async fn wait_for_upload(complete: Option<oneshot::Receiver<()>>, status: u16) -> Result<()> {
     if let Some(complete) = complete {
-        complete
-            .await
-            .map_err(|_| "Connection closed before the request body was sent".to_owned())?;
+        if complete.await.is_err() && status < 400 {
+            return Err("Connection closed before the request body was sent".into());
+        }
     }
     Ok(())
 }
