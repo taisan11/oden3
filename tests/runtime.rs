@@ -6125,6 +6125,50 @@ fn dgram_send_then_close_delivers_datagram_and_calls_back_first() {
 }
 
 #[test]
+fn dgram_close_does_not_wait_for_or_deliver_sends_in_lookup() {
+    let fixture = Fixture::new();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const { createSocket } = require('node:dgram');
+        const { once } = require('node:events');
+        (async () => {
+          const timer = setTimeout(() => { throw Error('UDP close stalled'); }, 2500);
+          const server = createSocket('udp4');
+          const received = [];
+          server.on('message', data => received.push(data.toString()));
+          server.bind(0, '127.0.0.1');
+          await once(server, 'listening');
+          const port = server.address().port;
+          let resolveLookup;
+          const client = createSocket({
+            type: 'udp4',
+            lookup: (host, options, callback) => {
+              if (host === 'lookup.test') resolveLookup = callback;
+              else callback(null, host, 4);
+            },
+          });
+          const listening = once(client, 'listening');
+          client.bind(0, '127.0.0.1');
+          await listening;
+          client.send('resolving', port, 'lookup.test', (err) => { assert(err); });
+          assert.equal(typeof resolveLookup, 'function');
+          const closed = once(client, 'close');
+          client.close();
+          await closed;
+          resolveLookup(null, '127.0.0.1', 4);
+          await new Promise(resolve => setTimeout(resolve, 50));
+          assert.deepEqual(received, []);
+          server.close();
+          clearTimeout(timer);
+          console.log('UDP close during lookup');
+        })().catch(err => process.nextTick(() => { throw err; }));
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "UDP close during lookup");
+}
+
+#[test]
 fn dgram_preserves_packet_boundaries_and_peer_metadata() {
     let fixture = Fixture::new();
     let output = fixture.check(

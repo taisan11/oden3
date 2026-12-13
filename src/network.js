@@ -1491,32 +1491,40 @@
         else process.nextTick(() => this.emit('error', err));
         return;
       }
-      this._pendingSends++;
-      const submit = () => {
-        this._ensureBoundSync();
-        if (this._connected && !address && !port) {
-          return host('dgram', 'send', this._id, buf, 0, '');
-        }
-        const target = address || (this._family === 6 ? '::1' : '127.0.0.1');
-        if (!isIP(target)) {
-          return new Promise((resolve, reject) => {
-            this._lookup(target, { family: this._family }, (err, ip) => err ? reject(err) : resolve(ip));
-          }).then((ip) => host('dgram', 'send', this._id, buf, Number(port) || 0, ip));
-        }
-        return host('dgram', 'send', this._id, buf, Number(port) || 0, target);
-      };
       const complete = (err, size) => {
-        try {
-          if (typeof callback === 'function') {
-            if (err) callback(err);
-            else callback(null, size);
-          } else if (err) this.emit('error', err);
-        } finally {
-          if (--this._pendingSends === 0 && this._closed) this._finishClose();
-        }
+        if (typeof callback === 'function') {
+          if (err) callback(err);
+          else callback(null, size);
+        } else if (err) this.emit('error', err);
+      };
+      const submit = (ip) => {
+        if (this._closed) return;
+        const send = host('dgram', 'send', this._id, buf, Number(port) || 0, ip);
+        this._pendingSends++;
+        const done = (err, size) => {
+          try {
+            complete(err, size);
+          } finally {
+            if (--this._pendingSends === 0 && this._closed) this._finishClose();
+          }
+        };
+        send.then((size) => done(null, size), done);
       };
       try {
-        submit().then((size) => complete(null, size), complete);
+        this._ensureBoundSync();
+        if (this._connected && !address && !port) {
+          submit('');
+        } else {
+          const target = address || (this._family === 6 ? '::1' : '127.0.0.1');
+          if (isIP(target)) submit(target);
+          else {
+            new Promise((resolve, reject) => {
+              this._lookup(target, { family: this._family }, (err, ip) => err ? reject(err) : resolve(ip));
+            }).then(submit).catch((err) => {
+              if (!this._closed) complete(err);
+            });
+          }
+        }
       } catch (err) {
         process.nextTick(() => complete(err));
       }
