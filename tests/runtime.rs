@@ -2869,6 +2869,7 @@ const server = createServer(socket => {
     assert.equal(finished, false);
     assert.equal(cancelled, false);
     assert.equal(await response.text(), 'ok');
+    await response.body.cancel();
     finishProducing();
     assert.match(await received, /4\r\nlast\r\n0\r\n\r\n$/);
     let cancelRejectedUpload;
@@ -2932,6 +2933,86 @@ const server = createServer(socket => {
 "#,
     );
     assert_eq!(stdout(&output), "fetch handled early responses\n");
+}
+
+#[test]
+fn wintertc_fetch_terminates_interrupted_uploads_without_eof() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { createServer } = require('node:net');
+const { once } = require('node:events');
+const encoder = new TextEncoder();
+
+async function check(interrupt) {
+  let capture;
+  const received = new Promise(resolve => { capture = resolve; });
+  const sockets = new Set();
+  const server = createServer(socket => {
+    sockets.add(socket);
+    let request = '';
+    let replied = false;
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      sockets.delete(socket);
+      capture(request);
+    });
+    socket.on('data', chunk => {
+      request += chunk.toString();
+      if (!replied && request.endsWith('5\r\nfirst\r\n')) {
+        replied = true;
+        socket.write(interrupt === 'cancel'
+          ? 'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab'
+          : 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+      }
+      if (request.endsWith('0\r\n\r\n')) capture(request);
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  const watchdog = setTimeout(() => { throw new Error('Interrupted upload did not close: ' + interrupt); }, 5000);
+  let streamController;
+  let cancelSource;
+  const cancelled = new Promise(resolve => { cancelSource = resolve; });
+  const body = new ReadableStream({
+    start(controller) {
+      streamController = controller;
+      controller.enqueue(encoder.encode('first'));
+    },
+    cancel(reason) { cancelSource(reason); },
+  });
+  const abort = new AbortController();
+  const reason = new Error(interrupt);
+  try {
+    await once(server, 'listening');
+    const response = await fetch('http://127.0.0.1:' + server.address().port, {
+      method: 'POST', duplex: 'half', body, signal: abort.signal,
+    });
+    if (interrupt === 'cancel') {
+      const reader = response.body.getReader();
+      assert.deepEqual(await reader.read(), { value: encoder.encode('ab'), done: false });
+      await reader.cancel(reason);
+      assert.equal(await cancelled, reason);
+    } else {
+      assert.equal(await response.text(), 'ok');
+      if (interrupt === 'abort') {
+        abort.abort(reason);
+        assert.equal(await cancelled, reason);
+      } else streamController.error(reason);
+    }
+    assert.match(await received, /\r\n5\r\nfirst\r\n$/);
+  } finally {
+    clearTimeout(watchdog);
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
+}
+(async () => {
+  for (const interrupt of ['abort', 'error', 'cancel']) await check(interrupt);
+  console.log('interrupted uploads did not send EOF');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "interrupted uploads did not send EOF\n");
 }
 
 #[test]

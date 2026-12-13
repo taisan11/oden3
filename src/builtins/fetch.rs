@@ -17,10 +17,13 @@ use reqwest::{
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::{
     collections::HashMap,
-    convert::Infallible,
+    io,
     net::Ipv4Addr,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 use tokio::sync::{Mutex, OnceCell, mpsc};
@@ -41,8 +44,9 @@ struct Transfer {
 }
 
 struct UploadTransfer {
-    sender: mpsc::Sender<Bytes>,
+    sender: Option<mpsc::Sender<Bytes>>,
     closed: CancellationToken,
+    complete: Arc<AtomicBool>,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -66,6 +70,12 @@ struct Request {
 struct Upload {
     chunks: mpsc::Receiver<Bytes>,
     closed: CancellationToken,
+    complete: Arc<AtomicBool>,
+}
+
+fn finish_upload<'s>(scope: &mut PinScope<'s, '_>, id: u32) -> Settled<'s> {
+    scope.get_slot_mut::<Runtime>()?.fetch.uploads.remove(&id);
+    Some(Ok(v8::undefined(scope).into()))
 }
 
 impl Drop for Upload {
@@ -76,15 +86,23 @@ impl Drop for Upload {
 
 impl Body for Upload {
     type Data = Bytes;
-    type Error = Infallible;
+    type Error = io::Error;
 
     fn poll_frame(
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
-    ) -> Poll<Option<std::result::Result<Frame<Bytes>, Infallible>>> {
-        self.chunks
-            .poll_recv(cx)
-            .map(|chunk| chunk.map(|bytes| Ok(Frame::data(bytes))))
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, io::Error>>> {
+        if !self.closed.is_cancelled() {
+            match std::task::ready!(self.chunks.poll_recv(cx)) {
+                Some(bytes) => return Poll::Ready(Some(Ok(Frame::data(bytes)))),
+                None if self.complete.load(Ordering::Acquire) => return Poll::Ready(None),
+                None => {}
+            }
+        }
+        Poll::Ready(Some(Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "Fetch upload interrupted",
+        ))))
     }
 }
 
@@ -483,11 +501,20 @@ pub fn dispatch<'s>(
         let (upload_transfer, upload) = if args.get(5).is_true() {
             let (sender, chunks) = mpsc::channel(1);
             let closed = CancellationToken::new();
+            let complete = Arc::new(AtomicBool::new(false));
             let upload = Upload {
                 chunks,
                 closed: closed.clone(),
+                complete: complete.clone(),
             };
-            (Some(UploadTransfer { sender, closed }), Some(upload))
+            (
+                Some(UploadTransfer {
+                    sender: Some(sender),
+                    closed,
+                    complete,
+                }),
+                Some(upload),
+            )
         } else {
             (None, None)
         };
@@ -564,7 +591,14 @@ pub fn dispatch<'s>(
     }
     if op == "closeUpload" {
         let runtime = scope.get_slot_mut::<Runtime>()?;
-        runtime.fetch.uploads.remove(&id);
+        if let Some(upload) = runtime.fetch.uploads.get_mut(&id) {
+            if args.get(3).is_true() {
+                upload.complete.store(true, Ordering::Release);
+            } else {
+                upload.closed.cancel();
+            }
+            upload.sender.take();
+        }
         return Some(v8::undefined(scope).into());
     }
     if op == "uploadClosed" {
@@ -583,8 +617,9 @@ pub fn dispatch<'s>(
                 if let Some(closed) = closed {
                     closed.cancelled().await;
                 }
+                id
             },
-            |scope, ()| Some(Ok(v8::undefined(scope).into())),
+            finish_upload,
         );
         return Some(promise);
     }
@@ -598,7 +633,7 @@ pub fn dispatch<'s>(
             .fetch
             .uploads
             .get(&id)
-            .map(|upload| (upload.sender.clone(), upload.closed.clone()));
+            .and_then(|upload| Some((upload.sender.clone()?, upload.closed.clone())));
         runtime.io.submit(
             resolver,
             async move {

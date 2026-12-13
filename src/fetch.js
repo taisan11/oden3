@@ -712,7 +712,7 @@
       request.method === 'HEAD' ? null : byteStream(bytes));
   }
   const transfers = new FinalizationRegistry((cleanup) => cleanup());
-  function receive(id, signal, releaseResponse) {
+  function receive(id, signal, releaseResponse, cancelFetch) {
     const key = {};
     function cleanup() {
       transfers.unregister(key);
@@ -737,7 +737,10 @@
           controller.error(signal.aborted ? signal.reason : error);
         }
       },
-      cancel: cleanup,
+      cancel(reason) {
+        transfers.unregister(key);
+        cancelFetch(reason);
+      },
     });
     transfers.register(stream, cleanup, key);
     return stream;
@@ -752,16 +755,20 @@
       reader.releaseLock();
     }
     const done = (async () => {
+      let complete = false;
       try {
         while (!stopped) {
           const { value, done } = await reader.read();
           if (stopped) break;
-          if (done) return;
+          if (done) {
+            complete = true;
+            return;
+          }
           if (!(value instanceof Uint8Array)) throw new TypeError('Expected a byte stream');
           if (value.byteLength && !await host('fetch', 'write', id, value)) stop();
         }
       } finally {
-        host('fetch', 'closeUpload', id);
+        host('fetch', 'closeUpload', id, complete);
         if (!stopped) {
           stopped = true;
           reader.releaseLock();
@@ -811,10 +818,12 @@
     const [id, head] = host('fetch', 'start', request.url, request.method, pairs, body, request.redirect, proxies,
       request.referrer, request.referrerPolicy);
     const upload = streaming ? uploadBody(id, request.body) : null;
-    const removeAbort = onAbort(signal, () => {
-      upload?.stop(signal.reason);
+    const removeAbort = onAbort(signal, () => cancelFetch(signal.reason));
+    function cancelFetch(reason) {
       host('fetch', 'cancel', id);
-    });
+      upload?.stop(reason);
+      removeAbort();
+    }
     let responseDone = false;
     let uploadDone = !upload;
     function releaseResponse() {
@@ -840,11 +849,9 @@
         return await verifyIntegrity(networkResponse(status, statusText, receivedHeaders, url, redirected, null), request);
       }
       return await verifyIntegrity(
-        networkResponse(status, statusText, receivedHeaders, url, redirected, receive(id, signal, releaseResponse), 'basic', signal), request);
+        networkResponse(status, statusText, receivedHeaders, url, redirected, receive(id, signal, releaseResponse, cancelFetch), 'basic', signal), request);
     } catch (error) {
-      upload?.stop(error);
-      removeAbort();
-      host('fetch', 'cancel', id);
+      cancelFetch(error);
       throw signal.aborted ? signal.reason : error;
     }
   }
