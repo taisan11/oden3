@@ -1795,6 +1795,47 @@ fn http_server_drains_upload_after_early_final_response() {
 }
 
 #[test]
+fn http_server_discards_remaining_paused_upload_before_next_request() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('paused upload blocked the pipeline'); }, 3000);
+        const size = 128 * 1024;
+        const server = http.createServer((req, res) => {
+          if (req.url === '/upload') {
+            req.once('data', (chunk) => {
+              assert.equal(chunk.toString(), 'a');
+              req.pause();
+              res.end('first');
+            });
+          } else {
+            assert.equal(req.url, '/next');
+            res.end('second');
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' + (size + 1) + '\r\n\r\na',
+          ));
+          let raw = '';
+          client.on('data', (chunk) => raw += chunk);
+          client.once('data', () => client.end(Buffer.concat([
+            Buffer.alloc(size, 'x'),
+            Buffer.from('GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'),
+          ])));
+          client.once('end', () => {
+            assert.match(raw, /\r\n\r\nfirstHTTP\/1\.1 200 OK\r\n/);
+            assert(raw.endsWith('\r\n\r\nsecond'));
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_discards_unread_upload_after_early_response() {
     Fixture::new().check(
         r#"

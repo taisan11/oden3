@@ -148,6 +148,7 @@
     let suffix = false;
     let finished = false;
     let blocked = false;
+    let discarding = false;
     let ended = socket.readableEnded;
     const consume = (size) => {
       const data = pending.subarray(0, size);
@@ -188,10 +189,20 @@
     }
     function deliver(size) {
       if (size === 0) return;
-      if (!message.write(consume(size))) {
+      const bytes = consume(size);
+      if (!discarding && !message.write(bytes)) {
         blocked = true;
         socket.pause();
         message.once('drain', drain);
+      }
+    }
+    function discardBody() {
+      if (finished) return;
+      discarding = true;
+      message.resume();
+      if (blocked) {
+        message.removeListener('drain', drain);
+        drain();
       }
     }
     function read(data) {
@@ -214,7 +225,7 @@
           chunked = !noBody && headers['transfer-encoding'] !== undefined;
           length = noBody ? 0 : +(headers['content-length'] ?? (request ? 0 : Infinity));
           if (request && (first === 'CONNECT' || (headers.upgrade && options.upgrade))) cleanup();
-          try { message = onHead(version, first, second, headers, pending, rawHeaders); }
+          try { message = onHead(version, first, second, headers, pending, rawHeaders, discardBody); }
           catch (reason) {
             cleanup();
             socket.destroy();
@@ -450,7 +461,7 @@
             idleTimer = setTimeout(() => socket.destroy(), this.keepAliveTimeout);
             idleTimer.unref();
           }
-          receive(socket, true, (version, method, url, headers, head, rawHeaders) => {
+          receive(socket, true, (version, method, url, headers, head, rawHeaders, discardBody) => {
             leaveIdle();
             const req = Object.assign(new IncomingMessage(socket, headers, rawHeaders), { method, url, httpVersion: version });
             if (method === 'CONNECT' || (headers.upgrade && this.listenerCount('upgrade'))) {
@@ -470,6 +481,7 @@
             req.once(bodyComplete, (bytes) => { leftover = bytes; advance(); });
             res.once('finish', () => {
               if (req.readableFlowing === null && !req.readableDidRead) req.resume();
+              else if (req.readableFlowing === false && !req.listenerCount('readable')) discardBody();
               advance();
             });
             this.emit('request', req, res);
