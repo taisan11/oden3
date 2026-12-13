@@ -1872,8 +1872,10 @@
       if (settled) return;
       settled = true;
       if (abortDisp) abortDisp[Symbol.dispose]();
-      for (const c of cleanups) c();
-      cleanups.length = 0;
+      if (!err) {
+        for (const c of cleanups) c();
+        cleanups.length = 0;
+      }
       callback(err || null);
     };
 
