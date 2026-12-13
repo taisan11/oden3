@@ -3558,6 +3558,14 @@ fn wintertc_url_interfaces() {
       const match = pattern.exec('https://example.org/docs/123');
       assert.deepStrictEqual(match.pathname.groups, { id: '123', tab: undefined });
       assert.strictEqual(pattern.test('https://example.org/docs/abc'), false);
+      for (const relative of [
+        new URLPattern('item', 'https://a/(x)/'),
+        new URLPattern({ pathname: 'item', baseURL: 'https://a/(x)/' }),
+      ]) {
+        assert.strictEqual(relative.pathname, '/\\(x\\)/item');
+        assert.strictEqual(relative.test('https://a/(x)/item'), true);
+        assert.strictEqual(relative.test('https://a/x/item'), false);
+      }
       assert.strictEqual(new URLPattern().test(), true);
     "#);
 }

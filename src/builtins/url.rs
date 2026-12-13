@@ -141,6 +141,31 @@ fn pattern_input<'s>(
     }))
 }
 
+fn resolve_pattern_pathname(init: &mut urlpattern::UrlPatternInit) {
+    let (Some(base), Some(pathname)) = (&init.base_url, &mut init.pathname) else {
+        return;
+    };
+    if base.cannot_be_a_base()
+        || pathname.starts_with('/')
+        || pathname.starts_with("\\/")
+        || pathname.starts_with("{/")
+    {
+        return;
+    }
+    let Some(slash) = base.path().rfind('/') else {
+        return;
+    };
+    let mut resolved = String::new();
+    for c in base.path()[..=slash].chars() {
+        if matches!(c, '+' | '*' | '?' | ':' | '{' | '}' | '(' | ')' | '\\') {
+            resolved.push('\\');
+        }
+        resolved.push(c);
+    }
+    resolved.push_str(pathname);
+    *pathname = resolved;
+}
+
 fn pattern<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -167,7 +192,10 @@ fn pattern<'s>(
             regex_syntax: RegexSyntax::EcmaScript,
             ignore_case: args.get(4).is_true(),
         };
-        let compiled = init.and_then(|init| quirks::parse_pattern::<PatternRegexp>(init, options));
+        let compiled = init.and_then(|mut init| {
+            resolve_pattern_pathname(&mut init);
+            quirks::parse_pattern::<PatternRegexp>(init, options)
+        });
         let Ok(compiled) = compiled else {
             return Some(v8::null(scope).into());
         };
