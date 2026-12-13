@@ -1,0 +1,388 @@
+use super::{net::io_error_code, socket::TcpTransport};
+use crate::{
+    host::{byte_array, bytes},
+    js_string,
+};
+use rustls::{
+    ClientConfig, RootCertStore, ServerConfig,
+    client::{
+        danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
+        verify_server_cert_signed_by_trust_anchor, verify_server_name,
+    },
+    crypto::{
+        WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls12_signature, verify_tls13_signature,
+    },
+    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+    server::{ParsedCertificate, ResolvesServerCertUsingSni},
+};
+use std::{
+    io,
+    sync::{Arc, OnceLock},
+};
+use tokio::{
+    io::{self as aio, AsyncReadExt, AsyncWriteExt, ReadHalf, WriteHalf},
+    net::TcpStream,
+    sync::Mutex,
+};
+use tokio_rustls::{TlsAcceptor, TlsConnector, TlsStream};
+use v8::{Local, PinScope, Value};
+use x509_parser::prelude::{FromDer, X509Certificate};
+
+type Stream = TlsStream<TcpStream>;
+const TLS_READ_SIZE: usize = 16 * 1024;
+
+pub(super) struct TlsIo {
+    pub(super) socket: socket2::Socket,
+    reader: Mutex<(ReadHalf<Stream>, Box<[u8; TLS_READ_SIZE]>)>,
+    writer: Mutex<WriteHalf<Stream>>,
+}
+
+impl TlsIo {
+    pub(super) async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        let (reader, buffer) = &mut *self.reader.lock().await;
+        let n = reader.read(buffer.as_mut()).await?;
+        Ok((n != 0).then(|| buffer[..n].to_vec()))
+    }
+
+    pub(super) async fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut writer = self.writer.lock().await;
+        writer.write_all(bytes).await?;
+        writer.flush().await
+    }
+
+    pub(super) async fn shutdown(&self) -> io::Result<()> {
+        self.writer.lock().await.shutdown().await
+    }
+}
+
+fn provider() -> Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: OnceLock<Arc<rustls::crypto::CryptoProvider>> = OnceLock::new();
+    PROVIDER
+        .get_or_init(|| Arc::new(aws_lc_rs::default_provider()))
+        .clone()
+}
+
+fn property<'s>(
+    scope: &mut PinScope<'s, '_>,
+    options: Local<'s, v8::Object>,
+    name: &str,
+) -> Option<Local<'s, Value>> {
+    let key = js_string(scope, name);
+    options.get(scope, key)
+}
+
+fn list(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Result<Vec<Vec<u8>>, String> {
+    let value = Local::<v8::Array>::try_from(value).map_err(|_| "Expected a TLS option array")?;
+    (0..value.length())
+        .map(|i| {
+            let item = value.get_index(scope, i).ok_or("Invalid TLS option")?;
+            bytes(scope, item).ok_or_else(|| "Invalid TLS option".into())
+        })
+        .collect()
+}
+
+fn certificates(inputs: Vec<Vec<u8>>) -> Result<Vec<CertificateDer<'static>>, String> {
+    let mut output = Vec::new();
+    for input in inputs {
+        let start = output.len();
+        for cert in CertificateDer::pem_slice_iter(&input) {
+            output.push(cert.map_err(|err| err.to_string())?);
+        }
+        if output.len() == start {
+            return Err("Expected a PEM certificate".into());
+        }
+    }
+    Ok(output)
+}
+
+fn alpn<'s>(
+    scope: &mut PinScope<'s, '_>,
+    options: Local<'s, v8::Object>,
+) -> Result<Vec<Vec<u8>>, String> {
+    let value = property(scope, options, "alpn").ok_or("Invalid ALPN options")?;
+    let values = list(scope, value)?;
+    if values.iter().any(|p| p.is_empty() || p.len() > 255) {
+        return Err("ALPN protocol identifiers must contain 1–255 bytes".into());
+    }
+    Ok(values)
+}
+
+pub(super) fn server_config<'s>(
+    scope: &mut PinScope<'s, '_>,
+    options: Local<'s, v8::Object>,
+) -> Result<Arc<ServerConfig>, String> {
+    let cert = property(scope, options, "cert").ok_or("Invalid TLS certificate")?;
+    let key = property(scope, options, "key").ok_or("Invalid TLS key")?;
+    let builder = ServerConfig::builder_with_provider(provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|err| err.to_string())?
+        .with_no_client_auth();
+    let mut config = if cert.is_undefined() && key.is_undefined() {
+        builder.with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()))
+    } else {
+        let certs = certificates(list(scope, cert)?)?;
+        if key.is_undefined() {
+            return Err("A private key is required with the TLS certificate".into());
+        }
+        let key = bytes(scope, key).ok_or("Invalid TLS key")?;
+        let key = PrivateKeyDer::from_pem_slice(&key).map_err(|err| err.to_string())?;
+        builder
+            .with_single_cert(certs, key)
+            .map_err(|err| err.to_string())?
+    };
+    config.alpn_protocols = alpn(scope, options)?;
+    Ok(Arc::new(config))
+}
+
+#[derive(Debug)]
+pub(super) struct VerifyServer {
+    roots: Arc<RootCertStore>,
+    algorithms: WebPkiSupportedAlgorithms,
+    failure: std::sync::Mutex<Option<&'static str>>,
+}
+
+impl ServerCertVerifier for VerifyServer {
+    fn verify_server_cert(
+        &self,
+        cert: &CertificateDer<'_>,
+        chain: &[CertificateDer<'_>],
+        name: &ServerName<'_>,
+        _ocsp: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let result = ParsedCertificate::try_from(cert).and_then(|cert| {
+            verify_server_cert_signed_by_trust_anchor(
+                &cert,
+                &self.roots,
+                chain,
+                now,
+                self.algorithms.all,
+            )?;
+            verify_server_name(&cert, name)
+        });
+        match result {
+            Ok(()) => Ok(ServerCertVerified::assertion()),
+            Err(err) => {
+                *self.failure.lock().unwrap() = Some(tls_code(&err));
+                Ok(ServerCertVerified::assertion())
+            }
+        }
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, sig, &self.algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        sig: &rustls::DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, sig, &self.algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.algorithms.supported_schemes()
+    }
+}
+
+fn tls_code(error: &rustls::Error) -> &'static str {
+    use rustls::CertificateError::*;
+    match error {
+        rustls::Error::InvalidCertificate(err) => match err {
+            NotValidForName | NotValidForNameContext { .. } => "ERR_TLS_CERT_ALTNAME_INVALID",
+            UnknownIssuer => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            Expired | ExpiredContext { .. } => "CERT_HAS_EXPIRED",
+            NotValidYet | NotValidYetContext { .. } => "CERT_NOT_YET_VALID",
+            _ => "ERR_TLS_CERT_INVALID",
+        },
+        rustls::Error::NoApplicationProtocol => "ERR_SSL_NO_APPLICATION_PROTOCOL",
+        _ => "ERR_TLS_HANDSHAKE_FAILED",
+    }
+}
+
+pub(super) enum Handshake {
+    Client(
+        Arc<ClientConfig>,
+        ServerName<'static>,
+        Option<Arc<VerifyServer>>,
+    ),
+    Server(Arc<ServerConfig>),
+}
+
+impl Handshake {
+    pub(super) fn client<'s>(
+        scope: &mut PinScope<'s, '_>,
+        options: Local<'s, v8::Object>,
+    ) -> Result<Self, String> {
+        static DEFAULT_ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+        let ca = property(scope, options, "ca").ok_or("Invalid TLS CA")?;
+        let roots = if ca.is_undefined() {
+            DEFAULT_ROOTS
+                .get_or_init(|| {
+                    Arc::new(RootCertStore::from_iter(
+                        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+                    ))
+                })
+                .clone()
+        } else {
+            let mut roots = RootCertStore::empty();
+            for cert in certificates(list(scope, ca)?)? {
+                roots.add(cert).map_err(|err| err.to_string())?;
+            }
+            Arc::new(roots)
+        };
+        let servername = property(scope, options, "name").ok_or("Missing TLS server name")?;
+        let servername = crate::host::string(scope, servername).ok_or("Invalid TLS server name")?;
+        let name = ServerName::try_from(servername).map_err(|err| err.to_string())?;
+        let provider = provider();
+        let builder = ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| err.to_string())?;
+        let (builder, verifier) =
+            if property(scope, options, "rejectUnauthorized").is_some_and(|v| v.is_false()) {
+                let verifier = Arc::new(VerifyServer {
+                    roots,
+                    algorithms: provider.signature_verification_algorithms,
+                    failure: Default::default(),
+                });
+                (
+                    builder
+                        .dangerous()
+                        .with_custom_certificate_verifier(verifier.clone()),
+                    Some(verifier),
+                )
+            } else {
+                (builder.with_root_certificates(roots), None)
+            };
+        let mut config = builder.with_no_client_auth();
+        config.enable_sni = !property(scope, options, "sni").is_some_and(|v| v.is_false());
+        config.alpn_protocols = alpn(scope, options)?;
+        Ok(Self::Client(Arc::new(config), name, verifier))
+    }
+
+    pub(super) async fn run(self, transport: TcpTransport) -> io::Result<(TlsIo, Peer)> {
+        let stream = transport.into_stream();
+        let (stream, servername, failure) = match self {
+            Self::Client(config, name, verifier) => {
+                let stream = TlsConnector::from(config).connect(name, stream).await?;
+                let failure = verifier.and_then(|verifier| *verifier.failure.lock().unwrap());
+                (Stream::from(stream), None, failure)
+            }
+            Self::Server(config) => {
+                let stream = TlsAcceptor::from(config).accept(stream).await?;
+                let name = stream.get_ref().1.server_name().map(str::to_owned);
+                (Stream::from(stream), name, None)
+            }
+        };
+        let (socket, session) = stream.get_ref();
+        let socket = socket2::SockRef::from(socket).try_clone()?;
+        let peer = Peer {
+            certificate: session
+                .peer_certificates()
+                .and_then(|chain| chain.first())
+                .map(|cert| cert.as_ref().to_vec()),
+            alpn: session.alpn_protocol().map(<[u8]>::to_vec),
+            servername,
+            failure,
+        };
+        let (reader, writer) = aio::split(stream);
+        Ok((
+            TlsIo {
+                socket,
+                reader: Mutex::new((reader, Box::new([0; TLS_READ_SIZE]))),
+                writer: Mutex::new(writer),
+            },
+            peer,
+        ))
+    }
+}
+
+pub(super) struct Peer {
+    certificate: Option<Vec<u8>>,
+    alpn: Option<Vec<u8>>,
+    servername: Option<String>,
+    failure: Option<&'static str>,
+}
+
+pub(super) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option<Local<'s, Value>> {
+    let message = v8::String::new(scope, &err.to_string())?;
+    let exception = v8::Exception::error(scope, message);
+    let object = Local::<v8::Object>::try_from(exception).ok()?;
+    let code = if let Some(error) = err
+        .get_ref()
+        .and_then(|source| source.downcast_ref::<rustls::Error>())
+    {
+        tls_code(error)
+    } else if err.kind() == io::ErrorKind::UnexpectedEof {
+        "ECONNRESET"
+    } else {
+        io_error_code(err)
+    };
+    set_string(scope, object, "code", code)?;
+    Some(exception)
+}
+
+fn set_string<'s>(
+    scope: &mut PinScope<'s, '_>,
+    object: Local<'s, v8::Object>,
+    key: &str,
+    value: &str,
+) -> Option<()> {
+    let key = js_string(scope, key);
+    let value = js_string(scope, value);
+    object.set(scope, key, value)?;
+    Some(())
+}
+
+impl Peer {
+    pub(super) fn to_js<'s>(self, scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
+        let object = v8::Object::new(scope);
+        if let Some(name) = self.servername {
+            set_string(scope, object, "servername", &name)?;
+        }
+        if let Some(failure) = self.failure {
+            set_string(scope, object, "authorizationError", failure)?;
+        }
+        if let Some(protocol) = self.alpn {
+            let key = js_string(scope, "alpn");
+            let protocol =
+                v8::String::new_from_one_byte(scope, &protocol, v8::NewStringType::Normal)?;
+            object.set(scope, key, protocol.into())?;
+        }
+        if let Some(raw) = self.certificate {
+            let certificate = v8::Object::new(scope);
+            if let Ok((_, parsed)) = X509Certificate::from_der(&raw) {
+                for (key, name) in [("subject", parsed.subject()), ("issuer", parsed.issuer())] {
+                    let result = v8::Object::new(scope);
+                    if let Some(cn) = name
+                        .iter_common_name()
+                        .next()
+                        .and_then(|cn| cn.as_str().ok())
+                    {
+                        set_string(scope, result, "CN", cn)?;
+                    }
+                    let key = js_string(scope, key);
+                    certificate.set(scope, key, result.into())?;
+                }
+                let serial = parsed
+                    .raw_serial_as_string()
+                    .replace(':', "")
+                    .to_ascii_uppercase();
+                set_string(scope, certificate, "serialNumber", &serial)?;
+            }
+            let key = js_string(scope, "raw");
+            let value = byte_array(scope, raw)?;
+            certificate.set(scope, key, value)?;
+            let key = js_string(scope, "certificate");
+            object.set(scope, key, certificate.into())?;
+        }
+        Some(object.into())
+    }
+}

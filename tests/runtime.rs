@@ -72,6 +72,139 @@ fn stderr(output: &Output) -> &str {
     std::str::from_utf8(&output.stderr).unwrap()
 }
 
+fn tls_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    for (name, pem) in [
+        ("ca.pem", include_str!("fixtures/tls/ca.pem")),
+        ("cert.pem", include_str!("fixtures/tls/server-cert.pem")),
+        ("key.pem", include_str!("fixtures/tls/server-key.pem")),
+    ] {
+        fixture.write(name, pem);
+    }
+    fixture
+}
+
+#[test]
+fn tls_stream_backpressure_alpn_and_orderly_shutdown() {
+    let fixture = tls_fixture();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const net = require('node:net');
+        const tls = require('node:tls');
+        const { once } = require('node:events');
+        (async () => {
+          const watchdog = setTimeout(() => { throw Error('TLS exchange stalled'); }, 5000);
+          const body = Buffer.alloc(256 * 1024, 0x62);
+          const server = tls.createServer({
+            key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem'),
+            ALPNProtocols: ['test/1', 'test/2'], allowHalfOpen: true,
+          }, (socket) => {
+            assert(socket instanceof tls.TLSSocket);
+            assert(socket instanceof net.Socket);
+            assert.equal(socket.servername, 'localhost');
+            assert.equal(socket.alpnProtocol, 'test/1');
+            socket.pause();
+            socket.on('error', (err) => { throw err; });
+            setTimeout(() => socket.resume(), 25);
+            let received = 0;
+            socket.on('data', (chunk) => {
+              assert(chunk.equals(body.subarray(received, received + chunk.length)));
+              received += chunk.length;
+            });
+            socket.on('end', () => {
+              assert.equal(received, body.length);
+              socket.end('ack');
+            });
+          });
+          server.on('tlsClientError', (err) => { throw err; });
+          server.listen(0, '127.0.0.1');
+          await once(server, 'listening');
+          const raw = net.connect(server.address().port, '127.0.0.1');
+          const client = tls.connect({
+            socket: raw, servername: 'localhost', ca: fs.readFileSync('ca.pem'),
+            ALPNProtocols: Buffer.from('\x06test/2\x06test/1'), highWaterMark: 32,
+          });
+          let reply = '';
+          client.setEncoding('utf8');
+          client.on('data', (chunk) => { reply += chunk; });
+          const closed = once(client, 'close');
+          assert.equal(client.write(body), false);
+          const drained = once(client, 'drain');
+          await once(client, 'secureConnect');
+          assert.equal(client.authorized, true);
+          assert.equal(client.authorizationError, null);
+          assert.equal(client.alpnProtocol, 'test/1');
+          const peer = client.getPeerCertificate();
+          assert.equal(peer.subject.CN, 'localhost');
+          assert.equal(peer.issuer.CN, 'Oden TLS Test CA');
+          assert(Buffer.isBuffer(peer.raw));
+          assert(peer.serialNumber.length > 0);
+          await drained;
+          client.end();
+          await closed;
+          assert.equal(reply, 'ack');
+          server.close();
+          await once(server, 'close');
+          clearTimeout(watchdog);
+          console.log('verified TLS exchange');
+        })().catch((err) => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "verified TLS exchange");
+}
+
+#[test]
+fn tls_rejects_invalid_trust_and_hostnames_unless_requested() {
+    let fixture = tls_fixture();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const tls = require('node:tls');
+        const { once } = require('node:events');
+        (async () => {
+          const watchdog = setTimeout(() => { throw Error('TLS verification stalled'); }, 5000);
+          let errors = 0;
+          const server = tls.createServer({
+            key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem'),
+          }, (socket) => socket.end('ok'));
+          server.on('tlsClientError', () => errors++);
+          server.listen(0, '127.0.0.1');
+          await once(server, 'listening');
+          const port = server.address().port;
+          const ca = fs.readFileSync('ca.pem', 'utf8');
+          async function reject(options, code) {
+            const conn = tls.connect(port, '127.0.0.1', options, () => { throw Error('unexpected secureConnect'); });
+            const [err] = await once(conn, 'error');
+            assert.equal(err.code, code);
+          }
+          await reject({ servername: 'localhost' }, 'UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+          await reject({ servername: 'other.example', ca }, 'ERR_TLS_CERT_ALTNAME_INVALID');
+          await reject({ ca: [ca] }, 'ERR_TLS_CERT_ALTNAME_INVALID');
+          const conn = new tls.TLSSocket(null, { rejectUnauthorized: false });
+          conn.connect({ port, host: '127.0.0.1', servername: 'localhost' });
+          const closed = once(conn, 'close');
+          let data = '';
+          conn.on('data', (chunk) => { data += chunk; });
+          await once(conn, 'secureConnect');
+          assert.equal(conn.authorized, false);
+          assert.equal(conn.authorizationError, 'UNABLE_TO_VERIFY_LEAF_SIGNATURE');
+          assert.equal(conn.alpnProtocol, false);
+          await closed;
+          assert.equal(data, 'ok');
+          server.close();
+          await once(server, 'close');
+          assert.equal(errors, 3);
+          clearTimeout(watchdog);
+          console.log('checked trust and names');
+        })().catch((err) => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "checked trust and names");
+}
+
 #[test]
 fn performance_and_tty_builtins() {
     let fixture = Fixture::new();

@@ -709,9 +709,12 @@
     }
 
     _attachConnection(info) {
+      this._initConnection(info);
+      this._transportReady();
+    }
+
+    _initConnection(info) {
       this._id = info.id;
-      this.connecting = false;
-      this.pending = false;
       this.localAddress = info.localAddress;
       this.localPort = info.localPort;
       this.localFamily = info.localFamily;
@@ -723,7 +726,12 @@
         host('net', 'setRef', this._id, false);
       }
       this._resetTimeout();
-      this.emit('connect');
+    }
+
+    _transportReady(emitConnect = true) {
+      this.connecting = false;
+      this.pending = false;
+      if (emitConnect) this.emit('connect');
       if (!this.destroyed) {
         this.emit('ready');
       }
@@ -744,7 +752,7 @@
         const sockId = this._id;
         Promise.all(writes).then(() => {
           if (!this.destroyed && this._id === sockId) {
-            host('net', 'shutdown', sockId).then(() => finalCb(), () => finalCb());
+            this._final(finalCb);
           } else {
             finalCb();
           }
@@ -1113,7 +1121,7 @@
         });
       }
       if (typeof cb === 'function') this.once('listening', cb);
-      const info = host('net', 'listen', hostAddr, port);
+      const info = host('net', 'listen', hostAddr, port, this._tlsConfig);
       this._id = info.id;
       this._address = { address: info.address, family: info.family, port: info.port };
       this.listening = true;
@@ -1157,7 +1165,7 @@
     }
 
     _acceptSocket(info) {
-      const socket = new Socket(this._options);
+      const socket = this._makeSocket();
       socket._id = info.id;
       socket.connecting = false;
       socket.pending = false;
@@ -1179,6 +1187,10 @@
       if (!pause && !socket.destroyed && socket._id !== null) {
         socket._startReading();
       }
+    }
+
+    _makeSocket() {
+      return new Socket(this._options);
     }
 
     close(cb) {
@@ -1580,44 +1592,165 @@
   };
 
   // --- node:tls ---
-  class TLSSocket extends EventEmitter {
+  function alpnProtocols(protocols) {
+    if (protocols === undefined) return [];
+    if (Array.isArray(protocols)) return protocols.map((value) => Buffer.from(value));
+    const wire = Buffer.from(protocols);
+    const result = [];
+    for (let offset = 0; offset < wire.length;) {
+      const length = wire[offset++];
+      if (!length || offset + length > wire.length) throw new TypeError('Invalid ALPNProtocols');
+      result.push(wire.subarray(offset, offset + length));
+      offset += length;
+    }
+    return result;
+  }
+
+  function pemList(value) {
+    return value === undefined ? undefined : (Array.isArray(value) ? value : [value]).map((pem) => Buffer.from(pem));
+  }
+
+  function rejectUnsupportedTlsOptions(options, unsupported) {
+    for (const name of unsupported) {
+      if (options[name] !== undefined) throw new TypeError('Unsupported TLS option: ' + name);
+    }
+  }
+
+  const unsupportedClientOptions = ['key', 'cert', 'pfx', 'checkServerIdentity', 'secureContext', 'minVersion', 'maxVersion'];
+
+  class TLSSocket extends Socket {
     constructor(socket, options = {}) {
-      super();
-      this._socket = socket;
+      super(options);
       this.encrypted = true;
       this.authorized = false;
-      this.destroyed = false;
-      this.localAddress = socket?.localAddress;
-      this.localPort = socket?.localPort;
-      this.localFamily = socket?.localFamily;
-      this.remoteAddress = socket?.remoteAddress;
-      this.remotePort = socket?.remotePort;
-      this.remoteFamily = socket?.remoteFamily;
-      this._addr = socket ? socket.address() : {};
-    }
-
-    address() {
-      if (this._socket && !this._socket.destroyed) {
-        const a = this._socket.address();
-        if (a && Object.keys(a).length) return a;
+      this.authorizationError = null;
+      this.alpnProtocol = null;
+      this.servername = null;
+      this._tlsPending = true;
+      this._tlsOptions = options;
+      if (options.timeout !== undefined) this.setTimeout(options.timeout);
+      if (socket != null) {
+        rejectUnsupportedTlsOptions(options, unsupportedClientOptions);
+        if (!(socket instanceof Socket) || socket.encrypted) throw new TypeError('Expected a TCP socket');
+        const failed = (error) => this.destroy(error);
+        const closed = () => {
+          if (this._id === null && !this.destroyed) this.destroy(new Error('TCP socket closed before the TLS handshake'));
+        };
+        const adopt = () => {
+          if (this.destroyed) return;
+          if (socket._id === null || socket._reading || socket.readableLength || socket.writableLength) {
+            this.destroy(new Error('TLS requires a TCP socket without pending I/O'));
+            return;
+          }
+          const id = socket._id;
+          socket._id = null;
+          this._attachConnection({
+            id,
+            localAddress: socket.localAddress,
+            localPort: socket.localPort,
+            localFamily: socket.localFamily,
+            remoteAddress: socket.remoteAddress,
+            remotePort: socket.remotePort,
+            remoteFamily: socket.remoteFamily,
+          });
+        };
+        this.connecting = socket.connecting;
+        socket.once('error', failed);
+        socket.once('close', closed);
+        this.once('close', () => {
+          socket.removeListener('connect', adopt);
+          socket.removeListener('error', failed);
+          socket.removeListener('close', closed);
+          socket.destroy();
+        });
+        if (socket.connecting) socket.once('connect', adopt);
+        else process.nextTick(adopt);
       }
-      return this._addr || {};
     }
 
-    destroy(err) {
-      if (this.destroyed) return this;
-      this.destroyed = true;
-      if (this._socket) this._socket.destroy(err);
-      return this;
+    _attachConnection(info) {
+      this._initConnection(info);
+      const options = this._tlsOptions;
+      this.servername = options.servername || null;
+      let config;
+      try {
+        config = {
+          name: options.servername || options.host || info.remoteAddress,
+          sni: Boolean(options.servername),
+          ca: pemList(options.ca), rejectUnauthorized: options.rejectUnauthorized,
+          alpn: alpnProtocols(options.ALPNProtocols),
+        };
+      } catch (error) {
+        this.destroy(error);
+        return;
+      }
+      this._startTls(config);
+      if (!this.destroyed) this.emit('connect');
     }
 
-    end(...args) {
-      if (this._socket) this._socket.end(...args);
-      return this;
+    connect(...args) {
+      const [options, callback] = normalizeTlsArgs(args);
+      this._tlsOptions = { ...this._tlsOptions, ...options, host: options.host || this._tlsOptions.host || 'localhost' };
+      rejectUnsupportedTlsOptions(this._tlsOptions, unsupportedClientOptions);
+      if (typeof callback === 'function') this.once('secureConnect', callback);
+      return super.connect(this._tlsOptions);
     }
 
-    write(...args) {
-      return this._socket ? this._socket.write(...args) : false;
+    _startTls(config, server) {
+      const failed = (error) => {
+        if (this.destroyed) return;
+        if (server) {
+          try { server.emit('tlsClientError', error, this); }
+          finally { this.destroy(); }
+        } else this.destroy(error);
+      };
+      try {
+        host('net', 'startTls', this._id, config, server?._handshakeTimeout ?? 120000).then(
+          (peer) => {
+            if (!peer || this.destroyed) return;
+            this.alpnProtocol = peer.alpn ?? false;
+            this.servername = peer.servername ?? this.servername;
+            this.authorizationError = peer.authorizationError ?? null;
+            this.authorized = !server && !this.authorizationError;
+            this._peerCertificate = peer.certificate;
+            process.nextTick(() => {
+              if (this.destroyed) return;
+              this._tlsPending = false;
+              this._applyTcpOptions();
+              this.connecting = false;
+              this.pending = false;
+              if (server) server.emit('secureConnection', this);
+              else this.emit('secureConnect');
+              if (!this.destroyed) this._transportReady(false);
+            });
+          },
+          (error) => process.nextTick(failed, error),
+        );
+      } catch (error) {
+        process.nextTick(failed, error);
+      }
+    }
+
+    _startReading() {
+      if (!this._tlsPending) super._startReading();
+    }
+
+    _writeData(data, callback) {
+      if (this._tlsPending && !this.destroyed) this._queuedWrites.push([data, callback]);
+      else super._writeData(data, callback);
+    }
+
+    _final(callback) {
+      if (this._tlsPending && !this.destroyed) this._pendingFinal = callback;
+      else if (this._id !== null) host('net', 'shutdown', this._id).then(() => callback(), callback);
+      else super._final(callback);
+    }
+
+    getPeerCertificate() {
+      if (this.destroyed) return null;
+      if (!this._peerCertificate) return {};
+      const { raw, subject, issuer, ...rest } = this._peerCertificate;
+      return { ...rest, raw: Buffer.from(raw), subject: { ...subject }, issuer: { ...issuer } };
     }
   }
 
@@ -1628,56 +1761,42 @@
         options = {};
       }
       options = options || {};
-      super();
-      this._tlsOptions = options;
-      if (typeof secureConnectionListener === 'function') {
-        this.on('secureConnection', secureConnectionListener);
+      super({ ...options, noDelay: options.noDelay ?? true });
+      rejectUnsupportedTlsOptions(options, ['pfx', 'SNICallback', 'ALPNCallback', 'minVersion', 'maxVersion']);
+      if (options.requestCert) throw new TypeError('TLS client certificate authentication is not supported');
+      this._tlsConfig = {
+        cert: pemList(options.cert), key: options.key === undefined ? undefined : Buffer.from(options.key),
+        alpn: alpnProtocols(options.ALPNProtocols),
+      };
+      this._handshakeTimeout = options.handshakeTimeout;
+      if (this._handshakeTimeout !== undefined &&
+          (!Number.isInteger(this._handshakeTimeout) || this._handshakeTimeout < 0 || this._handshakeTimeout > 0xffffffff)) {
+        throw new RangeError('Invalid TLS handshakeTimeout');
       }
-      this.on('connection', (rawSocket) => {
-        const tlsSocket = new TLSSocket(rawSocket, { isServer: true });
-        const err = !options.cert && !options.pfx && !options.SNICallback
-          ? Object.assign(new Error('no shared cipher'), { code: 'ERR_SSL_NO_SHARED_CIPHER' })
-          : Object.assign(new Error('TLS server handshake is not supported'), { code: 'ERR_TLS_HANDSHAKE_UNSUPPORTED' });
-        rawSocket.once('data', () => {
-          this.emit('tlsClientError', err, tlsSocket);
-          tlsSocket.destroy();
-        });
-        rawSocket.once('error', (e) => {
-          this.emit('tlsClientError', e, tlsSocket);
-          tlsSocket.destroy();
-        });
-      });
+      if (typeof secureConnectionListener === 'function') this.on('secureConnection', secureConnectionListener);
+      this.on('connection', (socket) => socket._startTls(this._id, this));
+    }
+
+    _makeSocket() {
+      return new TLSSocket(null, this._options);
     }
   }
 
+  function normalizeTlsArgs(args) {
+    const [options, callback] = normalizeConnectArgs(args);
+    const tlsOptions = args[typeof args[1] === 'string' ? 2 : 1];
+    return [
+      { ...options, ...(typeof tlsOptions === 'object' && tlsOptions) },
+      typeof args.at(-1) === 'function' ? args.at(-1) : callback,
+    ];
+  }
+
   function tlsConnect(...args) {
-    const [options, cb] = normalizeConnectArgs(args);
-    const raw = createConnection(options);
-    const tlsSock = new TLSSocket(raw, options);
-    raw.on('connect', () => {
-      tlsSock.localAddress = raw.localAddress;
-      tlsSock.localPort = raw.localPort;
-      tlsSock.remoteAddress = raw.remoteAddress;
-      tlsSock.remotePort = raw.remotePort;
-      tlsSock.remoteFamily = raw.remoteFamily;
-      tlsSock._addr = raw.address();
-      // Send a minimal TLS 1.2 ClientHello so a TLS server reacts to the handshake.
-      raw.write(Buffer.from([0x16, 0x03, 0x01, 0x00, 0x05, 0x01, 0x00, 0x00, 0x01, 0x00]));
-      if (typeof cb === 'function') tlsSock.once('secureConnect', cb);
-    });
-    raw.resume();
-    raw.on('end', () => {
-      if (!raw.destroyed) raw.destroy();
-    });
-    raw.on('error', (err) => tlsSock.emit('error', err));
-    raw.on('close', () => {
-      if (!tlsSock.destroyed) {
-        const err = Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' });
-        tlsSock.emit('error', err);
-      }
-      tlsSock.emit('close');
-    });
-    return tlsSock;
+    const [options, callback] = normalizeTlsArgs(args);
+    const socket = new TLSSocket(options.socket, { noDelay: true, ...options });
+    if (typeof callback === 'function') socket.once('secureConnect', callback);
+    if (!options.socket) socket.connect(options);
+    return socket;
   }
 
   builtins.tls = {

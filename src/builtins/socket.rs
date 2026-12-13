@@ -49,43 +49,11 @@ impl TcpTransport {
     }
 
     pub fn set_keepalive(&self, enabled: bool, delay: Duration) -> io::Result<()> {
-        let socket = socket2::SockRef::from(&self.stream);
-        if enabled && !delay.is_zero() {
-            let keepalive = socket2::TcpKeepalive::new().with_time(delay);
-            #[cfg(any(
-                target_os = "android",
-                target_os = "cygwin",
-                target_os = "dragonfly",
-                target_os = "emscripten",
-                target_os = "freebsd",
-                target_os = "fuchsia",
-                target_os = "illumos",
-                target_os = "ios",
-                target_os = "linux",
-                target_os = "macos",
-                target_os = "netbsd",
-                target_os = "nuttx",
-                target_os = "tvos",
-                target_os = "visionos",
-                target_os = "watchos",
-                target_os = "windows",
-                all(target_os = "wasi", not(target_env = "p1")),
-            ))]
-            if socket
-                .set_tcp_keepalive(
-                    &keepalive
-                        .clone()
-                        .with_interval(Duration::from_secs(1))
-                        .with_retries(10),
-                )
-                .is_ok()
-            {
-                return Ok(());
-            }
-            socket.set_tcp_keepalive(&keepalive)
-        } else {
-            socket.set_keepalive(enabled)
-        }
+        set_keepalive(&socket2::SockRef::from(&self.stream), enabled, delay)
+    }
+
+    pub(super) fn into_stream(self) -> TcpStream {
+        self.stream
     }
 
     pub async fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
@@ -124,6 +92,49 @@ impl TcpTransport {
     #[cfg(test)]
     pub fn nodelay(&self) -> io::Result<bool> {
         self.stream.nodelay()
+    }
+}
+
+pub(super) fn set_keepalive(
+    socket: &socket2::Socket,
+    enabled: bool,
+    delay: Duration,
+) -> io::Result<()> {
+    if enabled && !delay.is_zero() {
+        let keepalive = socket2::TcpKeepalive::new().with_time(delay);
+        #[cfg(any(
+            target_os = "android",
+            target_os = "cygwin",
+            target_os = "dragonfly",
+            target_os = "emscripten",
+            target_os = "freebsd",
+            target_os = "fuchsia",
+            target_os = "illumos",
+            target_os = "ios",
+            target_os = "linux",
+            target_os = "macos",
+            target_os = "netbsd",
+            target_os = "nuttx",
+            target_os = "tvos",
+            target_os = "visionos",
+            target_os = "watchos",
+            target_os = "windows",
+            all(target_os = "wasi", not(target_env = "p1")),
+        ))]
+        if socket
+            .set_tcp_keepalive(
+                &keepalive
+                    .clone()
+                    .with_interval(Duration::from_secs(1))
+                    .with_retries(10),
+            )
+            .is_ok()
+        {
+            return Ok(());
+        }
+        socket.set_tcp_keepalive(&keepalive)
+    } else {
+        socket.set_keepalive(enabled)
     }
 }
 

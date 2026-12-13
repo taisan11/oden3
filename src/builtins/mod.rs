@@ -13,6 +13,7 @@ pub mod serve;
 mod serve_http1;
 pub(crate) mod socket;
 pub mod timers;
+mod tls;
 pub mod url;
 pub mod util;
 pub mod vm;
