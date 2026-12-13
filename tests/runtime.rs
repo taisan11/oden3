@@ -8906,3 +8906,60 @@ fn web_compression_streams() {
     "#);
     assert_eq!(stdout(&output), "compression streams ok\n");
 }
+
+#[test]
+fn wpt_webidl_conformance() {
+    let output = Fixture::new().check(r#"
+      'use strict';
+      const assert = require('node:assert/strict');
+      (async () => {
+        const cryptoDesc = Object.getOwnPropertyDescriptor(globalThis, 'crypto');
+        assert.strictEqual(typeof cryptoDesc.get, 'function');
+        assert.strictEqual(cryptoDesc.get.name, 'get crypto');
+        assert.throws(() => cryptoDesc.get.call({}), TypeError);
+
+        const perfDesc = Object.getOwnPropertyDescriptor(globalThis, 'performance');
+        assert.strictEqual(typeof perfDesc.get, 'function');
+        assert.strictEqual(typeof perfDesc.set, 'function');
+        assert.throws(() => perfDesc.get.call({}), TypeError);
+        assert.throws(() => perfDesc.set.call({}, 1), TypeError);
+
+        assert.throws(() => structuredClone(new URL('https://example.com/')), DOMException);
+        assert.throws(() => structuredClone(new URLSearchParams('a=1')), DOMException);
+
+        const domErr = new DOMException('boom', 'DOMStringSizeError');
+        assert.strictEqual(domErr.code, 0);
+        assert.strictEqual(Error.isError(domErr), true);
+        assert.strictEqual(Object.getPrototypeOf(DOMException), Function.prototype);
+        assert.strictEqual(Object.hasOwn(domErr, 'message'), false);
+        assert.strictEqual(Object.prototype.toString.call(domErr), '[object DOMException]');
+
+        assert.throws(() => new Blob(new Date()), TypeError);
+        assert.strictEqual(await new Blob(['abcd']).slice(1.5, 3.5).text(), 'cd');
+        const tsReader = new Blob(['hello']).textStream().getReader();
+        assert.strictEqual((await tsReader.read()).value, 'hello');
+
+        const ev = new Event('x');
+        assert.strictEqual(ev.target, null);
+        assert.strictEqual(ev.srcElement, null);
+        assert.strictEqual(Object.getOwnPropertyDescriptor(ev, 'isTrusted').configurable, false);
+        assert.throws(() => new EventTarget().addEventListener('x', () => {}, { signal: null }), TypeError);
+
+        let sizeThis = 'unset';
+        const ws = new WritableStream({}, { size() { 'use strict'; sizeThis = this; return 1; } });
+        await ws.getWriter().write('a');
+        assert.strictEqual(sizeThis, undefined);
+        assert.throws(() => Object.getOwnPropertyDescriptor(ByteLengthQueuingStrategy.prototype, 'highWaterMark').get.call({}), TypeError);
+
+        const sab = new SharedArrayBuffer(4);
+        const cs = new CompressionStream('gzip');
+        const csWriter = cs.writable.getWriter();
+        const csRead = cs.readable.getReader().read().catch(() => {});
+        await assert.rejects(csWriter.write(new Uint8Array(sab)), TypeError);
+        await csRead;
+
+        console.log('wpt webidl ok');
+      })().catch((e) => { console.error(e); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "wpt webidl ok\n");
+}

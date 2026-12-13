@@ -4,9 +4,18 @@
   const usv = (value) => String(value).toWellFormed();
   const utf8 = (value) => host('buffer', 'encode', String(value), 'utf8');
   const eol = host('osEol');
-  function view(value) {
-    if (ArrayBuffer.isView(value)) return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-    if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Uint8Array(value);
+  function view(value, allowShared = true) {
+    if (ArrayBuffer.isView(value)) {
+      if (!allowShared && value.buffer instanceof SharedArrayBuffer) {
+        throw new TypeError('SharedArrayBuffer is not allowed');
+      }
+      if (value.buffer.detached) return new Uint8Array(0);
+      return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    }
+    if (value instanceof ArrayBuffer) {
+      return value.detached ? new Uint8Array(0) : new Uint8Array(value);
+    }
+    if (allowShared && value instanceof SharedArrayBuffer) return new Uint8Array(value);
     throw new TypeError('Expected a BufferSource');
   }
   function join(parts) {
@@ -35,23 +44,43 @@
     if (value != null && !isObject(value)) throw new TypeError('Expected a dictionary');
     return value ?? {};
   }
-  const names = ['IndexSizeError', 'DOMStringSizeError', 'HierarchyRequestError', 'WrongDocumentError',
-    'InvalidCharacterError', 'NoDataAllowedError', 'NoModificationAllowedError', 'NotFoundError',
+  const names = ['IndexSizeError', '', 'HierarchyRequestError', 'WrongDocumentError',
+    'InvalidCharacterError', '', 'NoModificationAllowedError', 'NotFoundError',
     'NotSupportedError', 'InUseAttributeError', 'InvalidStateError', 'SyntaxError',
-    'InvalidModificationError', 'NamespaceError', 'InvalidAccessError', 'ValidationError',
+    'InvalidModificationError', 'NamespaceError', 'InvalidAccessError', '',
     'TypeMismatchError', 'SecurityError', 'NetworkError', 'AbortError', 'URLMismatchError',
     'QuotaExceededError', 'TimeoutError', 'InvalidNodeTypeError', 'DataCloneError'];
-  class DOMException extends Error {
-    #name;
+  const domExceptionData = new WeakMap();
+  class DOMException {
     constructor(message = '', name = 'Error') {
-      super(message = String(message));
-      this.#name = name = String(name);
-      registerClone(this, () => new DOMException(message, name));
+      const self = Reflect.construct(Error, [], new.target);
+      message = String(message);
+      name = String(name);
+      domExceptionData.set(self, { message, name });
+      registerClone(self, () => new DOMException(message, name));
+      return self;
     }
-    get name() { return this.#name; }
-    get code() { return names.indexOf(this.#name) + 1; }
+    get message() {
+      const data = domExceptionData.get(this);
+      if (!data) throw new TypeError('Illegal invocation');
+      return data.message;
+    }
+    get name() {
+      const data = domExceptionData.get(this);
+      if (!data) throw new TypeError('Illegal invocation');
+      return data.name;
+    }
+    get code() {
+      const data = domExceptionData.get(this);
+      if (!data) throw new TypeError('Illegal invocation');
+      return data.name ? names.indexOf(data.name) + 1 : 0;
+    }
   }
-  Object.defineProperties(DOMException.prototype, { name: { enumerable: true }, code: { enumerable: true } });
+  Object.setPrototypeOf(DOMException.prototype, Error.prototype);
+  Object.defineProperty(DOMException.prototype, Symbol.toStringTag, { value: 'DOMException', configurable: true });
+  Object.defineProperties(DOMException.prototype, {
+    name: { enumerable: true }, message: { enumerable: true }, code: { enumerable: true },
+  });
   const exceptionConstants = [
     'INDEX_SIZE_ERR', 'DOMSTRING_SIZE_ERR', 'HIERARCHY_REQUEST_ERR', 'WRONG_DOCUMENT_ERR',
     'INVALID_CHARACTER_ERR', 'NO_DATA_ALLOWED_ERR', 'NO_MODIFICATION_ALLOWED_ERR', 'NOT_FOUND_ERR',
@@ -79,6 +108,16 @@
     get quota() { return this.#quota; }
     get requested() { return this.#requested; }
   }
+  Object.defineProperty(QuotaExceededError.prototype, Symbol.toStringTag, { value: 'QuotaExceededError', configurable: true });
+  Object.defineProperties(QuotaExceededError.prototype, { quota: { enumerable: true }, requested: { enumerable: true } });
+  let isTrustedOf;
+  const isTrustedDesc = {
+    get: Object.getOwnPropertyDescriptor({
+      get isTrusted() { return isTrustedOf(this); },
+    }, 'isTrusted').get,
+    enumerable: true,
+    configurable: false,
+  };
   class Event {
     #type;
     #target = null;
@@ -99,6 +138,7 @@
       this.#cancelable = Boolean(init?.cancelable);
       this.#composed = Boolean(init?.composed);
       this.#timeStamp = performanceNow();
+      Object.defineProperty(this, 'isTrusted', isTrustedDesc);
     }
     get type() { return this.#type; }
     get bubbles() { return this.#bubbles; }
@@ -106,10 +146,10 @@
     get composed() { return this.#composed; }
     get timeStamp() { return this.#timeStamp; }
     get target() { return this.#target; }
+    get srcElement() { return this.#target; }
     get currentTarget() { return this.#currentTarget; }
     get eventPhase() { return this.#currentTarget === null ? 0 : 2; }
     get defaultPrevented() { return this.#prevented; }
-    get isTrusted() { return this.#trusted; }
     composedPath() { return this.#currentTarget === null ? [] : [this.#currentTarget]; }
     get cancelBubble() { return this.#stopped; }
     set cancelBubble(value) { if (value) this.#stopped = true; }
@@ -133,6 +173,7 @@
       return true;
     }
     static {
+      isTrustedOf = (event) => event.#trusted;
       initEvent = (event, ...args) => event.#initialize(...args);
       dispatchEvent = (event, target, listeners, trusted) => {
         if (event.#currentTarget !== null) throw new DOMException('Event already being dispatched', 'InvalidStateError');
@@ -287,15 +328,19 @@
       const once = Boolean(options?.once);
       const passive = Boolean(options?.passive);
       const signal = options?.signal;
-      if (signal != null && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
+      if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
       const resistStop = Boolean(options?.[kResistStopPropagation]);
       if (signal?.aborted || callback === null) return;
       const listeners = EventTarget.#of(this);
       let records = listeners.get(type);
       if (!records) listeners.set(type, records = []);
       if (records.some((record) => record.callback === callback && record.capture === capture)) return;
-      const remove = () => removeListener(listeners, type, callback, capture);
+      const remove = () => {
+        removeListener(listeners, type, callback, capture);
+        if (type === 'abort' && this instanceof AbortSignal) syncAbortTimerRef(this);
+      };
       records.push({ callback, capture, once, passive, resistStop, off: signal ? onAbort(signal, remove) : null });
+      if (type === 'abort' && this instanceof AbortSignal) syncAbortTimerRef(this);
     }
     removeEventListener(type, callback, options = {}) {
       if (arguments.length < 2) throw new TypeError('Event type and callback are required');
@@ -303,6 +348,7 @@
       callback = listenerCallback(callback);
       const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
       removeListener(EventTarget.#of(this), type, callback, capture);
+      if (type === 'abort' && this instanceof AbortSignal) syncAbortTimerRef(this);
     }
     dispatchEvent(event) {
       if (!(event instanceof Event)) throw new TypeError('Expected an Event');
@@ -312,9 +358,9 @@
   const performanceToken = Symbol();
   class Performance extends EventTarget {
     #timeOrigin;
-    constructor(token) {
+    constructor() {
       super();
-      if (token !== performanceToken) throw new TypeError('Illegal constructor');
+      if (arguments[0] !== performanceToken) throw new TypeError('Illegal constructor');
       this.#timeOrigin = host('timeOrigin');
     }
     get timeOrigin() { return this.#timeOrigin; }
@@ -323,7 +369,6 @@
       return performanceNow();
     }
     toJSON() { return { timeOrigin: this.#timeOrigin }; }
-    get [Symbol.toStringTag]() { return 'Performance'; }
   }
   const performance = new Performance(performanceToken);
   const portToken = Symbol();
@@ -523,6 +568,7 @@
     Object.defineProperty(type.prototype, Symbol.toStringTag, { value: type.name, configurable: true });
   }
   const signalToken = Symbol();
+  let syncAbortTimerRef;
   const dependentSignals = new FinalizationRegistry((remove) => { for (const off of remove) off(); });
   class AbortSignal extends EventTarget {
     #aborted = false;
@@ -530,11 +576,13 @@
     #onabort = null;
     #handler = (event) => this.#onabort?.call(this, event);
     #steps = new Set();
+    #cleanup = null;
     #sources = null;
     #dependents = new Set();
-    constructor(token) {
+    #timer = null;
+    constructor() {
       super();
-      if (token !== signalToken) throw new TypeError('Illegal constructor');
+      if (arguments[0] !== signalToken) throw new TypeError('Illegal constructor');
     }
     get aborted() { return this.#aborted; }
     get reason() { return this.#reason; }
@@ -557,11 +605,14 @@
       const signal = new AbortSignal(signalToken);
       function schedule() {
         const interval = Math.min(delay, 0x7fffffff);
-        timers.setTimeout(() => {
+        const timer = timers.setTimeout(() => {
+          signal.#timer = null;
           delay -= interval;
           if (delay > 0) schedule();
           else abortSignal(signal, new DOMException('The operation timed out', 'TimeoutError'));
-        }, interval).unref();
+        }, interval);
+        signal.#timer = timer;
+        syncAbortTimerRef(signal);
       }
       schedule();
       return signal;
@@ -581,15 +632,18 @@
         const weak = new WeakRef(signal);
         const remove = Array.from(sources, (source) => {
           source.#dependents.add(weak);
-          return () => source.#dependents.delete(weak);
+          return () => {
+            source.#dependents.delete(weak);
+            syncAbortTimerRef(source);
+          };
         });
         const key = {};
         dependentSignals.register(signal, remove, key);
-        onAbort(signal, () => {
+        signal.#cleanup = () => {
           dependentSignals.unregister(key);
           for (const off of remove) off();
           sources.clear();
-        });
+        };
       }
       return signal;
     }
@@ -606,14 +660,38 @@
           affected.#reason = reason;
         }
         for (const affected of pending) {
+          affected.#cleanup?.();
+          affected.#cleanup = null;
           for (const step of affected.#steps) step();
           affected.#steps.clear();
           dispatchTrustedEvent(affected, new Event('abort'));
         }
       };
+      syncAbortTimerRef = (signal) => {
+        const targets = signal.#sources ?? [signal];
+        for (const source of targets) {
+          if (!source.#timer) continue;
+          let active = eventListeners(source, 'abort').length > 0 || source.#steps.size > 0;
+          if (!active) {
+            for (const weak of source.#dependents) {
+              const dep = weak.deref();
+              if (dep && (eventListeners(dep, 'abort').length > 0 || dep.#steps.size > 0)) {
+                active = true;
+                break;
+              }
+            }
+          }
+          if (active) source.#timer.ref();
+          else source.#timer.unref();
+        }
+      };
       onAbort = (signal, step) => {
         signal.#steps.add(step);
-        return () => signal.#steps.delete(step);
+        syncAbortTimerRef(signal);
+        return () => {
+          signal.#steps.delete(step);
+          syncAbortTimerRef(signal);
+        };
       };
     }
   }
@@ -636,9 +714,11 @@
     return text;
   }
   class TextEncoder {
-    get encoding() { return 'utf-8'; }
-    encode(value = '') { return utf8(value); }
+    #brand = true;
+    get encoding() { this.#brand; return 'utf-8'; }
+    encode(value = '') { this.#brand; return utf8(value); }
     encodeInto(value, destination) {
+      this.#brand;
       if (!(destination instanceof Uint8Array)) throw new TypeError('Expected a Uint8Array');
       const [read, written] = host('buffer', 'encodeInto', String(value), destination);
       return { read, written };
@@ -694,7 +774,7 @@
         },
       });
     }
-    get encoding() { return 'utf-8'; }
+    get encoding() { this.#transform; return 'utf-8'; }
     get readable() { return this.#transform.readable; }
     get writable() { return this.#transform.writable; }
   }
@@ -739,18 +819,18 @@
       compressionCleanup.unregister(token);
       id = undefined;
     };
-    const process = (chunk, finish) => {
+    const process = (chunk, finish, controller) => {
       try {
         const [output, ended] = host('zlib', 'process', id, chunk, finish, decompress);
         if (finish) {
           compressionCleanup.unregister(token);
           id = undefined;
         }
+        if (output.byteLength > 0) controller.enqueue(output);
         if (decompress && ended) {
           release();
           throw new TypeError('Junk found after end of compressed data');
         }
-        return output;
       } catch (error) {
         if (finish) {
           compressionCleanup.unregister(token);
@@ -763,14 +843,12 @@
     };
     return new TransformStream({
       transform(chunk, controller) {
-        const input = view(chunk);
+        const input = view(chunk, false);
         if (input.byteLength === 0) return;
-        const output = process(input, false);
-        if (output.byteLength > 0) controller.enqueue(output);
+        process(input, false, controller);
       },
       flush(controller) {
-        const output = process(new Uint8Array(), true);
-        if (output.byteLength > 0) controller.enqueue(output);
+        process(new Uint8Array(), true, controller);
       },
       cancel() {
         release();
@@ -789,8 +867,11 @@
     get readable() { return this.#transform.readable; }
     get writable() { return this.#transform.writable; }
   }
-  for (const ctor of [TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream]) {
+  for (const ctor of [Performance, TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream]) {
     Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: ctor.name, configurable: true });
+    for (const key of Object.keys(Object.getOwnPropertyDescriptors(ctor.prototype))) {
+      if (key !== 'constructor') Object.defineProperty(ctor.prototype, key, { enumerable: true });
+    }
   }
   const transferBuffer = ArrayBuffer.prototype.transfer;
   const emptyTransfer = Object.freeze([]);
@@ -865,6 +946,7 @@
           this.#entries.push([formDecode(equals < 0 ? pair : pair.slice(0, equals)), equals < 0 ? '' : formDecode(pair.slice(equals + 1))]);
         }
       }
+      registerClone(this, rejectClone);
     }
     get size() { return this.#entries.length; }
     append(name, value) {
@@ -1051,29 +1133,51 @@
   for (const name of Object.getOwnPropertyNames(URLPattern.prototype)) {
     if (name !== 'constructor') Object.defineProperty(URLPattern.prototype, name, { enumerable: true });
   }
+  function clampLongLong(value) {
+    const n = Number(value);
+    if (!Number.isFinite(n)) return n === Infinity ? Number.MAX_SAFE_INTEGER : n === -Infinity ? -Number.MAX_SAFE_INTEGER : 0;
+    const f = Math.floor(n), diff = n - f;
+    if (diff < 0.5) return f;
+    if (diff > 0.5) return f + 1;
+    return f % 2 === 0 ? f : f + 1;
+  }
   let copyBlobData;
   class Blob {
     #bytes;
     #type;
     constructor(parts = [], options = {}) {
-      const option = options?.endings;
+      if (!isObject(parts)) throw new TypeError('Expected an iterable');
+      const iterator = parts[Symbol.iterator];
+      if (typeof iterator !== 'function') throw new TypeError('Expected an iterable');
+      const raw = [];
+      for (const part of { [Symbol.iterator]: () => Reflect.apply(iterator, parts, []) }) {
+        if (part instanceof Blob) raw.push(part.#bytes);
+        else if (ArrayBuffer.isView(part) || part instanceof ArrayBuffer) raw.push(view(part));
+        else raw.push(usv(part));
+      }
+      options = dictionary(options);
+      const option = options.endings;
       const endings = option === undefined ? 'transparent' : String(option);
       if (endings !== 'native' && endings !== 'transparent') {
         throw new TypeError('Invalid Blob endings');
       }
-      this.#bytes = join(Array.from(parts, (part) => {
-        if (part instanceof Blob) return part.#bytes;
-        if (ArrayBuffer.isView(part) || part instanceof ArrayBuffer) return view(part);
-        const text = usv(part);
-        return utf8(endings === 'native' ? text.replace(/\r\n?|\n/g, eol) : text);
-      }));
-      const type = String(options?.type ?? '');
+      this.#bytes = join(raw.map((item) => typeof item === 'string'
+        ? utf8(endings === 'native' ? item.replace(/\r\n?|\n/g, eol) : item) : item));
+      const rawType = options.type;
+      const type = rawType === undefined ? '' : String(rawType);
       this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase();
       registerClone(this, () => copyBlobData(this, new Blob()));
     }
     get size() { return this.#bytes.length; }
     get type() { return this.#type; }
-    slice(start = 0, end = this.size, type = '') { return new Blob([this.#bytes.subarray(start, end)], { type }); }
+    slice(start = 0, end = this.size, type = '') {
+      const size = this.#bytes.length;
+      const from = start === undefined ? 0 : clampLongLong(start);
+      const to = end === undefined ? size : clampLongLong(end);
+      const relStart = from < 0 ? Math.max(size + from, 0) : Math.min(from, size);
+      const relEnd = to < 0 ? Math.max(size + to, 0) : Math.min(to, size);
+      return new Blob([this.#bytes.subarray(relStart, Math.max(relStart, relEnd))], { type });
+    }
     async bytes() { return this.#bytes.slice(); }
     async arrayBuffer() { return (await this.bytes()).buffer; }
     async text() { return new TextDecoder().decode(this.#bytes); }
@@ -1082,6 +1186,9 @@
         if (this.#bytes.length) controller.enqueue(this.#bytes.slice());
         controller.close();
       } });
+    }
+    textStream() {
+      return this.stream().pipeThrough(new TextDecoderStream());
     }
     static {
       blobBytes = (blob) => blob.#bytes.slice();
@@ -1104,6 +1211,12 @@
     }
     get name() { return this.#name; }
     get lastModified() { return this.#lastModified; }
+  }
+  for (const ctor of [Blob, File]) {
+    Object.defineProperty(ctor.prototype, Symbol.toStringTag, { value: ctor.name, configurable: true });
+    for (const key of Object.keys(Object.getOwnPropertyDescriptors(ctor.prototype))) {
+      if (key !== 'constructor') Object.defineProperty(ctor.prototype, key, { enumerable: true });
+    }
   }
   class FormData {
     #entries = [];

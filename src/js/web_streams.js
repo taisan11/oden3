@@ -315,7 +315,7 @@
       try { return read(readerStream(this, 'default')); }
       catch (error) { return Promise.reject(error); }
     }
-    cancel(reason) {
+    cancel(reason = undefined) {
       try { return cancelReadable(readerStream(this, 'default'), reason); }
       catch (error) { return Promise.reject(error); }
     }
@@ -332,7 +332,7 @@
       try { return readBYOB(this, view, options); }
       catch (error) { return Promise.reject(error); }
     }
-    cancel(reason) {
+    cancel(reason = undefined) {
       try { return cancelReadable(readerStream(this, 'byob'), reason); }
       catch (error) { return Promise.reject(error); }
     }
@@ -356,9 +356,9 @@
   }
 
   class ReadableStreamDefaultController {
-    constructor(token) { if (token !== secret) throw new TypeError('Illegal constructor'); }
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
     get desiredSize() { return readableDesired(slots(controllerSlots, this, 'default')); }
-    enqueue(chunk) {
+    enqueue(chunk = undefined) {
       const s = slots(controllerSlots, this, 'default');
       checkEnqueue(s);
       if (s.pending.length) resolveRead(s.pending.shift(), chunk, false);
@@ -374,11 +374,11 @@
       s.closing = true;
       if (!s.queue.length) closeReadable(s);
     }
-    error(error) { errorReadable(slots(controllerSlots, this, 'default'), error); }
+    error(error = undefined) { errorReadable(slots(controllerSlots, this, 'default'), error); }
   }
 
   class ReadableByteStreamController {
-    constructor(token) { if (token !== secret) throw new TypeError('Illegal constructor'); }
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
     get desiredSize() { return readableDesired(slots(controllerSlots, this, 'bytes')); }
     get byobRequest() {
       const s = slots(controllerSlots, this, 'bytes');
@@ -419,7 +419,7 @@
       s.closing = true;
       finishBytes(s, true);
     }
-    error(error) { errorReadable(slots(controllerSlots, this, 'bytes'), error); }
+    error(error = undefined) { errorReadable(slots(controllerSlots, this, 'bytes'), error); }
   }
 
   function respond(s, buffer, written) {
@@ -457,7 +457,7 @@
   }
 
   class ReadableStreamBYOBRequest {
-    constructor(token) { if (token !== secret) throw new TypeError('Illegal constructor'); }
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
     get view() { return slots(requestSlots, this).view; }
     respond(bytesWritten) {
       if (arguments.length === 0) throw new TypeError('bytesWritten is required');
@@ -507,7 +507,7 @@
       startStream(start, controller, () => { s.started = true; pull(s); }, (error) => errorReadable(s, error));
     }
     get locked() { return !!slots(readableSlots, this).reader; }
-    cancel(reason) {
+    cancel(reason = undefined) {
       try {
         const s = slots(readableSlots, this);
         if (s.reader) throw new TypeError('Stream is locked');
@@ -864,7 +864,7 @@
       catch (error) { return Promise.reject(error); }
     }
     get desiredSize() { return writableDesired(writerStream(this)); }
-    write(chunk) {
+    write(chunk = undefined) {
       const job = Promise.withResolvers();
       write(this, chunk, job);
       return job.promise;
@@ -873,7 +873,7 @@
       try { return closeWritable(writerStream(this)); }
       catch (error) { return Promise.reject(error); }
     }
-    abort(reason) {
+    abort(reason = undefined) {
       try { return abortWritable(writerStream(this), reason); }
       catch (error) { return Promise.reject(error); }
     }
@@ -891,9 +891,9 @@
   }
 
   class WritableStreamDefaultController {
-    constructor(token) { if (token !== secret) throw new TypeError('Illegal constructor'); }
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
     get signal() { return slots(controllerSlots, this, 'writable').abortController.signal; }
-    error(error) { errorWritable(slots(controllerSlots, this, 'writable'), error); }
+    error(error = undefined) { errorWritable(slots(controllerSlots, this, 'writable'), error); }
   }
 
   class WritableStream {
@@ -928,7 +928,7 @@
         return closeWritable(s);
       } catch (error) { return Promise.reject(error); }
     }
-    abort(reason) {
+    abort(reason = undefined) {
       try {
         const s = slots(writableSlots, this);
         if (s.writer) throw new TypeError('Stream is locked');
@@ -1060,9 +1060,9 @@
   }
 
   class TransformStreamDefaultController {
-    constructor(token) { if (token !== secret) throw new TypeError('Illegal constructor'); }
+    constructor() { if (arguments[0] !== secret) throw new TypeError('Illegal constructor'); }
     get desiredSize() { return slots(controllerSlots, this, 'transform').readController.desiredSize; }
-    enqueue(chunk) {
+    enqueue(chunk = undefined) {
       const t = slots(controllerSlots, this, 'transform');
       const r = controllerSlots.get(t.readController);
       checkEnqueue(r);
@@ -1070,7 +1070,7 @@
       catch (error) { errorTransform(t, error); throw r.error; }
       if (!r.pending.length && !(readableDesired(r) > 0)) setTransformPressure(t, true);
     }
-    error(error) { errorTransform(slots(controllerSlots, this, 'transform'), error); }
+    error(error = undefined) { errorTransform(slots(controllerSlots, this, 'transform'), error); }
     terminate() {
       const t = slots(controllerSlots, this, 'transform');
       const r = controllerSlots.get(t.readController);
@@ -1148,30 +1148,29 @@
     get writable() { return slots(transformSlots, this).writable; }
   }
 
-  const marks = new WeakMap();
-  function setMark(object, options) {
+  const byteMarks = new WeakMap();
+  const countMarks = new WeakMap();
+  function setMark(map, object, options) {
     if (options === undefined) throw new TypeError('A strategy is required');
     const mark = dictionary(options, 'strategy').highWaterMark;
     if (mark === undefined) throw new TypeError('highWaterMark is required');
-    marks.set(object, +mark);
+    map.set(object, +mark);
+  }
+  function getMark(map, object) {
+    if (!map.has(object)) throw new TypeError('Invalid strategy receiver');
+    return map.get(object);
   }
   const byteLength = { size(chunk) { return chunk.byteLength; } }.size;
   const count = { size() { return 1; } }.size;
   class ByteLengthQueuingStrategy {
-    constructor(options) { setMark(this, options); }
-    get highWaterMark() {
-      if (!marks.has(this)) throw new TypeError('Invalid strategy receiver');
-      return marks.get(this);
-    }
-    get size() { return byteLength; }
+    constructor(options) { setMark(byteMarks, this, options); }
+    get highWaterMark() { return getMark(byteMarks, this); }
+    get size() { getMark(byteMarks, this); return byteLength; }
   }
   class CountQueuingStrategy {
-    constructor(options) { setMark(this, options); }
-    get highWaterMark() {
-      if (!marks.has(this)) throw new TypeError('Invalid strategy receiver');
-      return marks.get(this);
-    }
-    get size() { return count; }
+    constructor(options) { setMark(countMarks, this, options); }
+    get highWaterMark() { return getMark(countMarks, this); }
+    get size() { getMark(countMarks, this); return count; }
   }
 
   Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, {

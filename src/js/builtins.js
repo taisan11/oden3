@@ -82,6 +82,7 @@
   let bindSearchParams;
   const urlParts = Symbol();
   const urlString = (value) => `${value}`;
+  const rejectUrlClone = () => { throw new globalThis.DOMException('URL cannot be cloned', 'DataCloneError'); };
   class URL {
     #parts;
     #searchParams;
@@ -89,10 +90,12 @@
     constructor(input, base = undefined) {
       if (base === urlParts) {
         this.#parts = input;
+        host('web', 'registerClone', this, rejectUrlClone);
         return;
       }
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
       this.#parts = URL.#parse(input, base);
+      host('web', 'registerClone', this, rejectUrlClone);
     }
     static canParse(input, base = undefined) {
       if (arguments.length === 0) throw Object.assign(new TypeError('The "url" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
@@ -2240,7 +2243,7 @@
     if (end) clocks.delete(label);
     print(process.stdout, label + ': ' + elapsed.toFixed(3) + 'ms' + (args.length ? ' ' + format(...args) : ''));
   }
-  function table(data, properties) {
+  function table(data = undefined, properties = undefined) {
     if (data === null || typeof data !== 'object') return log(data);
     const entries = data instanceof Map ? [...data].map(([key, value], index) => [index, { Key: key, Values: value }])
       : data instanceof Set ? [...data].map((value, index) => [index, { Values: value }]) : Object.entries(data);
@@ -2261,7 +2264,7 @@
   const console = {
     __proto__: {},
     log, info: log, debug: log, error, warn: error, dirxml: log, table,
-    assert(condition, ...args) {
+    assert(condition = false, ...args) {
       if (condition) return;
       if (typeof args[0] === 'string') error('Assertion failed: ' + args[0], ...args.slice(1));
       else if (args.length) error('Assertion failed:', ...args);
@@ -2283,7 +2286,7 @@
       } catch {}
       print(process.stderr, text);
     },
-    dir(value, options) { print(process.stdout, inspect(value, options)); },
+    dir(value = undefined, options = undefined) { print(process.stdout, inspect(value, options)); },
     count(label = 'default') {
       label = String(label);
       const count = (counts.get(label) ?? 0) + 1;
