@@ -228,6 +228,50 @@ async function read(stream) {
 }
 
 #[test]
+fn http2_compatibility_upload_ends_when_stream_is_destroyed() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const h2 = require('node:http2');
+const timeout = setTimeout(() => { throw new Error('HTTP/2 upload abort timed out'); }, 5000);
+let started, finished;
+const reading = new Promise(resolve => { started = resolve; });
+const handled = new Promise(resolve => { finished = resolve; });
+const server = h2.createServer(async (req) => {
+  const closed = once(req, 'close');
+  let aborted = 0;
+  req.on('aborted', () => { aborted++; });
+  try {
+    for await (const chunk of req) started();
+    assert.fail('Incomplete upload ended normally');
+  } catch (err) {
+    assert.equal(err.code, 'ERR_STREAM_PREMATURE_CLOSE');
+  }
+  await closed;
+  assert.equal(aborted, 1);
+  assert.equal(req.complete, false);
+  finished();
+});
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = h2.connect('http://127.0.0.1:' + server.address().port);
+  const upload = client.request({ ':method': 'POST' });
+  upload.write('partial');
+  await reading;
+  client.destroy();
+  await handled;
+  await new Promise(resolve => server.close(resolve));
+  clearTimeout(timeout);
+  console.log('HTTP/2 upload aborted');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output).trim(), "HTTP/2 upload aborted");
+}
+
+#[test]
 fn http2_secure_compatibility_handler_negotiates_alpn() {
     let output = tls_fixture().check(r#"
 const assert = require('node:assert/strict');

@@ -1352,7 +1352,14 @@
       stream.on('readable', () => this._pull());
       stream.on('end', () => { this.complete = true; this.push(null); });
       stream.on('trailers', (trailers, _, raw) => { this.trailers = trailers; this.rawTrailers = raw; });
-      stream.on('aborted', () => { this.aborted = true; this.emit('aborted'); this.destroy(); });
+      const abort = () => {
+        if (this.complete || this.aborted) return;
+        this.aborted = true;
+        this.emit('aborted');
+        this.destroy();
+      };
+      stream.on('aborted', abort);
+      stream.on('close', abort);
     }
 
     _pull() {
