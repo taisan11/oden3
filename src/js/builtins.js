@@ -1546,9 +1546,185 @@
     }
     return text;
   }
+  function parseArgs(config = {}) {
+    const check = (name, value, type) => {
+      const valid = type === 'Array' ? Array.isArray(value) :
+        type === 'object' ? value !== null && typeof value === type && !Array.isArray(value) : typeof value === type;
+      if (!valid) throw Object.assign(new TypeError('The "' + name + '" property must be ' +
+        (type === 'Array' ? 'an instance of Array' : 'of type ' + type) + '. Received ' + describeReceived(value)),
+      { code: 'ERR_INVALID_ARG_TYPE' });
+    };
+    check('config', config, 'object');
+    const args = config.args ?? process.argv.slice(2);
+    const options = config.options ?? {};
+    const strict = config.strict ?? true;
+    const allowPositionals = config.allowPositionals ?? !strict;
+    const allowNegative = config.allowNegative ?? false;
+    const wantTokens = config.tokens ?? false;
+    check('args', args, 'Array');
+    check('options', options, 'object');
+    for (const [name, value] of Object.entries({ strict, allowPositionals, allowNegative, tokens: wantTokens })) {
+      check(name, value, 'boolean');
+    }
+    const values = Object.create(null), positionals = [], tokens = [];
+    const defs = new Map(), shorts = new Map();
+    for (const [name, option] of Object.entries(options)) {
+      const prefix = 'options.' + name;
+      check(prefix, option, 'object');
+      const { type, short, multiple, default: initial } = option;
+      if (type !== 'boolean' && type !== 'string') {
+        throw Object.assign(new TypeError('The "' + prefix + '.type" property must be "string" or "boolean"'),
+          { code: 'ERR_INVALID_ARG_TYPE' });
+      }
+      if (short !== undefined) {
+        check(prefix + '.short', short, 'string');
+        if (short.length !== 1) throw Object.assign(new TypeError('The "' + prefix + '.short" property must be a single character'),
+          { code: 'ERR_INVALID_ARG_VALUE' });
+        if (!shorts.has(short)) shorts.set(short, name);
+      }
+      if (multiple !== undefined) check(prefix + '.multiple', multiple, 'boolean');
+      if (initial !== undefined) {
+        if (multiple) {
+          check(prefix + '.default', initial, 'Array');
+          initial.forEach((value, index) => check(prefix + '.default[' + index + ']', value, type));
+        } else check(prefix + '.default', initial, type);
+      }
+      defs.set(name, { type, short, multiple, initial });
+    }
+    const fail = (code, message) => { throw Object.assign(new TypeError(message), { code: 'ERR_PARSE_ARGS_' + code }); };
+    const positional = (value, index) => {
+      if (!allowPositionals) fail('UNEXPECTED_POSITIONAL', "Unexpected argument '" + value + "'. This command does not take positional arguments");
+      positionals.push(value);
+      if (wantTokens) tokens.push({ kind: 'positional', index, value });
+    };
+    let terminated = false;
+    let i = 0;
+    const option = (name, rawName, index, input, inlineValue) => {
+      const negative = allowNegative && rawName.startsWith('--no-') && (strict || input === undefined) &&
+        defs.get(name.slice(3))?.type === 'boolean';
+      if (negative) name = name.slice(3);
+      const def = defs.get(name);
+      if (input === undefined && def?.type === 'string' && i + 1 < args.length) {
+        input = args[++i];
+        check('args[' + i + ']', input, 'string');
+        inlineValue = false;
+      }
+      if (strict) {
+        if (!def) fail('UNKNOWN_OPTION', "Unknown option '" + rawName + "'" +
+          (allowPositionals ? ". To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- " + rawName + "'" : ''));
+        if (def.type === 'boolean' && input !== undefined) fail('INVALID_OPTION_VALUE', "Option '--" + name + "' does not take an argument");
+        if (def.type === 'string' && input === undefined) fail('INVALID_OPTION_VALUE', "Option '" + rawName + " <value>' argument missing");
+        if (def.type === 'string' && inlineValue === false && input.length > 1 && input.startsWith('-')) {
+          fail('INVALID_OPTION_VALUE', "Option '" + rawName + "' argument is ambiguous.\nDid you forget to specify the option argument for '" +
+            rawName + "'?\nTo specify an option argument starting with a dash use '--" + name + "=-XYZ'" +
+            (def.short ? " or '-" + def.short + "-XYZ'." : '.'));
+        }
+      }
+      if (wantTokens) tokens.push({ kind: 'option', name, rawName, index, value: input, inlineValue });
+      if (name === '__proto__') return;
+      const value = input ?? !negative;
+      if (def?.multiple) (values[name] ??= []).push(value);
+      else values[name] = value;
+    };
+    for (; i < args.length; i++) {
+      const arg = args[i], index = i;
+      check('args[' + index + ']', arg, 'string');
+      if (terminated || arg.length < 2 || !arg.startsWith('-')) positional(arg, index);
+      else if (arg === '--') {
+        terminated = true;
+        if (wantTokens) tokens.push({ kind: 'option-terminator', index });
+      } else if (arg.startsWith('--')) {
+        const equal = arg.indexOf('=', 2);
+        if (equal === -1) option(arg.slice(2), arg, index);
+        else option(arg.slice(2, equal), arg.slice(0, equal), index, arg.slice(equal + 1), true);
+      } else {
+        for (let j = 1; j < arg.length; j++) {
+          const short = arg[j], name = shorts.get(short) ?? short;
+          const takesValue = defs.get(name)?.type === 'string';
+          const inline = takesValue && j + 1 < arg.length;
+          option(name, '-' + short, index, inline ? arg.slice(j + 1) : undefined, inline ? true : undefined);
+          if (takesValue) break;
+        }
+      }
+    }
+    for (const [name, def] of defs) {
+      if (name !== '__proto__' && !Object.hasOwn(values, name) && def.initial !== undefined) values[name] = def.initial;
+    }
+    return wantTokens ? { values, positionals, tokens } : { values, positionals };
+  }
+
+  const debugLoggers = new Map();
+  let debugPattern;
+  function debuglog(section, callback) {
+    section = section.toUpperCase();
+    let logger;
+    const checkEnabled = () => {
+      debugPattern ??= new RegExp('^(?:' + (process.env.NODE_DEBUG ?? '').split(',')
+        .map((part) => part.replace(/[|\\{}()[\]^$+?.]/g, '\\$&').replaceAll('*', '.*')).join('|') + ')$', 'i');
+      return section !== '' && debugPattern.test(section);
+    };
+    function debug(...args) {
+      if (!logger) {
+        logger = debugLoggers.get(section);
+        if (!logger) {
+          logger = checkEnabled() ? (...values) => process.stderr.write(section + ' ' + process.pid + ': ' + format(...values) + '\n')
+            : () => {};
+          debugLoggers.set(section, logger);
+        }
+        if (typeof callback === 'function') callback(logger);
+      }
+      logger(...args);
+    }
+    Object.defineProperty(debug, 'enabled', { get: checkEnabled, enumerable: true });
+    return debug;
+  }
+  const types = Object.fromEntries([
+    'isAnyArrayBuffer',
+    'isArrayBuffer',
+    'isArrayBufferView',
+    'isArgumentsObject',
+    'isAsyncFunction',
+    'isBigInt64Array',
+    'isBigIntObject',
+    'isBigUint64Array',
+    'isBooleanObject',
+    'isBoxedPrimitive',
+    'isDataView',
+    'isDate',
+    'isFloat16Array',
+    'isFloat32Array',
+    'isFloat64Array',
+    'isGeneratorFunction',
+    'isGeneratorObject',
+    'isInt8Array',
+    'isInt16Array',
+    'isInt32Array',
+    'isMap',
+    'isMapIterator',
+    'isModuleNamespaceObject',
+    'isNativeError',
+    'isNumberObject',
+    'isPromise',
+    'isProxy',
+    'isRegExp',
+    'isSet',
+    'isSetIterator',
+    'isSharedArrayBuffer',
+    'isStringObject',
+    'isSymbolObject',
+    'isTypedArray',
+    'isUint8Array',
+    'isUint8ClampedArray',
+    'isUint16Array',
+    'isUint32Array',
+    'isWeakMap',
+    'isWeakSet',
+    'isExternal',
+  ].map((name) => [name, (value) => host('utilType', name, value)]));
   const util = {
     format, formatWithOptions, inspect, isDeepStrictEqual: (a, b) => deepStrict(a, b),
-    types: { isAnyArrayBuffer: (value) => host('isAnyArrayBuffer', value) },
+    types, debuglog, debug: debuglog, parseArgs,
+    toUSVString: (value) => `${value}`.toWellFormed(),
     parseEnv(text) {
       if (typeof text !== 'string') throw invalidArgumentValue('content', 'of type string', text);
       return host('parseEnv', text);
@@ -1893,10 +2069,42 @@
     const callback = target?.[Symbol.for('nodejs.' + method)] || target?.[method];
     if (typeof callback === 'function') Reflect.apply(callback, target, []);
   }
+  function cpuUsage(prevValue) {
+    let previousUser = 0, previousSystem = 0;
+    if (prevValue !== undefined) {
+      if (prevValue === null || typeof prevValue !== 'object') throw invalidArgumentValue('prevValue', 'of type object', prevValue);
+      const read = (key) => {
+        const value = prevValue[key];
+        const name = 'prevValue.' + key;
+        if (typeof value !== 'number') throw Object.assign(new TypeError('The "' + name +
+          '" property must be of type number. Received ' + describeReceived(value)), { code: 'ERR_INVALID_ARG_TYPE' });
+        if (!(value >= 0 && value <= Number.MAX_SAFE_INTEGER)) {
+          throw Object.assign(new RangeError("The property '" + name + "' is invalid. Received " + value),
+            { code: 'ERR_INVALID_ARG_VALUE' });
+        }
+        return value;
+      };
+      previousUser = read('user');
+      previousSystem = read('system');
+    }
+    const [user, system] = host('cpuUsage');
+    return { user: user - previousUser, system: system - previousSystem };
+  }
+  const nodeVersion = host('processVersion');
+  const nodeRelease = 'https://nodejs.org/download/release/v' + nodeVersion + '/node-v' + nodeVersion;
   const process = Object.assign(new Process(), {
     argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
-    version: 'v' + host('processVersion'), versions: { node: host('processVersion') },
+    version: 'v' + nodeVersion, versions: { node: nodeVersion },
+    release: {
+      name: 'node', lts: 'Jod',
+      sourceUrl: nodeRelease + '.tar.gz', headersUrl: nodeRelease + '-headers.tar.gz',
+    },
+    features: { inspector: false, debug: false, uv: false, ipv6: true,
+      tls_alpn: true, tls_sni: true, tls_ocsp: false, tls: true, openssl_is_boringssl: false,
+      cached_builtins: false, require_module: false, typescript: false },
+    cpuUsage, availableMemory: () => host('memory', 'available'),
+    constrainedMemory: () => host('memory', 'constrained'),
     kill(pid, signal) {
       if (!Number.isInteger(pid) || pid <= 0 || pid > 0x7fffffff) {
         throw invalidArgumentValue('pid', 'a positive process ID', pid);
@@ -2055,6 +2263,15 @@
     timeEnd(label = 'default') { timeLog(label, true, []); },
   };
   Object.defineProperty(console, Symbol.toStringTag, { value: 'console', configurable: true });
+  const priority = Object.assign(Object.create(null), {
+    PRIORITY_LOW: 19, PRIORITY_BELOW_NORMAL: 10, PRIORITY_NORMAL: 0,
+    PRIORITY_ABOVE_NORMAL: -7, PRIORITY_HIGH: -14, PRIORITY_HIGHEST: -20,
+  });
+  function osInteger(name, value, minimum, maximum) {
+    bufferInteger(value, name);
+    if (value < minimum || value > maximum) throw bufferRange(name, '>= ' + minimum + ' && <= ' + maximum, value);
+    return value;
+  }
   const os = {
     platform: () => platform, arch: () => process.arch,
     hostname: () => host('hostname'), homedir: () => host('home'), tmpdir: () => host('tmpdir'),
@@ -2063,6 +2280,14 @@
     availableParallelism: () => host('parallelism'),
     networkInterfaces: () => host('networkInterfaces'),
     endianness: () => host('endianness'),
+    freemem: () => host('memory', 'free'), totalmem: () => host('memory', 'total'),
+    constants: Object.assign(Object.create(null), { priority }),
+    getPriority(pid = 0) { return host('priority', osInteger('pid', pid, -(2 ** 31), 2 ** 31 - 1)); },
+    setPriority(pid, priority) {
+      if (priority === undefined) { priority = pid; pid = 0; }
+      host('priority', osInteger('pid', pid, -(2 ** 31), 2 ** 31 - 1),
+        osInteger('priority', priority, -20, 19));
+    },
   };
   Object.defineProperty(os, 'EOL', { value: host('osEol'), enumerable: true, configurable: true });
   const kStringMaxLength = host('buffer', 'maxStringLength');
@@ -2071,7 +2296,7 @@
     console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
     querystring, url, tty, readline, perf_hooks: {},
     v8: { startupSnapshot: { isBuildingSnapshot: () => false } },
-    events: EventEmitter, util, os, buffer: {
+    events: EventEmitter, util, 'util/types': types, os, buffer: {
       Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,
       isAscii: input => checkBufferEncoding('isAscii', input),
       isUtf8: input => checkBufferEncoding('isUtf8', input),

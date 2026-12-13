@@ -943,6 +943,207 @@ assert.equal(moduleObject.exports.answer, 42);
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn native_addon_values_callbacks_and_errors() {
+    let fixture = Fixture::new();
+    fixture.write("addon.c", include_str!("fixtures/node-api-addon.c"));
+    fixture.write(
+        "static.c",
+        r#"
+typedef void *(*register_fn)(void *, void *);
+typedef struct {
+    int version;
+    unsigned int flags;
+    const char *filename;
+    register_fn register_module;
+    const char *name;
+    void *private;
+    void *reserved[4];
+} module_t;
+extern void napi_module_register(const module_t *);
+static void *init(void *env, void *exports) { return exports; }
+static const module_t module = {1, 0, 0, init, "legacy", 0, {0}};
+__attribute__((constructor)) static void register_module(void) { napi_module_register(&module); }
+"#,
+    );
+    fixture.write("unregistered.c", "int not_an_addon(void) { return 0; }");
+    for (c, addon) in [
+        ("addon.c", "addon.node"),
+        ("static.c", "static.node"),
+        ("unregistered.c", "unregistered.node"),
+    ] {
+        let compiled = Command::new("cc")
+            .current_dir(&fixture.0)
+            .args(["-shared", "-fPIC", c, "-o", addon])
+            .output()
+            .unwrap();
+        assert!(compiled.status.success(), "{}", stderr(&compiled));
+    }
+    fixture.write(
+        "main.mjs",
+        r#"
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+const require = createRequire(import.meta.url);
+const addon = require('./addon.node');
+assert.equal(addon.major, Number(process.versions.node.split('.')[0]));
+assert.equal(addon.empty.byteLength, 0);
+assert.equal(addon.invoke(), undefined);
+assert.equal(addon.invoke(() => addon.invoke(() => 13)), 13);
+const error = { test: true };
+assert.throws(() => addon.raise(error), (caught) => caught === error);
+assert.equal(addon.invoke(() => addon.raise(error)), undefined);
+assert.equal(new addon.Native().read(), 17);
+assert.equal(Buffer.isBuffer(addon.buffer), true);
+assert.equal(addon.buffer.toString(), 'abc');
+addon.array[0] = 123;
+assert.equal(addon.view.getUint16(0, true), 123);
+assert.equal(await addon.promise, 42);
+const exports = { existing: 55 };
+const module = { exports };
+process.dlopen(module, './static.node');
+assert.equal(module.exports, exports);
+assert.deepEqual(require('./static.node'), {});
+assert.throws(() => require('./unregistered.node'), { code: 'ERR_DLOPEN_FAILED' });
+assert.throws(() => process.dlopen({ exports: undefined }, './addon.node'), { code: 'ERR_DLOPEN_FAILED' });
+"#,
+    );
+    let output = fixture.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn diagnostics_and_util_compatibility() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+import assert from 'node:assert/strict';
+import diagnostics, { channel, tracingChannel } from 'node:diagnostics_channel';
+import types, { isMap } from 'util/types';
+import { debug, debuglog, parseArgs, toUSVString, types as utilTypes } from 'node:util';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { builtinModules, createRequire, isBuiltin } from 'node:module';
+const require = createRequire(import.meta.url);
+for (const name of ['diagnostics_channel', 'util/types']) {
+  assert.ok(isBuiltin('node:' + name));
+  assert.ok(builtinModules.includes(name));
+}
+assert.equal(diagnostics, require('diagnostics_channel'));
+assert.equal(types, utilTypes);
+assert.equal(types, require('util/types'));
+assert.equal(isMap(new Map()), true);
+assert.equal(isMap(Object.create(Map.prototype)), false);
+const name = Symbol('test'), c = channel(name);
+assert.equal(c, channel(name));
+assert.equal(c, new diagnostics.Channel(name));
+assert.equal(diagnostics.hasSubscribers(name), false);
+assert.equal(c.unsubscribe(() => {}), false);
+assert.throws(() => channel(1), { code: 'ERR_INVALID_ARG_TYPE' });
+assert.throws(() => c.subscribe(null), { code: 'ERR_INVALID_ARG_TYPE' });
+const messages = [];
+const listener = (value, publishedName) => messages.push([value, publishedName]);
+diagnostics.subscribe(name, listener);
+c.publish(42);
+assert.equal(diagnostics.unsubscribe(name, listener), true);
+c.publish(0);
+assert.deepEqual(messages, [[42, name]]);
+const storage = new AsyncLocalStorage(), tracing = tracingChannel('work'), stages = [];
+tracing.start.bindStore(storage, (ctx) => ctx.input);
+tracing.subscribe({ start: () => stages.push('start'), end: () => stages.push('end'),
+  asyncStart: () => stages.push('asyncStart'), asyncEnd: () => stages.push('asyncEnd'),
+  error: (ctx) => stages.push(ctx.error.message) });
+assert.equal(await tracing.tracePromise(async () => storage.getStore() * 2, { input: 4 }), 8);
+assert.throws(() => tracing.traceSync(() => { throw Error('boom'); }), /boom/);
+assert.deepEqual(stages, ['start', 'end', 'asyncStart', 'asyncEnd', 'start', 'boom', 'end']);
+assert.equal(debug, debuglog);
+process.env.NODE_DEBUG = 'test*,OTHER';
+let received;
+const log = debuglog('TESTER', (fn) => { received = fn; });
+assert.equal(log.enabled, true);
+assert.equal(debuglog('silent').enabled, false);
+log('test %d', 7);
+assert.equal(typeof received, 'function');
+assert.equal(toUSVString('\ud800x\ud83d\ude00'), '�x😀');
+assert.equal(toUSVString(''), '');
+assert.throws(() => toUSVString(Symbol()), TypeError);
+const parsed = parseArgs({
+  args: ['-vnfirst', '--name', 'second', '--no-verbose', '--', '-literal'],
+  options: { name: { type: 'string', short: 'n', multiple: true },
+    verbose: { type: 'boolean', short: 'v' }, fallback: { type: 'string', default: 'default' } },
+  tokens: true, allowNegative: true, allowPositionals: true,
+});
+assert.equal(Object.getPrototypeOf(parsed.values), null);
+assert.deepEqual({ ...parsed.values }, { name: ['first', 'second'], verbose: false, fallback: 'default' });
+assert.deepEqual(parsed.positionals, ['-literal']);
+assert.deepEqual(parsed.tokens[1], { kind: 'option', index: 0, name: 'name', rawName: '-n',
+  value: 'first', inlineValue: true });
+assert.deepEqual(parseArgs({ args: [], tokens: true }).tokens, []);
+assert.throws(() => parseArgs({ args: ['--unknown'] }), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
+assert.throws(() => parseArgs({ args: ['--name', '--other'], options: { name: { type: 'string' } } }),
+  { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });
+"#,
+    );
+    let output = fixture.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(stderr(&output).contains(": test 7"));
+}
+
+#[test]
+fn process_os_resources_and_blob_urls() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+import assert from 'node:assert/strict';
+import os from 'node:os';
+import { resolveObjectURL } from 'node:buffer';
+const previous = process.cpuUsage();
+const delta = process.cpuUsage(previous);
+assert.ok(delta.user >= 0 && delta.system >= 0);
+assert.throws(() => process.cpuUsage(null), { code: 'ERR_INVALID_ARG_TYPE' });
+assert.throws(() => process.cpuUsage({ user: -1, system: 0 }), { code: 'ERR_INVALID_ARG_VALUE' });
+assert.equal(process.release.name, 'node');
+assert.equal(process.release.lts, 'Jod');
+assert.ok(process.release.headersUrl.includes(process.version));
+assert.equal(Object.getPrototypeOf(process.features), Object.prototype);
+assert.equal(typeof process.features.tls, 'boolean');
+assert.ok(os.totalmem() > 0 && os.freemem() <= os.totalmem());
+assert.ok(process.availableMemory() >= 0 && process.availableMemory() <= os.totalmem());
+assert.ok(process.constrainedMemory() >= 0);
+assert.equal(os.constants.priority.PRIORITY_NORMAL, 0);
+assert.equal(os.constants.priority.PRIORITY_HIGHEST, -20);
+if (process.platform !== 'win32') {
+  const current = os.getPriority();
+  assert.equal(os.getPriority(process.pid), current);
+  os.setPriority(current);
+  assert.equal(os.getPriority(), current);
+  assert.throws(() => os.setPriority(20), { code: 'ERR_OUT_OF_RANGE' });
+  assert.throws(() => os.getPriority('pid'), { code: 'ERR_INVALID_ARG_TYPE' });
+  assert.throws(() => os.getPriority(-1), (error) => error.name === 'SystemError' &&
+    error.code === 'ERR_SYSTEM_ERROR' && error.info?.syscall === 'uv_os_getpriority' &&
+    error.info.code === 'ESRCH');
+}
+const blob = new Blob(['oden'], { type: 'text/plain' });
+const id = URL.createObjectURL(blob);
+assert.match(id, /^blob:nodedata:/);
+assert.equal(resolveObjectURL(id), blob);
+const response = await fetch(id);
+assert.equal(response.headers.get('content-type'), 'text/plain');
+assert.equal(await response.text(), 'oden');
+URL.revokeObjectURL(id);
+URL.revokeObjectURL(id);
+assert.equal(resolveObjectURL(id), undefined);
+await assert.rejects(fetch(id), TypeError);
+assert.throws(() => URL.createObjectURL({}), { code: 'ERR_INVALID_ARG_TYPE' });
+assert.throws(() => URL.revokeObjectURL(), { code: 'ERR_MISSING_ARGS' });
+"#,
+    );
+    let output = fixture.run(&["main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn resolves_package_import_aliases() {
     let fixture = Fixture::new();
     fixture.write("package.json", r##"{"imports":{"#mode":{"import":"./esm.mjs","require":"./cjs.cjs"},"#lib/*":"./lib/*.mjs"}}"##);

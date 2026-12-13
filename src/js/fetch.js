@@ -1,4 +1,4 @@
-(function (host, web, getProxyConfig) {
+(function (host, web, getProxyConfig, resolveObjectURL) {
   'use strict';
 
   const { onAbort, blobBytes, percentDecode, join, view, utf8 } = web;
@@ -796,6 +796,14 @@
       throw signal.reason;
     }
     const protocol = new URL(request.url).protocol;
+    if (protocol === 'blob:') {
+      const blob = resolveObjectURL(request.url);
+      if (!blob || request.method !== 'GET') throw new TypeError('Invalid blob URL request');
+      const headers = { 'content-length': String(blob.size), 'content-type': blob.type };
+      const response = new Response(blob, { headers });
+      response[kResponse].url = request.url;
+      return await verifyIntegrity(response, request);
+    }
     if (protocol === 'data:') {
       try { return await verifyIntegrity(fromDataURL(request), request); }
       catch (error) { throw signal.aborted ? signal.reason : new TypeError('Invalid data URL', { cause: error }); }
