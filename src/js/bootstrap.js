@@ -531,7 +531,11 @@
       constructor(filename, options = {}) {
         super();
         const isEval = Boolean(options && options.eval);
-        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval);
+        const workerExecArgv = options?.execArgv;
+        if (workerExecArgv != null && !Array.isArray(workerExecArgv)) {
+          throw invalidArgumentValue('options.execArgv', 'an instance of Array', workerExecArgv);
+        }
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, workerExecArgv);
         this.threadId = threadId;
         this._exitPromise = done.then(([exitCode, errorMessage]) => {
           if (errorMessage != null) {

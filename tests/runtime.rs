@@ -5114,6 +5114,43 @@ fn worker_entry_does_not_dispatch_test_cli() {
 }
 
 #[test]
+fn worker_exec_argv_can_disable_inherited_preloads() {
+    let f = Fixture::new();
+    f.write(
+        "preload.cjs",
+        r#"
+        const { Worker, isMainThread } = require('node:worker_threads');
+        const assert = require('node:assert/strict');
+        globalThis.preloaded = true;
+        if (isMainThread) {
+          const skipped = new Worker(`
+            const assert = require('node:assert/strict');
+            assert.deepStrictEqual(process.execArgv, []);
+            assert.strictEqual(globalThis.preloaded, undefined);
+            console.log('skipped');
+          `, { eval: true, execArgv: [] });
+          const inherited = new Worker(`
+            const assert = require('node:assert/strict');
+            assert.deepStrictEqual(process.execArgv, ['--require', './preload.cjs']);
+            assert.strictEqual(globalThis.preloaded, true);
+            console.log('inherited');
+          `, { eval: true });
+          for (const worker of [skipped, inherited]) {
+            worker.on('error', error => { throw error; });
+            worker.on('exit', code => assert.strictEqual(code, 0));
+          }
+        }
+        "#,
+    );
+    f.write("main.cjs", "");
+    let output = f.run(&["--require", "./preload.cjs", "main.cjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut lines: Vec<_> = stdout(&output).lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["inherited", "skipped"]);
+}
+
+#[test]
 fn node_test_cli_forwards_runtime_flags_to_child_processes() {
     let f = Fixture::new();
     f.write(

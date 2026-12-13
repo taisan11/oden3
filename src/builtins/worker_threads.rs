@@ -74,13 +74,23 @@ pub fn dispatch<'s>(
         "start" => {
             let source = string(scope, args.get(2))?;
             let is_eval = args.get(3).is_true();
+            let provided_exec_argv = if let Ok(array) = Local::<v8::Array>::try_from(args.get(4)) {
+                let mut flags = Vec::new();
+                for index in 0..array.length() {
+                    let flag = array.get_index(scope, index)?;
+                    flags.push(string(scope, flag)?);
+                }
+                Some(flags)
+            } else {
+                None
+            };
             let thread_id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
             let (abort_on_uncaught, expose_internals, exec_argv, controls) = {
                 let runtime = scope.get_slot::<Runtime>()?;
                 (
                     runtime.abort_on_uncaught_exception,
                     runtime.expose_internals,
-                    runtime.exec_argv.clone(),
+                    provided_exec_argv.unwrap_or_else(|| runtime.exec_argv.clone()),
                     runtime.workers.controls.clone(),
                 )
             };
