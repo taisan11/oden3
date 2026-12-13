@@ -14,6 +14,7 @@ function test(name, fn) {
 }
 
 test.skip = function skip() {};
+test.todo = test.skip;
 test.skipIf = function skipIf(condition) {
   return condition ? test.skip : test;
 };
@@ -21,6 +22,12 @@ test.skipIf = function skipIf(condition) {
 function describe(name, fn) {
   test(name, fn);
 }
+
+describe.skip = test.skip;
+describe.todo = test.skip;
+describe.skipIf = function skipIf(condition) {
+  return condition ? describe.skip : describe;
+};
 
 function expect(actual) {
   return {

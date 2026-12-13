@@ -12,11 +12,8 @@ fn hex(unit: u16) -> Option<u8> {
     char::from_u32(unit.into())?.to_digit(16).map(|n| n as u8)
 }
 
-fn unescape(input: &[u16]) -> Vec<u16> {
-    if let Some(decoded) = unescape_strict(input) {
-        return decoded;
-    }
-    let mut bytes = Vec::new();
+fn unescape_bytes(input: &[u16], decode_spaces: bool) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(input.len());
     let mut cursor = 0;
     while cursor < input.len() {
         match input[cursor..] {
@@ -24,17 +21,33 @@ fn unescape(input: &[u16]) -> Vec<u16> {
                 bytes.push((a << 4) | b);
                 cursor += 3;
             }
+            [unit, ..] if decode_spaces && unit == u16::from(b'+') => {
+                bytes.push(b' ');
+                cursor += 1;
+            }
             _ => {
                 let start = cursor;
                 cursor += 1;
-                while cursor < input.len() && input[cursor] != PERCENT {
+                while cursor < input.len()
+                    && input[cursor] != PERCENT
+                    && !(decode_spaces && input[cursor] == u16::from(b'+'))
+                {
                     cursor += 1;
                 }
                 bytes.extend(String::from_utf16_lossy(&input[start..cursor]).into_bytes());
             }
         }
     }
-    String::from_utf8_lossy(&bytes).encode_utf16().collect()
+    bytes
+}
+
+fn unescape(input: &[u16]) -> Vec<u16> {
+    if let Some(decoded) = unescape_strict(input) {
+        return decoded;
+    }
+    String::from_utf8_lossy(&unescape_bytes(input, false))
+        .encode_utf16()
+        .collect()
 }
 
 pub(super) fn unescape_strict(mut input: &[u16]) -> Option<Vec<u16>> {
@@ -56,20 +69,41 @@ pub(super) fn unescape_strict(mut input: &[u16]) -> Option<Vec<u16>> {
     Some(decoded)
 }
 
-pub(super) fn escape(input: &[u16], preserve_slash: bool) -> Option<String> {
+fn push_percent(encoded: &mut String, byte: u8) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
-    let input = String::from_utf16(input).ok()?;
+    encoded.push('%');
+    encoded.push(HEX[(byte >> 4) as usize].into());
+    encoded.push(HEX[(byte & 15) as usize].into());
+}
+
+pub(super) fn escape(input: &[u16]) -> Option<String> {
     let mut encoded = String::with_capacity(input.len());
-    for byte in input.bytes() {
-        if byte.is_ascii_alphanumeric()
-            || b"-_.!~*'()".contains(&byte)
-            || (preserve_slash && byte == b'/')
-        {
-            encoded.push(byte.into());
+    let mut i = 0;
+    while i < input.len() {
+        let c = input[i];
+        i += 1;
+        if c < 0x80 {
+            let byte = c as u8;
+            if byte.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&byte) {
+                encoded.push(byte.into());
+            } else {
+                push_percent(&mut encoded, byte);
+            }
+        } else if c < 0x800 {
+            push_percent(&mut encoded, 0xC0 | (c >> 6) as u8);
+            push_percent(&mut encoded, 0x80 | (c & 0x3F) as u8);
+        } else if !(0xD800..0xE000).contains(&c) {
+            push_percent(&mut encoded, 0xE0 | (c >> 12) as u8);
+            push_percent(&mut encoded, 0x80 | ((c >> 6) & 0x3F) as u8);
+            push_percent(&mut encoded, 0x80 | (c & 0x3F) as u8);
         } else {
-            encoded.push('%');
-            encoded.push(HEX[(byte >> 4) as usize].into());
-            encoded.push(HEX[(byte & 15) as usize].into());
+            let next = *input.get(i)?;
+            i += 1;
+            let cp = 0x10000 + (((u32::from(c) & 0x3FF) << 10) | (u32::from(next) & 0x3FF));
+            push_percent(&mut encoded, 0xF0 | (cp >> 18) as u8);
+            push_percent(&mut encoded, 0x80 | ((cp >> 12) & 0x3F) as u8);
+            push_percent(&mut encoded, 0x80 | ((cp >> 6) & 0x3F) as u8);
+            push_percent(&mut encoded, 0x80 | (cp & 0x3F) as u8);
         }
     }
     Some(encoded)
@@ -114,10 +148,14 @@ pub fn dispatch<'s>(
         return js_units(scope, &unescape(&input));
     }
     if op == 2 {
-        return Some(match escape(&input, false) {
+        return Some(match escape(&input) {
             Some(value) => crate::js_string(scope, &value),
             None => v8::null(scope).into(),
         });
+    }
+    if op == 3 {
+        let decode_spaces = args.get(3).is_true();
+        return crate::host::byte_array(scope, unescape_bytes(&input, decode_spaces));
     }
     let separator = units(scope, args.get(3))?;
     let equals = units(scope, args.get(4))?;
@@ -126,22 +164,27 @@ pub fn dispatch<'s>(
     let result = v8::Object::new(scope);
     let null = v8::null(scope);
     result.set_prototype(scope, null.into())?;
-    if separator.is_empty() || equals.is_empty() {
-        return Some(result.into());
-    }
     let mut remaining = input.as_slice();
     for _ in 0..limit {
-        let (part, rest) = match find(remaining, &separator) {
-            Some(index) => (
-                &remaining[..index],
-                Some(&remaining[index + separator.len()..]),
-            ),
-            None => (remaining, None),
+        let (part, rest) = if separator.is_empty() {
+            (remaining, None)
+        } else {
+            match find(remaining, &separator) {
+                Some(index) => (
+                    &remaining[..index],
+                    Some(&remaining[index + separator.len()..]),
+                ),
+                None => (remaining, None),
+            }
         };
         if !part.is_empty() {
-            let (key, value) = match find(part, &equals) {
-                Some(index) => (&part[..index], &part[index + equals.len()..]),
-                None => (part, &[][..]),
+            let (key, value) = if equals.is_empty() {
+                (&[][..], part)
+            } else {
+                match find(part, &equals) {
+                    Some(index) => (&part[..index], &part[index + equals.len()..]),
+                    None => (part, &[][..]),
+                }
             };
             let key = decode(scope, decoder, key)?;
             let value = decode(scope, decoder, value)?;

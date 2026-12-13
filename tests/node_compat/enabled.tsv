@@ -267,3 +267,13 @@ node	node/parallel/test-timers-same-timeout-wrong-list-deleted.js
 node	node/parallel/test-timers-unrefd-interval-still-fires.js
 bun-esm	bun/path/posix-relative-on-windows.test.js
 bun-esm	bun/url/url-null-char.test.js
+node	node/parallel/test-querystring-escape.js
+node	node/parallel/test-querystring.js
+node	node/parallel/test-url-pathtofileurl.js
+bun-esm	bun/url/url-canParse-whatwg.test.js
+bun-esm	bun/url/url-fileurltopath.test.js
+bun-esm	bun/url/url-format-invalid-input.test.js
+bun-esm	bun/url/url-parse-invalid-input.test.js
+bun-esm	bun/url/url-parse-query.test.js
+bun-esm	bun/url/url-pathtofileurl.test.js
+bun-esm	bun/url/url-revokeobjecturl.test.js

@@ -463,6 +463,127 @@ fn pattern<'s>(
     })
 }
 
+fn encode_file_url_path(units: &[u16], windows: bool) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut encoded = String::with_capacity(units.len());
+    let mut utf8 = [0u8; 4];
+    for ch in char::decode_utf16(units.iter().copied()) {
+        let ch = ch.unwrap_or('\u{FFFD}');
+        if windows && ch == '\\' {
+            encoded.push('/');
+        } else if ch.is_ascii() {
+            let byte = ch as u8;
+            if byte > 0x20
+                && byte <= 0x7A
+                && !matches!(
+                    byte,
+                    b'"' | b'#' | b'%' | b'<' | b'>' | b'?' | b'[' | b'\\' | b']' | b'^' | b'`'
+                )
+            {
+                encoded.push(ch);
+            } else {
+                encoded.push('%');
+                encoded.push(HEX[(byte >> 4) as usize].into());
+                encoded.push(HEX[(byte & 15) as usize].into());
+            }
+        } else {
+            for &byte in ch.encode_utf8(&mut utf8).as_bytes() {
+                encoded.push('%');
+                encoded.push(HEX[(byte >> 4) as usize].into());
+                encoded.push(HEX[(byte & 15) as usize].into());
+            }
+        }
+    }
+    encoded
+}
+
+fn path_to_file_url(
+    resolved: &[u16],
+    raw: &[u16],
+    trailing: bool,
+    windows: bool,
+) -> Result<String, i32> {
+    const BS: u16 = b'\\' as u16;
+    const SL: u16 = b'/' as u16;
+    if !windows {
+        let mut path = encode_file_url_path(resolved, false);
+        if trailing && !path.ends_with('/') {
+            path.push('/');
+        }
+        return Ok(format!("file://{path}"));
+    }
+    if raw.starts_with(&[BS, BS]) {
+        let unc_prefix = [
+            BS,
+            BS,
+            b'?' as u16,
+            BS,
+            b'U' as u16,
+            b'N' as u16,
+            b'C' as u16,
+            BS,
+        ];
+        let ext_prefix = [BS, BS, b'?' as u16, BS];
+        if raw.starts_with(&unc_prefix) {
+            let rest = resolved
+                .strip_prefix(&unc_prefix)
+                .unwrap_or(&raw[unc_prefix.len()..]);
+            let Some(sep) = rest.iter().position(|&u| u == BS || u == SL) else {
+                return Err(2);
+            };
+            if sep == 0 {
+                return Err(1);
+            }
+            let host = String::from_utf16_lossy(&rest[..sep]);
+            let mut path = encode_file_url_path(&rest[sep..], true);
+            if trailing && !path.ends_with('/') {
+                path.push('/');
+            }
+            return Ok(format!("file://{host}{path}"));
+        }
+        if raw.starts_with(&ext_prefix) {
+            let local = resolved
+                .strip_prefix(&ext_prefix)
+                .unwrap_or(&raw[ext_prefix.len()..]);
+            let mut path = encode_file_url_path(local, true);
+            if trailing && !path.ends_with('/') {
+                path.push('/');
+            }
+            return Ok(if path.starts_with('/') {
+                format!("file://{path}")
+            } else {
+                format!("file:///{path}")
+            });
+        }
+        let raw_rest = &raw[2..];
+        let Some(raw_sep) = raw_rest.iter().position(|&u| u == BS || u == SL) else {
+            return Err(2);
+        };
+        if raw_sep == 0 {
+            return Err(1);
+        }
+        let rest = resolved.strip_prefix(&[BS, BS]).unwrap_or(raw_rest);
+        let Some(sep) = rest.iter().position(|&u| u == BS || u == SL) else {
+            return Err(2);
+        };
+        let host = String::from_utf16_lossy(&rest[..sep]);
+        let mut path = encode_file_url_path(&rest[sep..], true);
+        if trailing && !path.ends_with('/') {
+            path.push('/');
+        }
+        return Ok(format!("file://{host}{path}"));
+    }
+    let mut path = encode_file_url_path(resolved, true);
+    if trailing && !path.ends_with('/') {
+        path.push('/');
+    }
+    Ok(if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    })
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -477,50 +598,56 @@ pub fn dispatch<'s>(
     let input = args.get(2).to_string(scope)?;
     let extra = args.get(3);
     if op == 1 {
-        let input = code_units(scope, input);
-        if cfg!(windows) {
-            let Ok(path) = String::from_utf16(&input) else {
-                return Some(v8::null(scope).into());
-            };
-            let url = if extra.is_true() {
-                Url::from_directory_path(path)
-            } else {
-                Url::from_file_path(path)
-            };
-            return Some(match url {
-                Ok(url) => js_string(scope, url.as_str()),
-                Err(()) => v8::null(scope).into(),
-            });
-        }
-        let Some(mut path) = querystring::escape(&input, true) else {
-            return Some(v8::null(scope).into());
-        };
-        if extra.is_true() && path != "/" {
-            path.push('/');
-        }
-        return Some(js_string(scope, &format!("file://{path}")));
+        let resolved = code_units(scope, input);
+        let windows = args.get(4).is_true();
+        let raw = args.get(5).to_string(scope)?;
+        let raw = code_units(scope, raw);
+        return Some(
+            match path_to_file_url(&resolved, &raw, extra.is_true(), windows) {
+                Ok(url) => js_string(scope, &url),
+                Err(code) => v8::Integer::new(scope, code).into(),
+            },
+        );
     }
     if op == 2 {
         let pathname = input.to_rust_string_lossy(scope);
+        let hostname = extra.to_string(scope)?.to_rust_string_lossy(scope);
+        let windows = args.get(5).is_true();
         let error = if args.get(4).is_false() {
             1
-        } else if !cfg!(windows) && extra.is_true() {
+        } else if !windows && !hostname.is_empty() {
             2
         } else if pathname.as_bytes().windows(3).any(|part| {
-            matches!(part, b"%2f" | b"%2F") || (cfg!(windows) && matches!(part, b"%5c" | b"%5C"))
+            matches!(part, b"%2f" | b"%2F") || (windows && matches!(part, b"%5c" | b"%5C"))
         }) {
             3
         } else if let Some(path) = querystring::unescape_strict(&code_units(scope, input)) {
-            if cfg!(windows) {
-                let href = args.get(5).to_rust_string_lossy(scope);
-                if extra.is_true() && pathname.trim_start_matches('/').is_empty() {
-                    return Some(v8::Integer::new(scope, 5).into());
+            if windows {
+                let mut units = Vec::with_capacity(path.len() + hostname.len() + 2);
+                if !hostname.is_empty() {
+                    if pathname.trim_start_matches('/').is_empty() {
+                        return Some(v8::Integer::new(scope, 5).into());
+                    }
+                    let host = idna::domain_to_unicode(&hostname).0;
+                    units.extend([b'\\' as u16, b'\\' as u16]);
+                    units.extend(host.encode_utf16());
+                    units.extend(
+                        path.iter()
+                            .map(|&u| if u == b'/' as u16 { b'\\' as u16 } else { u }),
+                    );
+                    return js_units(scope, &units);
                 }
-                if let Ok(url) = Url::parse(&href)
-                    && let Ok(path) = url.to_file_path()
-                    && path.is_absolute()
+                if path.len() >= 3
+                    && path[0] == b'/' as u16
+                    && u8::try_from(path[1]).is_ok_and(|b| b.is_ascii_alphabetic())
+                    && path[2] == b':' as u16
                 {
-                    return Some(js_string(scope, &path.to_string_lossy()));
+                    units.extend(
+                        path[1..]
+                            .iter()
+                            .map(|&u| if u == b'/' as u16 { b'\\' as u16 } else { u }),
+                    );
+                    return js_units(scope, &units);
                 }
                 return Some(v8::Integer::new(scope, 5).into());
             }
