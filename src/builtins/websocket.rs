@@ -4,15 +4,24 @@ use super::{
 };
 use crate::{
     Runtime,
-    host::{byte_array, bytes, set_str, string},
-    js_string, throw_error,
+    host::{byte_array, bytes, string},
+    js_string,
 };
 use shiguredo_websocket::{
     ClientConnectionOptions, CloseCode, ConnectionEvent, ConnectionOutput, Frame, Opcode,
     RandomSource, ServerConnectionOptions, TimerId, Timestamp, WebSocketClientConnection,
     WebSocketServerConnection,
 };
-use std::{collections::HashMap, io, sync::Arc, time::Duration};
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering::Relaxed},
+    },
+    time::Duration,
+};
 use tokio::{
     net::TcpStream,
     sync::{Mutex, mpsc},
@@ -59,15 +68,16 @@ enum Transport {
 }
 
 impl Transport {
-    async fn read(&self, buffer: &mut [u8]) -> io::Result<Option<Vec<u8>>> {
+    async fn read<'a>(&self, buffer: &'a mut [u8]) -> io::Result<Option<Cow<'a, [u8]>>> {
         match self {
-            Self::Tls(io) => io.read().await,
+            Self::Tls(io) => Ok(io.read().await?.map(Cow::Owned)),
             Self::Tcp(stream) => loop {
-                stream.readable().await?;
                 match stream.try_read(buffer) {
                     Ok(0) => return Ok(None),
-                    Ok(n) => return Ok(Some(buffer[..n].to_vec())),
-                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                    Ok(n) => return Ok(Some(Cow::Borrowed(&buffer[..n]))),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        stream.readable().await?;
+                    }
                     Err(error) => return Err(error),
                 }
             },
@@ -79,17 +89,33 @@ impl Transport {
             Self::Tls(io) => io.write_all(data).await,
             Self::Tcp(stream) => {
                 while !data.is_empty() {
-                    stream.writable().await?;
                     match stream.try_write(data) {
                         Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
                         Ok(n) => data = &data[n..],
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                            stream.writable().await?;
+                        }
                         Err(error) => return Err(error),
                     }
                 }
                 Ok(())
             }
         }
+    }
+
+    async fn flush_frames(&self, data: &[u8]) -> io::Result<()> {
+        let data = if let Self::Tcp(stream) = self {
+            match stream.try_write(data) {
+                Ok(n) if n == data.len() => return Ok(()),
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(n) => &data[n..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => data,
+                Err(error) => return Err(error),
+            }
+        } else {
+            data
+        };
+        timeout(Duration::from_secs(30), self.write(data)).await?
     }
 }
 
@@ -99,18 +125,39 @@ enum Command {
     Close(u16, String),
 }
 
+impl Command {
+    fn send_message(&self, conn: &mut Connection) -> io::Result<Option<usize>> {
+        match self {
+            Self::Text(text) => {
+                codec!(conn, send_text(text)).map_err(io::Error::other)?;
+                Ok(Some(text.len()))
+            }
+            Self::Binary(data) => {
+                codec!(conn, send_binary(data)).map_err(io::Error::other)?;
+                Ok(Some(data.len()))
+            }
+            Self::Close(..) => Ok(None),
+        }
+    }
+}
+
 enum Event {
     Open(String, String),
     Text(String),
     Binary(Vec<u8>),
     Close(u16, String, bool),
     Sent(usize),
+    Drain,
 }
+
+const DRAIN: usize = 1 << (usize::BITS - 1);
+const HIGH_WATER_MARK: usize = 64 * 1024;
 
 struct Socket {
     send: mpsc::UnboundedSender<Command>,
     events: Arc<Mutex<mpsc::Receiver<Event>>>,
     abort: CancellationToken,
+    buffered: Option<Arc<AtomicUsize>>,
 }
 
 #[derive(Default)]
@@ -123,6 +170,7 @@ pub(super) struct Driver {
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::Sender<Event>,
     abort: CancellationToken,
+    buffered: Option<Arc<AtomicUsize>>,
 }
 
 impl Sockets {
@@ -130,7 +178,7 @@ impl Sockets {
         self.entries.remove(&id);
     }
 
-    pub(super) fn register(&mut self) -> (u32, Driver) {
+    pub(super) fn register(&mut self, server: bool) -> (u32, Driver) {
         while self.entries.contains_key(&self.next) {
             self.next = self.next.wrapping_add(1);
         }
@@ -139,12 +187,14 @@ impl Sockets {
         let (send, commands) = mpsc::unbounded_channel();
         let (events, receive) = mpsc::channel(32);
         let abort = CancellationToken::new();
+        let buffered = server.then(|| Arc::new(AtomicUsize::new(0)));
         self.entries.insert(
             id,
             Socket {
                 send,
                 events: Arc::new(Mutex::new(receive)),
                 abort: abort.clone(),
+                buffered: buffered.clone(),
             },
         );
         (
@@ -153,6 +203,7 @@ impl Sockets {
                 commands,
                 events,
                 abort,
+                buffered,
             },
         )
     }
@@ -173,14 +224,20 @@ impl Driver {
         let mut sent = None;
         let mut opening = true;
         let mut empty_close = false;
+        let mut pending = None;
         let mut input = (!prefix.is_empty()).then_some(prefix);
         loop {
             let mut done = false;
+            let mut frames: Option<Vec<u8>> = None;
             while let Some(output) = codec!(&mut conn, poll_output()) {
                 match output {
                     ConnectionOutput::SendData(data) => {
                         if !empty_close || data[0] & 0x0f != Opcode::Close.as_u8() {
-                            timeout(Duration::from_secs(30), transport.write(&data)).await??;
+                            if let Some(frames) = &mut frames {
+                                frames.extend_from_slice(&data);
+                            } else {
+                                frames = Some(data);
+                            }
                         }
                     }
                     ConnectionOutput::SetTimer {
@@ -195,8 +252,21 @@ impl Driver {
                     ConnectionOutput::CloseConnection => done = true,
                 }
             }
+            if let Some(frames) = frames {
+                transport.flush_frames(&frames).await?;
+            }
             if let Some(size) = sent.take() {
-                self.emit(Event::Sent(size)).await?;
+                if let Some(buffered) = &self.buffered {
+                    let next = buffered.load(Relaxed) - size;
+                    if next == DRAIN {
+                        buffered.store(0, Relaxed);
+                        self.emit(Event::Drain).await?;
+                    } else {
+                        buffered.store(next, Relaxed);
+                    }
+                } else {
+                    self.emit(Event::Sent(size)).await?;
+                }
             }
             while let Some(event) = codec!(&mut conn, poll_event()) {
                 match event {
@@ -232,7 +302,7 @@ impl Driver {
                 break;
             }
             let data = if let Some(bytes) = input.take() {
-                Some(bytes)
+                Some(Cow::Owned(bytes))
             } else {
                 let timer = timers
                     .iter()
@@ -241,16 +311,8 @@ impl Driver {
                 tokio::select! {
                     data = transport.read(&mut buffer) => data?,
                     _ = tokio::time::sleep_until(start + Duration::from_secs(30)), if opening => break,
-                    command = self.commands.recv() => {
+                    command = next_command(&mut pending, &mut self.commands) => {
                         match command {
-                            Some(Command::Text(text)) => {
-                                codec!(&mut conn, send_text(&text)).map_err(io::Error::other)?;
-                                sent = Some(text.len());
-                            }
-                            Some(Command::Binary(data)) => {
-                                codec!(&mut conn, send_binary(&data)).map_err(io::Error::other)?;
-                                sent = Some(data.len());
-                            }
                             Some(Command::Close(code, reason)) => {
                                 if code == 1005 {
                                     let frame = Frame::close(None, "").map_err(io::Error::other)?;
@@ -263,6 +325,22 @@ impl Driver {
                                 }
                             }
                             None => break,
+                            Some(command) => {
+                                let mut size = command.send_message(&mut conn)?.unwrap();
+                                if self.buffered.is_some() {
+                                    for _ in 1..16 {
+                                        if size >= HIGH_WATER_MARK { break; }
+                                        let Ok(command) = self.commands.try_recv() else { break };
+                                        if let Some(extra) = command.send_message(&mut conn)? {
+                                            size += extra;
+                                        } else {
+                                            pending = Some(command);
+                                            break;
+                                        }
+                                    }
+                                }
+                                sent = Some(size);
+                            }
                         }
                         continue;
                     }
@@ -301,12 +379,12 @@ impl Driver {
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
 
-    async fn client(mut self, url: url::Url, protocols: Vec<String>, tls: Option<Handshake>) {
+    async fn client(mut self, url: url::Url, protocols: Vec<String>) {
         let abort = self.abort.clone();
         let require_protocol = !protocols.is_empty();
         let result = tokio::select! {
             _ = abort.cancelled() => return,
-            result = self.connect(url, protocols, tls) => result,
+            result = self.connect(url, protocols) => result,
         };
         if let Ok((conn, transport)) = result {
             tokio::select! {
@@ -320,7 +398,6 @@ impl Driver {
         &self,
         url: url::Url,
         protocols: Vec<String>,
-        tls: Option<Handshake>,
     ) -> io::Result<(WebSocketClientConnection<SecureRandom>, Transport)> {
         let host = url.host_str().ok_or(io::ErrorKind::InvalidInput)?;
         let hostname = host.trim_start_matches('[').trim_end_matches(']');
@@ -330,7 +407,8 @@ impl Driver {
         let stream = timeout(Duration::from_secs(30), async {
             let stream = TcpStream::connect((hostname, port)).await?;
             stream.set_nodelay(true)?;
-            if let Some(tls) = tls {
+            if url.scheme() == "wss" {
+                let tls = Handshake::websocket(hostname).map_err(io::Error::other)?;
                 let (io, _) = tls.run(TcpTransport::new(stream), Vec::new()).await?;
                 Ok::<_, io::Error>(Transport::Tls(Box::new(io)))
             } else {
@@ -367,6 +445,17 @@ impl Driver {
     }
 }
 
+async fn next_command(
+    pending: &mut Option<Command>,
+    commands: &mut mpsc::UnboundedReceiver<Command>,
+) -> Option<Command> {
+    if pending.is_some() {
+        pending.take()
+    } else {
+        commands.recv().await
+    }
+}
+
 async fn wait_timer(timer: Option<(TimerId, Instant)>) -> TimerId {
     if let Some((id, at)) = timer {
         tokio::time::sleep_until(at).await;
@@ -399,6 +488,7 @@ fn finish_event<'s>(
             js_string(scope, "sent"),
             v8::Number::new(scope, size as f64).into(),
         ],
+        Some(Event::Drain) => vec![js_string(scope, "drain")],
         close => {
             scope
                 .get_slot_mut::<Runtime>()?
@@ -433,30 +523,9 @@ pub fn dispatch<'s>(
             let value = array.get_index(scope, index)?;
             protocols.push(string(scope, value)?);
         }
-        let tls = if url.scheme() == "wss" {
-            let options = v8::Object::new(scope);
-            set_str(
-                scope,
-                options,
-                "name",
-                url.host_str()?.trim_matches(['[', ']']),
-            )?;
-            let key = js_string(scope, "alpn");
-            let protocols = v8::Array::new(scope, 0);
-            options.set(scope, key, protocols.into())?;
-            match Handshake::client(scope, options) {
-                Ok(handshake) => Some(handshake),
-                Err(error) => return Some(throw_error(scope, &error)),
-            }
-        } else {
-            None
-        };
         let runtime = scope.get_slot_mut::<Runtime>()?;
-        let (id, driver) = runtime.websockets.register();
-        runtime
-            .io
-            .handle()
-            .spawn(driver.client(url, protocols, tls));
+        let (id, driver) = runtime.websockets.register(false);
+        runtime.io.handle().spawn(driver.client(url, protocols));
         return Some(v8::Integer::new_from_unsigned(scope, id).into());
     }
     let id = args.get(2).uint32_value(scope)?;
@@ -468,6 +537,17 @@ pub fn dispatch<'s>(
             .get(&id)?
             .events
             .clone();
+        let ready = events
+            .try_lock()
+            .ok()
+            .and_then(|mut events| match events.try_recv() {
+                Ok(event) => Some(Some(event)),
+                Err(mpsc::error::TryRecvError::Disconnected) => Some(None),
+                Err(mpsc::error::TryRecvError::Empty) => None,
+            });
+        if let Some(event) = ready {
+            return finish_event(scope, (id, event))?.ok();
+        }
         let resolver = v8::PromiseResolver::new(scope)?;
         let promise = resolver.get_promise(scope).into();
         let resolver = Global::new(scope, resolver);
@@ -485,7 +565,7 @@ pub fn dispatch<'s>(
             args.get(3).uint32_value(scope)? as u16,
             string(scope, args.get(4))?,
         )),
-        "abort" => None,
+        "abort" | "buffered" => None,
         _ => return None,
     };
     let socket = scope
@@ -493,7 +573,36 @@ pub fn dispatch<'s>(
         .websockets
         .entries
         .get(&id)?;
+    if op == "buffered" {
+        let amount = socket.buffered.as_ref()?.load(Relaxed) & !DRAIN;
+        return Some(v8::Number::new(scope, amount as f64).into());
+    }
     let ok = if let Some(command) = command {
+        if let Some(buffered) = &socket.buffered {
+            let size = match &command {
+                Command::Text(text) => Some(text.len()),
+                Command::Binary(data) => Some(data.len()),
+                Command::Close(..) => None,
+            };
+            if let Some(size) = size {
+                let sent = if socket.send.send(command).is_ok() {
+                    // The isolate and its I/O runtime run on the same thread.
+                    let mut total = buffered.load(Relaxed) + size;
+                    if total >= HIGH_WATER_MARK {
+                        total |= DRAIN;
+                    }
+                    buffered.store(total, Relaxed);
+                    if total & DRAIN != 0 {
+                        -1.0
+                    } else {
+                        size as f64
+                    }
+                } else {
+                    0.0
+                };
+                return Some(v8::Number::new(scope, sent).into());
+            }
+        }
         socket.send.send(command).is_ok()
     } else {
         socket.abort.cancel();

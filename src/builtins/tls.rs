@@ -319,20 +319,30 @@ pub(super) enum Handshake {
 }
 
 impl Handshake {
+    pub(super) fn websocket(servername: &str) -> Result<Self, String> {
+        let name = ServerName::try_from(servername.to_owned()).map_err(|err| err.to_string())?;
+        let mut roots = default_roots();
+        if let Some(path) = std::env::var_os("NODE_EXTRA_CA_CERTS") {
+            let input = std::fs::read(path).map_err(|err| err.to_string())?;
+            for cert in pem_items(vec![input], "certificate")? {
+                Arc::make_mut(&mut roots).add(cert).map_err(|err| err.to_string())?;
+            }
+        }
+        let config = ClientConfig::builder_with_provider(provider())
+            .with_safe_default_protocol_versions()
+            .map_err(|err| err.to_string())?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        Ok(Self::Client(Arc::new(config), name, None))
+    }
+
     pub(super) fn client<'s>(
         scope: &mut PinScope<'s, '_>,
         options: Local<'s, v8::Object>,
     ) -> Result<Self, String> {
-        static DEFAULT_ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
         let ca = property(scope, options, "ca").ok_or("Invalid TLS CA")?;
         let roots = if ca.is_undefined() {
-            DEFAULT_ROOTS
-                .get_or_init(|| {
-                    Arc::new(RootCertStore::from_iter(
-                        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-                    ))
-                })
-                .clone()
+            default_roots()
         } else {
             let mut roots = RootCertStore::empty();
             for cert in pem_items(list(scope, ca)?, "certificate")? {
@@ -444,6 +454,13 @@ impl Handshake {
             peer,
         ))
     }
+}
+
+fn default_roots() -> Arc<RootCertStore> {
+    static ROOTS: OnceLock<Arc<RootCertStore>> = OnceLock::new();
+    ROOTS.get_or_init(|| Arc::new(RootCertStore::from_iter(
+        webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+    ))).clone()
 }
 
 pub(super) struct Peer {

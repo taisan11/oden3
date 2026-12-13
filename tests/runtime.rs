@@ -824,6 +824,10 @@ const once = (target, type) => new Promise(resolve => target.addEventListener(ty
       open(ws) { record.push('open'); assert.equal(ws.readyState, 1); },
       message(ws, data) {
         assert.match(ws.data, /\/async$/);
+        if (data === 'burst') {
+          for (let i = 0; i < 20; i++) ws.send(String(i));
+          return;
+        }
         const size = typeof data === 'string' ? data.length : data.byteLength;
         assert.equal(ws.send(data), size >= 64 * 1024 ? -1 : size);
       },
@@ -867,6 +871,8 @@ const once = (target, type) => new Promise(resolve => target.addEventListener(ty
   const large = 'a'.repeat(65536);
   ws.send(large);
   assert.equal((await drained).data, large);
+  ws.send('burst');
+  for (let i = 0; i < 20; i++) assert.equal((await once(ws, 'message')).data, String(i));
   const close = once(ws, 'close');
   ws.close(4000, 'done');
   assert.equal(ws.readyState, WebSocket.CLOSING);
@@ -904,6 +910,61 @@ const once = (target, type) => new Promise(resolve => target.addEventListener(ty
 })().catch(error => { console.error(error); process.exit(1); });
 "#);
     assert_eq!(stdout(&output).trim(), "WebSocket round trip");
+}
+
+#[test]
+fn websocket_wss_exchanges_messages_with_a_trusted_server() {
+    let fixture = tls_fixture();
+    fixture.write("trusted-wss.cjs", r#"
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const net = require('node:net');
+const tls = require('node:tls');
+const { once } = require('node:events');
+const deadline = setTimeout(() => { throw Error('trusted WebSocket timed out'); }, 5000);
+const receive = (ws, type) => new Promise(resolve => ws.addEventListener(type, resolve, { once: true }));
+(async () => {
+  const echo = Oden.serve({
+    port: 0,
+    fetch(req, server) {
+      if (server.upgrade(req)) return;
+      return new Response(null, { status: 400 });
+    },
+    websocket: { message(ws, data) { ws.send(data); } },
+  });
+  const proxy = tls.createServer({
+    key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem'),
+  }, socket => {
+    const upstream = net.connect(echo.port, echo.hostname);
+    socket.pipe(upstream).pipe(socket);
+    socket.on('error', () => upstream.destroy());
+    upstream.on('error', () => socket.destroy());
+  });
+  proxy.listen(0, '127.0.0.1');
+  await once(proxy, 'listening');
+  const ws = new WebSocket('wss://localhost:' + proxy.address().port + '/echo');
+  ws.onerror = () => { throw Error('trusted WebSocket failed'); };
+  await receive(ws, 'open');
+  const echoed = receive(ws, 'message');
+  ws.send('over rustls');
+  assert.equal((await echoed).data, 'over rustls');
+  const closed = receive(ws, 'close');
+  ws.close(1000);
+  assert.equal((await closed).wasClean, true);
+  proxy.close();
+  await echo.stop();
+  clearTimeout(deadline);
+  console.log('trusted WebSocket echo');
+})().catch(error => { console.error(error); process.exit(1); });
+"#);
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .env("NODE_EXTRA_CA_CERTS", fixture.0.join("ca.pem"))
+        .arg("trusted-wss.cjs")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output).trim(), "trusted WebSocket echo");
 }
 
 #[test]

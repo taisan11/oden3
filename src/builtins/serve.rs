@@ -1045,7 +1045,7 @@ pub fn dispatch<'s>(
             }
             let conn = exchange.websocket_head.take().as_deref().and_then(websocket::upgrade)?;
             let head = exchange.head.take()?;
-            let (socket_id, driver) = runtime.websockets.register();
+            let (socket_id, driver) = runtime.websockets.register(true);
             if head.send(ResponseAction::Upgrade(Box::new((conn, driver)))).is_err() {
                 runtime.websockets.unregister(socket_id);
                 return Some(v8::undefined(scope).into());

@@ -176,6 +176,8 @@ Use the global `new WebSocket(url, protocols?)` for `ws:` and `wss:` clients.
 The client supports text and binary messages, `binaryType` (`blob` or
 `arraybuffer`), and the standard `open`, `message`, `error`, and `close`
 events. Secure connections use Oden's rustls certificate verification.
+Set `NODE_EXTRA_CA_CERTS` to a PEM file to trust additional certificate
+authorities for WebSocket connections.
 
 ```js
 Oden.serve({

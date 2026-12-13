@@ -163,22 +163,15 @@
   }
 
   function serve(id, data, handlers) {
-    const highWaterMark = 64 * 1024;
     let readyState = 0;
-    let buffered = 0;
-    let backpressured = false;
     const socket = {
       data,
       get readyState() { return readyState; },
-      getBufferedAmount() { return buffered; },
+      getBufferedAmount() { return host('websocket', 'buffered', id) ?? 0; },
       send(value) {
         if (readyState !== 1) return 0;
         const [type, bytes] = payload(value);
-        const size = type === 'text' ? encode.encode(bytes).length : bytes.byteLength;
-        if (!host('websocket', type, id, bytes)) return 0;
-        buffered += size;
-        if (buffered >= highWaterMark) backpressured = true;
-        return backpressured ? -1 : size;
+        return host('websocket', type, id, bytes) ?? 0;
       },
       close(code, reason) {
         const [status, text] = closeArgs(code, reason, false);
@@ -189,19 +182,16 @@
     };
     async function receive() {
       for (;;) {
-        const [event, a, b] = await host('websocket', 'next', id);
+        const next = host('websocket', 'next', id);
+        const [event, a, b] = Array.isArray(next) ? next : await next;
         try {
           if (event === 'open') {
             readyState = 1;
             handlers.open?.(socket);
           } else if (event === 'text' || event === 'binary') {
             if (readyState === 1) handlers.message?.(socket, a);
-          } else if (event === 'sent') {
-            buffered -= a;
-            if (!buffered && backpressured) {
-              backpressured = false;
-              if (readyState === 1) handlers.drain?.(socket);
-            }
+          } else if (event === 'drain') {
+            if (readyState === 1) handlers.drain?.(socket);
           } else if (event === 'close') {
             readyState = 3;
             handlers.close?.(socket, a, b);
