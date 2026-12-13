@@ -1072,6 +1072,20 @@ tracing.subscribe({ start: () => stages.push('start'), end: () => stages.push('e
 assert.equal(await tracing.tracePromise(async () => storage.getStore() * 2, { input: 4 }), 8);
 assert.throws(() => tracing.traceSync(() => { throw Error('boom'); }), /boom/);
 assert.deepEqual(stages, ['start', 'end', 'asyncStart', 'asyncEnd', 'start', 'boom', 'end']);
+const callbackTracing = tracingChannel('callback'), callbackReceiver = {};
+const callbackErrors = [];
+callbackTracing.error.subscribe((ctx) => callbackErrors.push(ctx.error));
+const callbackError = Error('callback');
+for (const args of [[], [callbackError], [null, 42, 'extra']]) {
+  assert.equal(callbackTracing.traceCallback(
+    (callback) => callback.apply(callbackReceiver, args), 0, {}, null,
+    function (...actual) {
+      assert.equal(this, callbackReceiver);
+      assert.deepEqual(actual, args);
+      return 'done';
+    }), 'done');
+}
+assert.deepEqual(callbackErrors, [callbackError]);
 assert.equal(debug, debuglog);
 process.env.NODE_DEBUG = 'test*,OTHER';
 let received;

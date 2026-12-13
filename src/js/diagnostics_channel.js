@@ -124,11 +124,12 @@
       const callback = args.at(position);
       checkCallback(callback);
       const tracing = this;
-      args[position < 0 ? args.length + position : position] = function (error, result, ...rest) {
+      args[position < 0 ? args.length + position : position] = function (...cbArgs) {
+        const [error, result] = cbArgs;
         if (error == null) context.result = result;
         else { context.error = error; tracing.error.publish(context); }
         return tracing.asyncStart.runStores(context, () => {
-          try { return Reflect.apply(callback, this, [error, result, ...rest]); }
+          try { return Reflect.apply(callback, this, cbArgs); }
           finally { tracing.asyncEnd.publish(context); }
         });
       };
