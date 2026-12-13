@@ -3,12 +3,30 @@ use crate::{
     host::{byte_array, bytes, string},
     js_string,
 };
+use base64::{
+    Engine, alphabet,
+    engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig},
+};
+use bytes::Bytes;
+use http_body::{Body, Frame};
+use hyper::ext::ReasonPhrase;
 use reqwest::{
     Client, Method, Proxy, Response, Url,
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
-use std::{collections::HashMap, net::Ipv4Addr, sync::Arc};
-use tokio::sync::{Mutex, OnceCell};
+use sha2::{Digest, Sha256, Sha384, Sha512};
+use std::{
+    collections::HashMap,
+    io,
+    net::Ipv4Addr,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll},
+};
+use tokio::sync::{Mutex, OnceCell, mpsc};
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
@@ -16,12 +34,19 @@ use v8::{Global, Local, PinScope, Value};
 pub struct Fetch {
     client: Arc<OnceCell<Client>>,
     transfers: HashMap<u32, Transfer>,
+    uploads: HashMap<u32, UploadTransfer>,
     next: u32,
 }
 
 struct Transfer {
     cancel: CancellationToken,
     body: Option<Arc<Mutex<Response>>>,
+}
+
+struct UploadTransfer {
+    sender: Option<mpsc::Sender<Bytes>>,
+    closed: CancellationToken,
+    complete: Arc<AtomicBool>,
 }
 
 type Result<T> = std::result::Result<T, String>;
@@ -35,8 +60,142 @@ struct Request {
     method: String,
     headers: Vec<(String, Vec<u8>)>,
     body: Option<Vec<u8>>,
+    upload: Option<Upload>,
     redirect: String,
     proxies: Option<(String, String, String)>,
+    referrer: String,
+    referrer_policy: String,
+}
+
+struct Upload {
+    chunks: mpsc::Receiver<Bytes>,
+    closed: CancellationToken,
+    complete: Arc<AtomicBool>,
+}
+
+fn finish_upload<'s>(scope: &mut PinScope<'s, '_>, id: u32) -> Settled<'s> {
+    scope.get_slot_mut::<Runtime>()?.fetch.uploads.remove(&id);
+    Some(Ok(v8::undefined(scope).into()))
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        self.closed.cancel();
+    }
+}
+
+impl Body for Upload {
+    type Data = Bytes;
+    type Error = io::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<std::result::Result<Frame<Bytes>, io::Error>>> {
+        if !self.closed.is_cancelled() {
+            match std::task::ready!(self.chunks.poll_recv(cx)) {
+                Some(bytes) => return Poll::Ready(Some(Ok(Frame::data(bytes)))),
+                None if self.complete.load(Ordering::Acquire) => return Poll::Ready(None),
+                None => {}
+            }
+        }
+        Poll::Ready(Some(Err(io::Error::new(
+            io::ErrorKind::ConnectionAborted,
+            "Fetch upload interrupted",
+        ))))
+    }
+}
+
+fn matches_integrity(metadata: &str, bytes: &[u8]) -> bool {
+    let mut strongest = 0;
+    let mut digests = Vec::new();
+    for item in metadata.split_ascii_whitespace() {
+        let Some((algorithm, value)) = item.split_once('-') else {
+            continue;
+        };
+        let strength = match algorithm {
+            "sha256" => 1,
+            "sha384" => 2,
+            "sha512" => 3,
+            _ => continue,
+        };
+        let digest = value.split('?').next().unwrap_or_default();
+        if strength < strongest
+            || digest.is_empty()
+            || !digest
+                .trim_end_matches('=')
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"+/-_".contains(&c))
+            || digest.len() - digest.trim_end_matches('=').len() > 2
+        {
+            continue;
+        }
+        if strength > strongest {
+            strongest = strength;
+            digests.clear();
+        }
+        digests.push(digest);
+    }
+    let computed = match strongest {
+        1 => Sha256::digest(bytes).to_vec(),
+        2 => Sha384::digest(bytes).to_vec(),
+        3 => Sha512::digest(bytes).to_vec(),
+        _ => return true,
+    };
+    let decoder = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent),
+    );
+    digests.into_iter().any(|digest| {
+        let standard = digest.replace('-', "+").replace('_', "/");
+        decoder
+            .decode(standard)
+            .is_ok_and(|digest| digest == computed)
+    })
+}
+
+fn determine_referrer(referrer: Url, target: &Url, policy: &str) -> Option<Url> {
+    let downgrade = referrer.scheme() == "https"
+        && target.scheme() == "http"
+        && !matches!(target.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let same_origin = referrer.origin() == target.origin();
+    let origin_only = match policy {
+        "no-referrer" => return None,
+        "same-origin" if !same_origin => return None,
+        "no-referrer-when-downgrade" | "strict-origin" if downgrade => return None,
+        "strict-origin-when-cross-origin" | "" if !same_origin && downgrade => return None,
+        "origin" | "strict-origin" => true,
+        "origin-when-cross-origin" | "strict-origin-when-cross-origin" | "" => !same_origin,
+        _ => false,
+    };
+    if origin_only || referrer.as_str().len() > 4096 {
+        Url::parse(&referrer.origin().ascii_serialization()).ok()
+    } else {
+        Some(referrer)
+    }
+}
+
+fn redirect_referrer_policy(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get_all("referrer-policy")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(',').map(str::trim))
+        .filter(|value| {
+            matches!(
+                *value,
+                "no-referrer"
+                    | "no-referrer-when-downgrade"
+                    | "same-origin"
+                    | "origin"
+                    | "strict-origin"
+                    | "origin-when-cross-origin"
+                    | "strict-origin-when-cross-origin"
+                    | "unsafe-url"
+            )
+        })
+        .last()
 }
 
 enum Head {
@@ -134,6 +293,15 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
             .map_err(failed)?
     };
     let mut url = Url::parse(&input.url).map_err(failed)?;
+    let mut referrer = Url::parse(&input.referrer)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"));
+    if let Some(referrer) = &mut referrer {
+        let _ = referrer.set_username("");
+        let _ = referrer.set_password(None);
+        referrer.set_fragment(None);
+    }
+    let mut referrer_policy = input.referrer_policy;
     let mut method = Method::from_bytes(input.method.as_bytes()).map_err(failed)?;
     let mut headers = HeaderMap::new();
     for (name, value) in input.headers {
@@ -156,6 +324,8 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         }
     }
     let mut body = input.body;
+    let mut upload = input.upload;
+    let streaming = upload.is_some();
     for redirects in 0..=20 {
         if !matches!(url.scheme(), "http" | "https")
             || !url.username().is_empty()
@@ -166,8 +336,14 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         let mut request = client
             .request(method.clone(), url.clone())
             .headers(headers.clone());
+        referrer = referrer.and_then(|value| determine_referrer(value, &url, &referrer_policy));
+        if let Some(referrer) = &referrer {
+            request = request.header(header::REFERER, referrer.as_str());
+        }
         if let Some(body) = &body {
             request = request.body(body.clone());
+        } else if let Some(upload) = upload.take() {
+            request = request.body(reqwest::Body::wrap(upload));
         }
         let response = request.send().await.map_err(failed)?;
         let status = response.status().as_u16();
@@ -182,8 +358,14 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         let Some(location) = response.headers().get(header::LOCATION) else {
             return Ok(Head::Response(response, redirects != 0));
         };
+        if let Some(policy) = redirect_referrer_policy(response.headers()) {
+            referrer_policy = policy.to_owned();
+        }
         if redirects == 20 {
             return Err("Too many redirects".into());
+        }
+        if streaming && redirects == 0 && status != 303 {
+            return Err("Cannot resend a streaming request body after redirect".into());
         }
         let mut next = url
             .join(std::str::from_utf8(location.as_bytes()).map_err(failed)?)
@@ -240,6 +422,13 @@ fn finish_head<'s>(scope: &mut PinScope<'s, '_>, (id, head): (u32, Result<Head>)
     };
     let (response, redirected) = response;
     let status = response.status();
+    let status_text = match response.version() {
+        http::Version::HTTP_09 | http::Version::HTTP_2 | http::Version::HTTP_3 => Vec::new(),
+        _ => response.extensions().get::<ReasonPhrase>().map_or_else(
+            || status.canonical_reason().unwrap_or("").as_bytes().to_vec(),
+            |phrase| phrase.as_bytes().to_vec(),
+        ),
+    };
     let mut url = response.url().clone();
     url.set_fragment(None);
     let headers = response.headers().clone();
@@ -252,13 +441,14 @@ fn finish_head<'s>(scope: &mut PinScope<'s, '_>, (id, head): (u32, Result<Head>)
         entries.push(v8::Array::new_with_elements(scope, &[name, value.into()]).into());
     }
     let entries = v8::Array::new_with_elements(scope, &entries).into();
-    let status_text = js_string(scope, status.canonical_reason().unwrap_or(""));
+    let status_text =
+        v8::String::new_from_one_byte(scope, &status_text, v8::NewStringType::Normal)?;
     let status = v8::Integer::new_from_unsigned(scope, status.as_u16().into()).into();
     let url = js_string(scope, url.as_str());
     let redirected = v8::Boolean::new(scope, redirected).into();
     Some(Ok(v8::Array::new_with_elements(
         scope,
-        &[status, status_text, entries, url, redirected],
+        &[status, status_text.into(), entries, url, redirected],
     )
     .into()))
 }
@@ -292,6 +482,11 @@ pub fn dispatch<'s>(
         let port = args.get(4).uint32_value(scope)? as u16;
         return Some(v8::Boolean::new(scope, bypass_proxy(&rules, &host, port)).into());
     }
+    if op == "integrity" {
+        let metadata = string(scope, args.get(2))?;
+        let bytes = bytes(scope, args.get(3))?;
+        return Some(v8::Boolean::new(scope, matches_integrity(&metadata, &bytes)).into());
+    }
     if op == "start" {
         let url = string(scope, args.get(2))?;
         let method = string(scope, args.get(3))?;
@@ -303,15 +498,36 @@ pub fn dispatch<'s>(
             let value = pair.get_index(scope, 1)?;
             headers.push((string(scope, name)?, bytes(scope, value)?));
         }
+        let (upload_transfer, upload) = if args.get(5).is_true() {
+            let (sender, chunks) = mpsc::channel(1);
+            let closed = CancellationToken::new();
+            let complete = Arc::new(AtomicBool::new(false));
+            let upload = Upload {
+                chunks,
+                closed: closed.clone(),
+                complete: complete.clone(),
+            };
+            (
+                Some(UploadTransfer {
+                    sender: Some(sender),
+                    closed,
+                    complete,
+                }),
+                Some(upload),
+            )
+        } else {
+            (None, None)
+        };
         let input = Request {
             url,
             method,
             headers,
-            body: if args.get(5).is_null() {
+            body: if upload.is_some() || args.get(5).is_null() {
                 None
             } else {
                 Some(bytes(scope, args.get(5))?)
             },
+            upload,
             redirect: string(scope, args.get(6))?,
             proxies: if let Ok(proxies) = Local::<v8::Array>::try_from(args.get(7)) {
                 let http = proxies.get_index(scope, 0)?;
@@ -325,6 +541,8 @@ pub fn dispatch<'s>(
             } else {
                 None
             },
+            referrer: string(scope, args.get(8))?,
+            referrer_policy: string(scope, args.get(9))?,
         };
         let resolver = v8::PromiseResolver::new(scope)?;
         let promise = resolver.get_promise(scope).into();
@@ -340,6 +558,9 @@ pub fn dispatch<'s>(
                 body: None,
             },
         );
+        if let Some(upload) = upload_transfer {
+            runtime.fetch.uploads.insert(id, upload);
+        }
         let client = runtime.fetch.client.clone();
         runtime.io.submit(
             resolver,
@@ -356,12 +577,77 @@ pub fn dispatch<'s>(
         return Some(v8::Array::new_with_elements(scope, &[id, promise]).into());
     }
     let id = args.get(2).uint32_value(scope)?;
-    if op == "cancel" {
+    if op == "cancel" || op == "releaseResponse" {
         let runtime = scope.get_slot_mut::<Runtime>()?;
         if let Some(transfer) = runtime.fetch.transfers.remove(&id) {
             transfer.cancel.cancel();
         }
+        if op == "cancel"
+            && let Some(upload) = runtime.fetch.uploads.remove(&id)
+        {
+            upload.closed.cancel();
+        }
         return Some(v8::undefined(scope).into());
+    }
+    if op == "closeUpload" {
+        let runtime = scope.get_slot_mut::<Runtime>()?;
+        if let Some(upload) = runtime.fetch.uploads.get_mut(&id) {
+            if args.get(3).is_true() {
+                upload.complete.store(true, Ordering::Release);
+            } else {
+                upload.closed.cancel();
+            }
+            upload.sender.take();
+        }
+        return Some(v8::undefined(scope).into());
+    }
+    if op == "uploadClosed" {
+        let resolver = v8::PromiseResolver::new(scope)?;
+        let promise = resolver.get_promise(scope).into();
+        let resolver = Global::new(scope, resolver);
+        let runtime = scope.get_slot_mut::<Runtime>()?;
+        let closed = runtime
+            .fetch
+            .uploads
+            .get(&id)
+            .map(|upload| upload.closed.clone());
+        runtime.io.submit(
+            resolver,
+            async move {
+                if let Some(closed) = closed {
+                    closed.cancelled().await;
+                }
+                id
+            },
+            finish_upload,
+        );
+        return Some(promise);
+    }
+    if op == "write" {
+        let chunk = Bytes::from(bytes(scope, args.get(3))?);
+        let resolver = v8::PromiseResolver::new(scope)?;
+        let promise = resolver.get_promise(scope).into();
+        let resolver = Global::new(scope, resolver);
+        let runtime = scope.get_slot_mut::<Runtime>()?;
+        let upload = runtime
+            .fetch
+            .uploads
+            .get(&id)
+            .and_then(|upload| Some((upload.sender.clone()?, upload.closed.clone())));
+        runtime.io.submit(
+            resolver,
+            async move {
+                let Some((sender, cancel)) = upload else {
+                    return false;
+                };
+                tokio::select! {
+                    _ = cancel.cancelled() => false,
+                    result = sender.send(chunk) => result.is_ok(),
+                }
+            },
+            |scope, written| Some(Ok(v8::Boolean::new(scope, written).into())),
+        );
+        return Some(promise);
     }
     if op != "read" {
         return None;

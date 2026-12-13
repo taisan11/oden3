@@ -956,6 +956,8 @@ const assert = require('node:assert/strict');
   Object.defineProperty(custom, 'body', { value: new Response('override').body });
   const routes = { '/text': text, '/binary': binary, '/cloned': buffered,
     '/custom': custom, '/empty': new Response(''), '/malformed': new Response(malformed),
+    '/blob': new Response(new Blob(['abc'], { type: ' Text/Plain ' }),
+      { headers: { 'x-test': 'ok', 'set-cookie2': 'filtered' } }),
     '/explicit': new Response('ok', { headers: { 'content-length': '2' } }) };
   const server = Oden.serve({ port: 0, fetch(request) { return routes[new URL(request.url).pathname]; } });
   try {
@@ -974,6 +976,12 @@ const assert = require('node:assert/strict');
     const bytesReply = await fetch(new URL('/binary', server.url));
     assert.equal(bytesReply.headers.get('content-length'), '3');
     assert.deepEqual([...await bytesReply.bytes()], [0, 255, 128]);
+    const blobReply = await fetch(new URL('/blob', server.url));
+    assert.equal(blobReply.headers.get('content-length'), '3');
+    assert.equal(blobReply.headers.get('content-type'), 'text/plain');
+    assert.equal(blobReply.headers.get('x-test'), 'ok');
+    assert.equal(blobReply.headers.get('set-cookie2'), null);
+    assert.equal(await blobReply.text(), 'abc');
     const empty = await fetch(new URL('/empty', server.url));
     assert.equal(empty.headers.get('content-length'), '0');
     assert.equal(await empty.text(), '');
@@ -2834,6 +2842,426 @@ fn wintertc_fetch_streams_http_and_cancels_requests() {
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "fetch http ok\n");
     server.join().unwrap();
+}
+
+#[test]
+fn wintertc_fetch_keeps_uploading_after_early_response_headers() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { createServer } = require('node:net');
+const { once } = require('node:events');
+const encoder = new TextEncoder();
+const sockets = new Set();
+let finishUpload;
+const received = new Promise(resolve => { finishUpload = resolve; });
+let finishValidation;
+const validated = new Promise(resolve => { finishValidation = resolve; });
+const server = createServer(socket => {
+  sockets.add(socket);
+  socket.on('close', () => sockets.delete(socket));
+  let request = '';
+  let replied = false;
+  socket.on('data', chunk => {
+    request += chunk.toString();
+    if (!replied && request.includes('\r\n\r\n')) {
+      replied = true;
+      if (request.startsWith('POST /reject ')) {
+        socket.end('HTTP/1.1 413 Content Too Large\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntoo big');
+      } else if (request.startsWith('POST /overload ')) {
+        socket.pause();
+        socket.write('HTTP/1.1 413 Content Too Large\r\nContent-Length: 8388608\r\nConnection: close\r\n\r\n');
+        socket.end(Buffer.alloc(8388608, 0x61));
+      } else if (request.startsWith('POST /validate ')) {
+        socket.write('HTTP/1.1 422 Unprocessable Content\r\nContent-Length: 3\r\n\r\nbad');
+      } else socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+    }
+    if (request.endsWith('0\r\n\r\n')) {
+      if (request.startsWith('POST /validate ')) finishValidation(request);
+      else finishUpload(request);
+      request = '';
+      replied = false;
+    }
+  });
+});
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  let finished = false;
+  let cancelled = false;
+  let finishProducing;
+  const canFinish = new Promise(resolve => { finishProducing = resolve; });
+  const body = new ReadableStream({
+    async start(controller) {
+      controller.enqueue(encoder.encode('first'));
+      await canFinish;
+      if (cancelled) return;
+      controller.enqueue(encoder.encode('last'));
+      finished = true;
+      controller.close();
+    },
+    cancel() { cancelled = true; },
+  });
+  const watchdog = setTimeout(() => { throw new Error('Upload did not finish'); }, 5000);
+  try {
+    const response = await fetch('http://127.0.0.1:' + server.address().port, {
+      method: 'POST', duplex: 'half', body, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(finished, false);
+    assert.equal(cancelled, false);
+    assert.equal(await response.text(), 'ok');
+    await response.body.cancel();
+    finishProducing();
+    assert.match(await received, /4\r\nlast\r\n0\r\n\r\n$/);
+    let cancelRejectedUpload;
+    const rejectedUploadCancelled = new Promise(resolve => { cancelRejectedUpload = resolve; });
+    const rejectedUpload = new ReadableStream({
+      start(controller) { controller.enqueue(encoder.encode('first')); },
+      cancel() { cancelRejectedUpload(); },
+    });
+    const rejected = await fetch('http://127.0.0.1:' + server.address().port + '/reject', {
+      method: 'POST', duplex: 'half', body: rejectedUpload, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(rejected.status, 413);
+    assert.equal(await rejected.text(), 'too big');
+    await rejectedUploadCancelled;
+    let validationCancelled = false;
+    let finishProducingValidation;
+    const canFinishValidation = new Promise(resolve => { finishProducingValidation = resolve; });
+    const validationUpload = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(encoder.encode('first'));
+        await canFinishValidation;
+        if (validationCancelled) return;
+        controller.enqueue(encoder.encode('last'));
+        controller.close();
+      },
+      cancel() { validationCancelled = true; },
+    });
+    const result = await fetch('http://127.0.0.1:' + server.address().port + '/validate', {
+      method: 'POST', duplex: 'half', body: validationUpload, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(result.status, 422);
+    assert.equal(await result.text(), 'bad');
+    assert.equal(validationCancelled, false);
+    finishProducingValidation();
+    assert.match(await validated, /4\r\nlast\r\n0\r\n\r\n$/);
+
+    let chunks = 0;
+    let cancelLargeUpload;
+    const largeUploadCancelled = new Promise(resolve => { cancelLargeUpload = resolve; });
+    const largeUpload = new ReadableStream({
+      pull(controller) {
+        controller.enqueue(new Uint8Array(1024 * 1024));
+        if (++chunks === 32) controller.close();
+      },
+      cancel() { cancelLargeUpload(); },
+    });
+    const overloaded = await fetch('http://127.0.0.1:' + server.address().port + '/overload', {
+      method: 'POST', duplex: 'half', body: largeUpload, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(overloaded.status, 413);
+    assert.equal((await overloaded.bytes()).byteLength, 8388608);
+    await largeUploadCancelled;
+    assert(chunks < 32);
+    console.log('fetch handled early responses');
+  } finally {
+    clearTimeout(watchdog);
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "fetch handled early responses\n");
+}
+
+#[test]
+fn wintertc_fetch_terminates_interrupted_uploads_without_eof() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { createServer } = require('node:net');
+const { once } = require('node:events');
+const encoder = new TextEncoder();
+
+async function check(interrupt) {
+  let capture;
+  const received = new Promise(resolve => { capture = resolve; });
+  const sockets = new Set();
+  const server = createServer(socket => {
+    sockets.add(socket);
+    let request = '';
+    let replied = false;
+    socket.on('error', () => {});
+    socket.on('close', () => {
+      sockets.delete(socket);
+      capture(request);
+    });
+    socket.on('data', chunk => {
+      request += chunk.toString();
+      if (!replied && request.endsWith('5\r\nfirst\r\n')) {
+        replied = true;
+        socket.write(interrupt === 'cancel'
+          ? 'HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab'
+          : 'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+      }
+      if (request.endsWith('0\r\n\r\n')) capture(request);
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  const watchdog = setTimeout(() => { throw new Error('Interrupted upload did not close: ' + interrupt); }, 5000);
+  let streamController;
+  let cancelSource;
+  const cancelled = new Promise(resolve => { cancelSource = resolve; });
+  const body = new ReadableStream({
+    start(controller) {
+      streamController = controller;
+      controller.enqueue(encoder.encode('first'));
+    },
+    cancel(reason) { cancelSource(reason); },
+  });
+  const abort = new AbortController();
+  const reason = new Error(interrupt);
+  try {
+    await once(server, 'listening');
+    const response = await fetch('http://127.0.0.1:' + server.address().port, {
+      method: 'POST', duplex: 'half', body, signal: abort.signal,
+    });
+    if (interrupt === 'cancel') {
+      const reader = response.body.getReader();
+      assert.deepEqual(await reader.read(), { value: encoder.encode('ab'), done: false });
+      await reader.cancel(reason);
+      assert.equal(await cancelled, reason);
+    } else {
+      assert.equal(await response.text(), 'ok');
+      if (interrupt === 'abort') {
+        abort.abort(reason);
+        assert.equal(await cancelled, reason);
+      } else streamController.error(reason);
+    }
+    assert.match(await received, /\r\n5\r\nfirst\r\n$/);
+  } finally {
+    clearTimeout(watchdog);
+    for (const socket of sockets) socket.destroy();
+    server.close();
+  }
+}
+(async () => {
+  for (const interrupt of ['abort', 'error', 'cancel']) await check(interrupt);
+  console.log('interrupted uploads did not send EOF');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "interrupted uploads did not send EOF\n");
+}
+
+#[test]
+fn wintertc_fetch_uploads_incrementally_and_checks_integrity() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { createHash } = require('node:crypto');
+const { createServer } = require('node:http');
+const { once } = require('node:events');
+const encoder = new TextEncoder();
+const reason = new Error('stop upload');
+const timeout = () => AbortSignal.timeout(3000);
+let sawFirst;
+let cancelled;
+const first = new Promise(resolve => { sawFirst = resolve; });
+const server = Oden.serve({ port: 0, async fetch(request) {
+  switch (new URL(request.url).pathname) {
+    case '/upload': {
+      const reader = request.body.getReader();
+      const chunks = [];
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+        sawFirst();
+      }
+      return new Response(Buffer.concat(chunks));
+    }
+    case '/redirect': return Response.redirect(new URL('/target', request.url), 303);
+    case '/retry': return Response.redirect(new URL('/target', request.url), 307);
+    case '/target': return new Response(request.method);
+    case '/referer': return new Response(request.headers.get('referer') ?? 'none');
+    case '/referrer-redirect': return new Response(null, { status: 302, headers: {
+      location: '/referer', 'referrer-policy': 'no-referrer',
+    } });
+    case '/referrer-strip': return new Response(null, { status: 302, headers: {
+      location: '/referrer-relax', 'referrer-policy': 'no-referrer',
+    } });
+    case '/referrer-relax': return new Response(null, { status: 302, headers: {
+      location: crossOrigin, 'referrer-policy': 'unsafe-url',
+    } });
+    case '/abort': return new Response(await request.text());
+    default: return new Response('hello');
+  }
+} });
+let crossOrigin;
+(async () => {
+  try {
+    const url = new URL('/upload', server.url);
+    const stream = new ReadableStream({
+      async start(controller) {
+        controller.enqueue(new Uint8Array());
+        controller.enqueue(encoder.encode('first'));
+        await first;
+        controller.enqueue(encoder.encode(' second'));
+        controller.close();
+      },
+    });
+    const request = new Request(url, { method: 'POST', duplex: 'half', body: stream });
+    assert.equal(request.body, stream);
+    assert.equal(await (await fetch(request, { signal: timeout() })).text(), 'first second');
+    assert.equal(request.bodyUsed, true);
+    const upload = () => ({
+      method: 'POST', duplex: 'half', signal: timeout(),
+      body: new ReadableStream({ start(c) { c.enqueue(encoder.encode('body')); c.close(); } }),
+    });
+    assert.equal(await (await fetch(new URL('/redirect', server.url), upload())).text(), 'GET');
+    await assert.rejects(fetch(new URL('/retry', server.url), upload()), TypeError);
+
+    const controller = new AbortController();
+    const stalled = new ReadableStream({
+      start(c) { c.enqueue(encoder.encode('first')); },
+      cancel(error) { cancelled = error; },
+    });
+    const pending = fetch(new URL('/abort', server.url), {
+      method: 'POST', duplex: 'half', body: stalled, signal: controller.signal,
+    });
+    setTimeout(() => controller.abort(reason), 20);
+    await assert.rejects(pending, error => error === reason);
+    assert.equal(cancelled, reason);
+    let earlyCancelled;
+    const unread = new ReadableStream({ cancel(error) { earlyCancelled = error; } });
+    const unreadRequest = new Request(url, { method: 'POST', duplex: 'half', body: unread });
+    await assert.rejects(fetch(unreadRequest, { signal: AbortSignal.abort(reason) }), error => error === reason);
+    assert.equal(earlyCancelled, reason);
+    assert.equal(unread.locked, false);
+
+    const sha256 = createHash('sha256').update('hello').digest('base64');
+    const sha512 = createHash('sha512').update('else').digest('base64');
+    const strongest = createHash('sha512').update('hello').digest('base64url');
+    const verified = await fetch(server.url, { integrity: 'sha256-' + sha256 });
+    assert.equal(verified.bodyUsed, false);
+    assert.equal(await verified.text(), 'hello');
+    assert.equal(await (await fetch('data:,hello', { integrity: 'sha512-' + strongest })).text(), 'hello');
+    await assert.rejects(fetch(server.url, { integrity: 'sha256-' + sha256 + ' sha512-' + sha512 }), TypeError);
+    await assert.rejects(fetch(server.url, { method: 'HEAD', integrity: 'sha256-' + sha256 }), TypeError);
+    await assert.rejects(fetch(server.url, { mode: 'same-origin', cache: 'only-if-cached' }), TypeError);
+    const referrer = new URL('/source?x=1#secret', server.url);
+    assert.equal(await (await fetch(new URL('/referer', server.url), { referrer })).text(),
+      new URL('/source?x=1', server.url).href);
+    assert.equal(await (await fetch(new URL('/referrer-redirect', server.url), { referrer })).text(), 'none');
+    const http = createServer((request, response) => {
+      response.writeHead(200, 'Custom reason');
+      response.end(request.url === '/referer' ? request.headers.referer ?? 'none' : 'ok');
+    });
+    http.listen(0, '127.0.0.1');
+    await once(http, 'listening');
+    try {
+      const custom = await fetch('http://127.0.0.1:' + http.address().port);
+      assert.equal(custom.statusText, 'Custom reason');
+      assert.equal(await custom.text(), 'ok');
+      crossOrigin = 'http://127.0.0.1:' + http.address().port + '/referer';
+      assert.equal(await (await fetch(new URL('/referrer-strip', server.url), { referrer })).text(), 'none');
+    } finally { http.close(); }
+    console.log('fetch upload and integrity ok');
+  } finally { await server.stop(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "fetch upload and integrity ok\n");
+}
+
+#[test]
+fn wintertc_fetch_guards_and_parses_multipart_parameters() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const url = 'https://example.test/';
+const request = new Request(url, { headers: {
+  'content-length': '999', 'sec-fetch-mode': 'navigate', 'x-method-override': 'GET, TRACE', 'x-ok': 'yes',
+} });
+assert.deepEqual([...request.headers], [['x-ok', 'yes']]);
+request.headers.set('host', 'other.test');
+assert.equal(request.headers.has('host'), false);
+const noCors = new Request(url, { method: 'POST', mode: 'no-cors', headers: {
+  accept: 'x'.repeat(120), 'x-extra': 'no', 'content-type': 'application/json', range: 'bytes=0-2',
+}, body: 'text' });
+noCors.headers.append('accept', 'way too long');
+assert.equal(noCors.headers.get('accept'), 'x'.repeat(120));
+assert.equal(noCors.headers.get('content-type'), 'text/plain;charset=UTF-8');
+assert.equal(noCors.headers.has('x-extra'), false);
+assert.equal(noCors.headers.has('range'), false);
+const duplicateEntries = [
+  ['accept', 'x'.repeat(64)], ['accept', 'y'.repeat(63)],
+  ['accept-language', 'a'.repeat(64)], ['accept-language', 'b'.repeat(62)],
+];
+const duplicates = new Headers(duplicateEntries);
+const filtered = new Request(url, { mode: 'no-cors', headers: duplicates });
+assert.equal(filtered.headers.get('accept'), null);
+assert.equal(filtered.headers.get('accept-language'), duplicates.get('accept-language'));
+assert.equal(filtered.headers.get('accept-language').length, 128);
+const copiedDuplicates = new Request(new Request(url, { headers: duplicateEntries }), { mode: 'no-cors' });
+assert.equal(copiedDuplicates.headers.get('accept'), 'x'.repeat(64));
+assert.equal(copiedDuplicates.headers.get('accept-language'), duplicates.get('accept-language'));
+duplicates[Symbol.iterator] = function* () { yield ['accept', 'custom']; };
+assert.equal(new Request(url, { mode: 'no-cors', headers: duplicates }).headers.get('accept'), 'custom');
+noCors.clone().headers.append('content-language', 'fr-FR');
+const copied = new Request(request, { mode: 'no-cors' });
+assert.equal(copied.headers.has('x-ok'), false);
+assert.throws(() => new Request(url, { method: 'POST', body: new ReadableStream() }), TypeError);
+assert.throws(() => new Request(url, { method: 'POST', mode: 'no-cors', duplex: 'half', body: new ReadableStream() }), TypeError);
+assert.throws(() => new Request(url, { method: 'POST', keepalive: true, duplex: 'half', body: new ReadableStream() }), TypeError);
+assert.throws(() => new Request(url, { duplex: 'full' }), TypeError);
+assert.throws(() => new Request(url, { referrerPolicy: 'invalid' }), TypeError);
+assert.throws(() => new Request(url, { referrer: '/relative-with-no-base' }), TypeError);
+assert.equal(new Request(url, { referrer: 'https://example.test' }).referrer, url);
+assert.equal(new Request(url, null).method, 'GET');
+assert.throws(() => new Request(url, { window: {} }), TypeError);
+assert.equal(request.isReloadNavigation, false);
+assert.equal(request.isHistoryNavigation, false);
+assert.equal(Object.prototype.toString.call(request), '[object Request]');
+const response = new Response(null, { headers: { 'set-cookie2': 'filtered', 'set-cookie': 'explicit=1' } });
+response.headers.append('set-cookie2', 'filtered again');
+assert.deepEqual([...response.headers], [['set-cookie', 'explicit=1']]);
+assert.throws(() => Response.redirect(url).clone().headers.delete('location'), TypeError);
+const headers = new Headers({ a: 'a', c: 'c' });
+const iterator = headers.entries();
+assert.deepEqual(iterator.next().value, ['a', 'a']);
+headers.set('b', 'b');
+assert.deepEqual([...iterator], [['b', 'b'], ['c', 'c']]);
+assert.throws(() => new Headers(['ab']), TypeError);
+assert.throws(() => new Headers().forEach(null), TypeError);
+(async () => {
+  const multipart = [
+    'preamble', '--the-boundary ', 'Content-Disposition: form-data; name=field', '',
+    '\ufeffvalue', '--the-boundary--false-delimiter',
+    '--the-boundary', 'Content-Disposition: form-data; name=file; filename="a\\";b.txt"', '',
+    'content', '--the-boundary--', 'epilogue',
+  ].join('\r\n');
+  const form = await new Response(multipart, { headers: {
+    'content-type': 'Multipart/Form-Data; boundary="the-boundary"',
+  } }).formData();
+  assert.equal(form.get('field'), '\ufeffvalue\r\n--the-boundary--false-delimiter');
+  assert.equal(form.get('file').name, 'a";b.txt');
+  assert.equal(form.get('file').type, 'text/plain');
+  assert.equal(await form.get('file').text(), 'content');
+  const encoded = await new Response('?name=value', { headers: {
+    'content-type': 'application/x-www-form-urlencoded',
+  } }).formData();
+  assert.equal(encoded.get('?name'), 'value');
+  assert.equal(await (await fetch('data:,ok', { method: 'POST' })).text(), 'ok');
+  assert.equal((await fetch('data:,ok', { method: 'HEAD' })).body, null);
+  console.log('fetch guards and multipart ok');
+})().catch(error => { console.error(error); process.exitCode = 1; });
+"#,
+    );
+    assert_eq!(stdout(&output), "fetch guards and multipart ok\n");
 }
 
 #[test]
