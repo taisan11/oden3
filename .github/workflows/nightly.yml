@@ -48,7 +48,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake clang libclang-dev
+          sudo apt-get install -y cmake clang libclang-dev g++-12
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - name: Install native build dependencies (macOS)
         if: runner.os == 'macOS'
         run: |

@@ -1,34 +1,250 @@
 use super::{code_units, js_units, querystring};
 use crate::js_string;
-use url::{Host, Position, Url};
+use ada_url::Url as WebUrl;
+use url::{Host, Url};
+use urlpattern::{
+    RegexSyntax, UrlPatternOptions,
+    quirks::{self, StringOrInit, UrlPatternInit},
+    regexp::RegExp,
+};
 use v8::{Local, PinScope, Value};
 
-fn parts<'s>(scope: &mut PinScope<'s, '_>, url: &Url) -> Local<'s, Value> {
-    let origin = url.origin().ascii_serialization();
-    let port = url.port().map(|port| port.to_string());
-    let fields = [
-        url.as_str(),
-        &origin,
+fn has_idna_input(text: &str) -> bool {
+    !text.is_ascii() || text.contains('%')
+}
+
+fn parse_idna_url(url: &Url) -> Option<WebUrl> {
+    // The Rust IDNA tables can support newer Unicode characters than Ada's bundled tables.
+    if matches!(
         url.scheme(),
+        "http" | "https" | "ws" | "wss" | "ftp" | "file"
+    ) && url
+        .host_str()?
+        .split('.')
+        .any(|label| label.starts_with("xn--"))
+    {
+        WebUrl::parse(url.as_str(), None).ok()
+    } else {
+        None
+    }
+}
+
+fn parse_idna_fallback(input: &str, base: Option<&str>) -> Option<WebUrl> {
+    if !has_idna_input(input) && !base.is_some_and(has_idna_input) {
+        return None;
+    }
+    let base = base.map(Url::parse).transpose().ok()?;
+    if let Some(canonical_base) = base.as_ref().and_then(parse_idna_url)
+        && let Ok(url) = WebUrl::parse(input, Some(canonical_base.href()))
+    {
+        return Some(url);
+    }
+    let url = Url::options().base_url(base.as_ref()).parse(input).ok()?;
+    parse_idna_url(&url)
+}
+
+fn parse_url(input: &str, base: Option<&str>) -> Option<WebUrl> {
+    WebUrl::parse(input, base)
+        .ok()
+        .or_else(|| parse_idna_fallback(input, base))
+}
+
+fn parts<'s>(scope: &mut PinScope<'s, '_>, url: &WebUrl) -> Local<'s, Value> {
+    let origin = url.origin();
+    let fields = [
+        url.href(),
+        &origin,
+        url.protocol(),
         url.username(),
-        url.password().unwrap_or_default(),
-        url.host_str().unwrap_or_default(),
-        port.as_deref().unwrap_or_default(),
-        url.path(),
-        url.query().unwrap_or_default(),
-        url.fragment().unwrap_or_default(),
+        url.password(),
+        url.hostname(),
+        url.port(),
+        url.pathname(),
+        url.search(),
+        url.hash(),
     ]
     .map(|part| js_string(scope, part));
     v8::Array::new_with_elements(scope, &fields).into()
+}
+
+struct PatternRegexp {
+    source: String,
+    ignore_case: bool,
+}
+
+impl RegExp for PatternRegexp {
+    fn syntax() -> RegexSyntax {
+        RegexSyntax::EcmaScript
+    }
+
+    fn parse(source: &str, flags: &str, _: bool) -> Result<Self, ()> {
+        Ok(Self {
+            source: source.to_owned(),
+            ignore_case: flags.contains('i'),
+        })
+    }
+
+    fn matches<'a>(&self, text: &'a str) -> Option<Vec<Option<&'a str>>> {
+        // Only the parser's special-scheme check runs here; V8 validates and runs user matches.
+        let flags = if self.ignore_case { "vi" } else { "v" };
+        let captures = regress::Regex::with_flags(&self.source, flags)
+            .ok()?
+            .find(text)?
+            .captures;
+        Some(
+            captures
+                .into_iter()
+                .map(|span| span.map(|span| &text[span]))
+                .collect(),
+        )
+    }
+
+    fn pattern_string(&self) -> &str {
+        &self.source
+    }
+}
+
+fn pattern_input<'s>(
+    scope: &mut PinScope<'s, '_>,
+    value: Local<'s, Value>,
+) -> Option<StringOrInit<'static>> {
+    if value.is_string() {
+        return Some(StringOrInit::String(
+            value.to_rust_string_lossy(scope).into(),
+        ));
+    }
+    let fields = Local::<v8::Array>::try_from(value).ok()?;
+    let [
+        protocol,
+        username,
+        password,
+        hostname,
+        port,
+        pathname,
+        search,
+        hash,
+        base_url,
+    ] = std::array::from_fn(|index| {
+        let value = fields.get_index(scope, index as u32)?;
+        value.is_string().then(|| value.to_rust_string_lossy(scope))
+    });
+    Some(StringOrInit::Init(UrlPatternInit {
+        protocol,
+        username,
+        password,
+        hostname,
+        port,
+        pathname,
+        search,
+        hash,
+        base_url,
+    }))
+}
+
+fn pattern<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    compile: bool,
+) -> Option<Local<'s, Value>> {
+    let input = pattern_input(scope, args.get(2))?;
+    let base = args.get(3);
+    let base = base.is_string().then(|| base.to_rust_string_lossy(scope));
+    let base = base.as_deref();
+    if compile {
+        let init = match input {
+            StringOrInit::String(text) => base
+                .map(Url::parse)
+                .transpose()
+                .map_err(urlpattern::Error::Url)
+                .and_then(|base| {
+                    urlpattern::UrlPatternInit::parse_constructor_string::<PatternRegexp>(
+                        &text, base,
+                    )
+                }),
+            input => quirks::process_construct_pattern_input(input, base),
+        };
+        let options = UrlPatternOptions {
+            regex_syntax: RegexSyntax::EcmaScript,
+            ignore_case: args.get(4).is_true(),
+        };
+        let compiled = init.and_then(|init| quirks::parse_pattern::<PatternRegexp>(init, options));
+        let Ok(compiled) = compiled else {
+            return Some(v8::null(scope).into());
+        };
+        let components = [
+            compiled.protocol,
+            compiled.username,
+            compiled.password,
+            compiled.hostname,
+            compiled.port,
+            compiled.pathname,
+            compiled.search,
+            compiled.hash,
+        ];
+        let components = components.map(|component| {
+            let source = js_string(scope, &component.regexp_string);
+            let pattern = js_string(scope, &component.pattern_string);
+            let groups: Vec<_> = component
+                .group_name_list
+                .iter()
+                .map(|name| js_string(scope, name))
+                .collect();
+            let groups = v8::Array::new_with_elements(scope, &groups).into();
+            v8::Array::new_with_elements(scope, &[pattern, source, groups]).into()
+        });
+        let components = v8::Array::new_with_elements(scope, &components).into();
+        let has_groups = v8::Boolean::new(scope, compiled.has_regexp_groups).into();
+        return Some(v8::Array::new_with_elements(scope, &[components, has_groups]).into());
+    }
+
+    let fields = match input {
+        StringOrInit::String(input) => parse_url(input.as_ref(), base).map(|url| {
+            [
+                url.protocol().strip_suffix(':').unwrap_or_default(),
+                url.username(),
+                url.password(),
+                url.hostname(),
+                url.port(),
+                url.pathname(),
+                url.search().strip_prefix('?').unwrap_or_default(),
+                url.hash().strip_prefix('#').unwrap_or_default(),
+            ]
+            .map(|part| js_string(scope, part))
+        }),
+        input => quirks::process_match_input(input, base)
+            .ok()
+            .flatten()
+            .and_then(|(input, _)| quirks::parse_match_input(input))
+            .map(|input| {
+                [
+                    input.protocol,
+                    input.username,
+                    input.password,
+                    input.hostname,
+                    input.port,
+                    input.pathname,
+                    input.search,
+                    input.hash,
+                ]
+                .map(|part| js_string(scope, &part))
+            }),
+    };
+    Some(match fields {
+        Some(fields) => v8::Array::new_with_elements(scope, &fields).into(),
+        None => v8::null(scope).into(),
+    })
 }
 
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
+    let op = args.get(1).uint32_value(scope)?;
+    if op == 8 || op == 9 {
+        return pattern(scope, args, op == 8);
+    }
     let input = args.get(2).to_string(scope)?;
     let extra = args.get(3);
-    let op = args.get(1).uint32_value(scope)?;
     if op == 1 {
         let input = code_units(scope, input);
         if cfg!(windows) {
@@ -95,56 +311,89 @@ pub fn dispatch<'s>(
         return Some(js_string(scope, &host));
     }
     if op == 5 {
-        let mut url = Url::parse(&input).ok()?;
+        let mut url = WebUrl::parse(&input, None).ok()?;
         if !args.get(3).is_true() {
             let _ = url.set_password(None);
-            let _ = url.set_username("");
+            let _ = url.set_username(None);
         }
         if !args.get(4).is_true() {
-            url.set_query(None);
+            url.set_search(None);
         }
         if !args.get(5).is_true() {
-            url.set_fragment(None);
+            url.set_hash(None);
         }
         if args.get(6).is_true()
-            && let Some(Host::Domain(domain)) = url.host()
+            && url.host_type() == ada_url::HostType::Domain
+            && !url.hostname().is_empty()
         {
+            let href = url.href();
+            let end = url.components().host_end as usize;
             return Some(js_string(
                 scope,
                 &format!(
                     "{}{}{}",
-                    &url[..Position::BeforeHost],
-                    idna::domain_to_unicode(domain).0,
-                    &url[Position::AfterHost..],
+                    &href[..end - url.hostname().len()],
+                    idna::domain_to_unicode(url.hostname()).0,
+                    &href[end..],
                 ),
             ));
         }
         return Some(js_string(scope, url.as_str()));
     }
     if op == 6 {
-        let mut url = Url::parse(&input).ok()?;
+        let mut url = WebUrl::parse(&input, None).ok()?;
         let field = extra.uint32_value(scope)?;
         let value = args.get(4).to_string(scope)?.to_rust_string_lossy(scope);
-        let clean = value.replace(['\t', '\r', '\n'], "");
-        match field {
-            0 => url
-                .set_query((!clean.is_empty()).then(|| clean.strip_prefix('?').unwrap_or(&clean))),
-            1 => url.set_fragment(
-                (!clean.is_empty()).then(|| clean.strip_prefix('#').unwrap_or(&clean)),
-            ),
-            2 if !url.cannot_be_a_base() => url.set_path(&clean),
-            _ => {}
+        let result = match field {
+            0 => {
+                url.set_search(Some(&value));
+                Ok(())
+            }
+            1 => {
+                url.set_hash(Some(&value));
+                Ok(())
+            }
+            2 => url.set_pathname(Some(&value)),
+            3 => url.set_protocol(&value),
+            4 => url.set_username(Some(&value)),
+            5 => url.set_password(Some(&value)),
+            6 => url.set_hostname(Some(&value)),
+            7 => url.set_port(Some(&value)),
+            8 => url.set_host(Some(&value)),
+            _ => return None,
+        };
+        if result.is_err() && matches!(field, 6 | 8) && has_idna_input(&value) {
+            let fallback = Url::parse(&input).ok().and_then(|mut parsed| {
+                if field == 6 {
+                    url::quirks::set_hostname(&mut parsed, &value).ok()?;
+                } else {
+                    url::quirks::set_host(&mut parsed, &value).ok()?;
+                }
+                parse_idna_url(&parsed)
+            });
+            if let Some(fallback) = fallback {
+                url = fallback;
+            }
         }
         return Some(parts(scope, &url));
     }
-    let parsed = if extra.is_undefined() {
-        Url::parse(&input)
+    let base = if extra.is_undefined() {
+        None
     } else {
-        let base = extra.to_string(scope)?.to_rust_string_lossy(scope);
-        Url::parse(&base).and_then(|base| base.join(&input))
+        Some(extra.to_string(scope)?.to_rust_string_lossy(scope))
     };
-    Some(match parsed {
-        Ok(url) => parts(scope, &url),
-        Err(_) => v8::null(scope).into(),
+    if op == 7 {
+        return Some(
+            v8::Boolean::new(
+                scope,
+                WebUrl::can_parse(&input, base.as_deref())
+                    || parse_idna_fallback(&input, base.as_deref()).is_some(),
+            )
+            .into(),
+        );
+    }
+    Some(match parse_url(&input, base.as_deref()) {
+        Some(url) => parts(scope, &url),
+        None => v8::null(scope).into(),
     })
 }

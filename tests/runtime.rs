@@ -3505,6 +3505,64 @@ assert.throws(() => new Headers().forEach(null), TypeError);
 }
 
 #[test]
+fn wintertc_url_web_platform_tests() {
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/url-wpt.cjs"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    print!("{}", stdout(&output));
+}
+
+#[test]
+fn wintertc_url_interfaces() {
+    Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      const urlModule = require('node:url');
+      assert.strictEqual(urlModule.URL, URL);
+      assert.strictEqual(urlModule.URLSearchParams, URLSearchParams);
+      assert.strictEqual(urlModule.URLPattern, URLPattern);
+      for (const method of ['append', 'delete', 'get', 'getAll', 'has', 'set', 'forEach']) {
+        assert.throws(() => new URLSearchParams()[method](), TypeError);
+      }
+      assert.throws(() => new URLSearchParams(['ab']), TypeError);
+      assert.throws(() => new URLSearchParams().forEach({}), TypeError);
+      assert.throws(() => URLSearchParams.prototype.entries.call({}), TypeError);
+      assert.strictEqual(URLSearchParams.prototype[Symbol.iterator], URLSearchParams.prototype.entries);
+      const fn = Object.assign(() => {}, { a: 1, b: 2 });
+      assert.strictEqual(new URLSearchParams(fn).toString(), 'a=1&b=2');
+      const error = new Error('getter');
+      assert.throws(() => new URLSearchParams(Object.defineProperty(fn, 'c', {
+        enumerable: true, get() { throw error; },
+      })), (thrown) => thrown === error);
+      const url = new URL('https://example.org/?before=%20');
+      const params = url.searchParams;
+      url.href = { toString: () => 'https://example.net/?%EF%BB%BFx=2' };
+      assert.strictEqual(params, url.searchParams);
+      assert.strictEqual(params.get('\uFEFFx'), '2');
+      const idna = '\u2D0D\u{3F8CD}\uA868\u05AE.\u2D1E';
+      url.hostname = idna;
+      assert.strictEqual(url.hostname, 'xn--5cb172r175fug38a.xn--mlj');
+      assert.strictEqual(URL.canParse('https://' + idna), true);
+      assert.strictEqual(URL.parse('https://example.com', 'https://' + idna).hostname, 'example.com');
+      params.toString = () => 'wrong';
+      params.append('z', 'a b');
+      assert.strictEqual(url.search, '?%EF%BB%BFx=2&z=a+b');
+      const pattern = new URLPattern({ pathname: '/docs/:id([\\w&&[^a-z]]+)/:tab?' });
+      assert.strictEqual(pattern.hasRegExpGroups, true);
+      const match = pattern.exec('https://example.org/docs/123');
+      assert.deepStrictEqual(match.pathname.groups, { id: '123', tab: undefined });
+      assert.strictEqual(pattern.test('https://example.org/docs/abc'), false);
+      assert.strictEqual(new URLPattern().test(), true);
+    "#);
+}
+
+#[test]
 fn wintertc_fetch_data_and_web_globals() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');

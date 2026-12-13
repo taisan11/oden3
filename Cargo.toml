@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+ada-url = "4.0.0"
 aws-lc-rs = "1.20.0"
 aws-lc-sys = "0.48.0"
 base64 = "0.22"
@@ -32,6 +33,7 @@ md-5 = "0.10"
 memchr = "2"
 pbkdf2 = "0.12"
 pkcs8 = { version = "0.11", features = ["alloc"] }
+regress = "0.12.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "brotli", "deflate"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 scrypt = { version = "0.11", default-features = false }
@@ -47,6 +49,7 @@ tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"]
 tokio-rustls = { version = "0.26", default-features = false }
 tokio-util = "0.7"
 url = "2.5.9"
+urlpattern = "0.6.0"
 v8 = "158.1.0"
 webpki-roots = "1"
 x509-parser = "0.15"

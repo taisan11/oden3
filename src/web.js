@@ -814,20 +814,40 @@
   const percentDecode = (text) => host('buffer', 'percentDecode', String(text));
   const formEncode = (text) => encodeURIComponent(text).replace(/[!'()~]/g, (char) => '%' + char.charCodeAt(0).toString(16).toUpperCase()).replace(/%20/g, '+');
   const formDecode = (text) => Buffer.from(percentDecode(text.replace(/\+/g, ' '))).toString();
+  const urlParamString = (value) => `${value}`.toWellFormed();
+  function requiredParams(actual, required) {
+    if (actual < required) {
+      throw Object.assign(new TypeError('Not enough arguments'), { code: 'ERR_MISSING_ARGS' });
+    }
+  }
+  const isObject = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
   class URLSearchParams {
     #entries = [];
     #update;
     constructor(input = '') {
-      if (typeof input === 'object' && input !== null && input[Symbol.iterator]) {
-        for (const pair of input) {
-          const items = [...pair];
-          if (items.length !== 2) throw new TypeError('Expected name/value pair');
-          this.append(items[0], items[1]);
+      if (isObject(input)) {
+        const iterator = input[Symbol.iterator];
+        if (iterator != null) {
+          const pairs = Array.from({ [Symbol.iterator]: () => Reflect.apply(iterator, input, []) }, (pair) => {
+            const method = isObject(pair) && pair[Symbol.iterator];
+            if (typeof method !== 'function') throw new TypeError('Expected an iterable name/value pair');
+            return Array.from({ [Symbol.iterator]: () => Reflect.apply(method, pair, []) }, urlParamString);
+          });
+          for (const pair of pairs) {
+            if (pair.length !== 2) throw new TypeError('Expected name/value pair');
+          }
+          this.#entries = pairs;
+        } else {
+          const record = new Map();
+          for (const key of Reflect.ownKeys(input)) {
+            if (Object.getOwnPropertyDescriptor(input, key)?.enumerable) {
+              record.set(urlParamString(key), urlParamString(input[key]));
+            }
+          }
+          this.#entries = Array.from(record);
         }
-      } else if (input !== null && typeof input === 'object') {
-        for (const [key, value] of Object.entries(input)) this.append(key, value);
       } else {
-        for (const pair of usv(input).replace(/^\?/, '').split('&')) {
+        for (const pair of urlParamString(input).replace(/^\?/, '').split('&')) {
           if (!pair) continue;
           const equals = pair.indexOf('=');
           this.#entries.push([formDecode(equals < 0 ? pair : pair.slice(0, equals)), equals < 0 ? '' : formDecode(pair.slice(equals + 1))]);
@@ -835,42 +855,195 @@
       }
     }
     get size() { return this.#entries.length; }
-    append(name, value) { this.#entries.push([usv(name), usv(value)]); this.#update?.(this.toString()); }
-    delete(name, value) {
-      name = usv(name);
-      if (value !== undefined) value = usv(value);
-      this.#entries = this.#entries.filter(([key, text]) => key !== name || value !== undefined && text !== value);
-      this.#update?.(this.toString());
+    append(name, value) {
+      requiredParams(arguments.length, 2);
+      this.#append(name, value);
     }
-    get(name) { return this.getAll(name)[0] ?? null; }
-    getAll(name) { name = usv(name); return this.#entries.filter(([key]) => key === name).map(([, text]) => text); }
-    has(name, value) { const all = this.getAll(name); return value === undefined ? all.length !== 0 : all.includes(usv(value)); }
+    #append(name, value) {
+      const pair = [urlParamString(name), urlParamString(value)];
+      this.#entries.push(pair);
+      this.#sync();
+    }
+    delete(name, value = undefined) {
+      requiredParams(arguments.length, 1);
+      this.#delete(name, value);
+    }
+    #delete(name, value) {
+      name = urlParamString(name);
+      if (value !== undefined) value = urlParamString(value);
+      this.#entries = this.#entries.filter(([key, text]) => key !== name || value !== undefined && text !== value);
+      this.#sync();
+    }
+    get(name) {
+      requiredParams(arguments.length, 1);
+      return this.#getAll(name)[0] ?? null;
+    }
+    getAll(name) {
+      requiredParams(arguments.length, 1);
+      return this.#getAll(name);
+    }
+    #getAll(name) {
+      name = urlParamString(name);
+      return this.#entries.filter(([key]) => key === name).map(([, text]) => text);
+    }
+    has(name, value = undefined) {
+      requiredParams(arguments.length, 1);
+      return this.#has(name, value);
+    }
+    #has(name, value) {
+      name = urlParamString(name);
+      if (value !== undefined) value = urlParamString(value);
+      return this.#entries.some(([key, text]) => key === name && (value === undefined || value === text));
+    }
     set(name, value) {
-      name = usv(name); value = usv(value);
+      requiredParams(arguments.length, 2);
+      this.#set(name, value);
+    }
+    #set(name, value) {
+      name = urlParamString(name); value = urlParamString(value);
       const index = this.#entries.findIndex(([key]) => key === name);
       if (index < 0) this.#entries.push([name, value]);
       else {
         this.#entries = this.#entries.filter(([key], offset) => key !== name || offset === index);
         this.#entries[index][1] = value;
       }
-      this.#update?.(this.toString());
+      this.#sync();
     }
     sort() {
       this.#entries.sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
-      this.#update?.(this.toString());
+      this.#sync();
     }
-    *entries() { for (let index = 0; index < this.#entries.length; index++) yield [...this.#entries[index]]; }
-    *keys() { for (const [key] of this) yield key; }
-    *values() { for (const [, value] of this) yield value; }
-    [Symbol.iterator]() { return this.entries(); }
-    forEach(callback, thisArg) { for (const [key, value] of this) callback.call(thisArg, value, key, this); }
-    toString() { return this.#entries.map(([key, value]) => formEncode(key) + '=' + formEncode(value)).join('&'); }
+    entries() { return this.#iterate(2); }
+    keys() { return this.#iterate(0); }
+    values() { return this.#iterate(1); }
+    #iterate(kind) {
+      return new URLSearchParamsIterator(() => this.#entries, kind);
+    }
+    forEach(callback, thisArg = undefined) {
+      if (typeof callback !== 'function') throw new TypeError('Expected a callback');
+      for (let index = 0; index < this.#entries.length; index++) {
+        const [key, value] = this.#entries[index];
+        Reflect.apply(callback, thisArg, [value, key, this]);
+      }
+    }
+    toString() { return this.#serialize(); }
+    #serialize() { return this.#entries.map(([key, value]) => formEncode(key) + '=' + formEncode(value)).join('&'); }
+    #sync() { this.#update?.(this.#serialize()); }
     static {
-      bindSearchParams = (params, update) => {
+      bindSearchParams = (query, update) => {
+        const params = new URLSearchParams(query);
         params.#update = update;
-        return (value) => { params.#entries = new URLSearchParams(value).#entries; };
+        return [params, (value) => { params.#entries = new URLSearchParams(value).#entries; }];
       };
     }
+  }
+  class URLSearchParamsIterator {
+    #index = 0;
+    #entries;
+    #kind;
+    constructor(entries, kind) { this.#entries = entries; this.#kind = kind; }
+    next() {
+      const entry = this.#entries()[this.#index];
+      if (entry === undefined) return { value: undefined, done: true };
+      this.#index++;
+      return { value: this.#kind === 2 ? [...entry] : entry[this.#kind], done: false };
+    }
+  }
+  Object.setPrototypeOf(URLSearchParamsIterator.prototype, Iterator.prototype);
+  delete URLSearchParamsIterator.prototype.constructor;
+  Object.defineProperty(URLSearchParamsIterator.prototype, 'next', { enumerable: true });
+  Object.defineProperty(URLSearchParamsIterator.prototype, Symbol.toStringTag, {
+    value: 'URLSearchParams Iterator', configurable: true,
+  });
+  Object.defineProperty(URLSearchParams.prototype, Symbol.iterator, {
+    value: URLSearchParams.prototype.entries, writable: true, configurable: true,
+  });
+  Object.defineProperty(URLSearchParams.prototype, Symbol.toStringTag, { value: 'URLSearchParams', configurable: true });
+  for (const name of Object.getOwnPropertyNames(URLSearchParams.prototype)) {
+    if (name !== 'constructor') Object.defineProperty(URLSearchParams.prototype, name, { enumerable: true });
+  }
+
+  const patternFields = ['protocol', 'username', 'password', 'hostname', 'port', 'pathname', 'search', 'hash', 'baseURL'];
+  const patternDictionaryOrder = [...patternFields].sort();
+  const PatternRegExp = RegExp;
+  const patternExec = Function.call.bind(RegExp.prototype.exec);
+  function patternInput(input) {
+    if (input == null) return {};
+    if (!isObject(input)) return urlParamString(input);
+    const result = {};
+    for (const name of patternDictionaryOrder) {
+      const value = input[name];
+      if (value !== undefined) Object.defineProperty(result, name, {
+        value: urlParamString(value), writable: true, enumerable: true, configurable: true,
+      });
+    }
+    return result;
+  }
+  function patternHostInput(input, base) {
+    if (typeof input === 'string') return input;
+    if (base !== undefined) throw new TypeError('A separate base URL requires a string input');
+    return patternFields.map((name) => Object.hasOwn(input, name) ? input[name] : undefined);
+  }
+
+  class URLPattern {
+    #components;
+    #hasRegExpGroups;
+    constructor(input = undefined, baseOrOptions = undefined, options = undefined) {
+      input = patternInput(input);
+      let base;
+      if (arguments.length >= 3 || baseOrOptions != null && !isObject(baseOrOptions)) {
+        base = urlParamString(baseOrOptions);
+      } else {
+        options = baseOrOptions;
+      }
+      if (options != null && !isObject(options)) throw new TypeError('Invalid URLPattern options');
+      const ignoreCase = Boolean(options?.ignoreCase);
+      const parsed = host('url', 8, patternHostInput(input, base), base, ignoreCase);
+      if (parsed === null) throw new TypeError('Invalid URLPattern');
+      const [components, hasGroups] = parsed;
+      this.#hasRegExpGroups = hasGroups;
+      this.#components = components.map(([pattern, source, names], index) => {
+        try {
+          return [pattern, new PatternRegExp(source, ignoreCase && index >= 5 ? 'vi' : 'v'), names];
+        } catch {
+          throw new TypeError('Invalid URLPattern regular expression');
+        }
+      });
+    }
+    get protocol() { return this.#components[0][0]; }
+    get username() { return this.#components[1][0]; }
+    get password() { return this.#components[2][0]; }
+    get hostname() { return this.#components[3][0]; }
+    get port() { return this.#components[4][0]; }
+    get pathname() { return this.#components[5][0]; }
+    get search() { return this.#components[6][0]; }
+    get hash() { return this.#components[7][0]; }
+    get hasRegExpGroups() { return this.#hasRegExpGroups; }
+    test(input = undefined, base = undefined) { return this.#match(input, base, false); }
+    exec(input = undefined, base = undefined) { return this.#match(input, base, true); }
+    #match(input, base, capture) {
+      input = patternInput(input);
+      if (base !== undefined) base = urlParamString(base);
+      const values = host('url', 9, patternHostInput(input, base), base);
+      if (values === null) return capture ? null : false;
+      const result = capture ? { inputs: base === undefined ? [input] : [input, base] } : undefined;
+      for (let index = 0; index < this.#components.length; index++) {
+        const [, regexp, names] = this.#components[index];
+        const input = values[index];
+        const match = patternExec(regexp, input);
+        if (match === null) return capture ? null : false;
+        if (capture) {
+          result[patternFields[index]] = {
+            input, groups: Object.fromEntries(names.map((name, offset) => [name, match[offset + 1]])),
+          };
+        }
+      }
+      return capture ? result : true;
+    }
+  }
+  Object.defineProperty(URLPattern.prototype, Symbol.toStringTag, { value: 'URLPattern', configurable: true });
+  for (const name of Object.getOwnPropertyNames(URLPattern.prototype)) {
+    if (name !== 'constructor') Object.defineProperty(URLPattern.prototype, name, { enumerable: true });
   }
   let copyBlobData;
   class Blob {
@@ -981,7 +1154,7 @@
   return {
     globals: { DOMException, Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, EventTarget, AbortSignal, AbortController, Performance, performance, atob, btoa,
       TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream,
-      structuredClone, crypto, URLSearchParams, Blob, File, FormData },
+      structuredClone, crypto, URLPattern, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
     messagingClasses: { MessageChannel, MessagePort, MessageEvent },
     onAbort, eventListeners, dispatchTrustedEvent, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
