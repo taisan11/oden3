@@ -8123,6 +8123,32 @@ fn web_stream_byob_rejects_short_reads_after_close_is_requested() {
 }
 
 #[test]
+fn web_stream_byte_tee_isolates_incomplete_elements_at_close() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        let source;
+        const stream = new ReadableStream({ type: 'bytes', start(controller) { source = controller; } });
+        const [left, right] = stream.tee();
+        const byob = left.getReader({ mode: 'byob' });
+        const plain = right.getReader();
+        const partial = assert.rejects(byob.read(new Uint16Array(1)), TypeError);
+        const byte = plain.read();
+        source.enqueue(new Uint8Array([42]));
+        assert.deepStrictEqual([...(await byte).value], [42]);
+        const end = plain.read();
+        source.close();
+        source.byobRequest?.respond(0);
+        await partial;
+        assert.deepStrictEqual(await end, { value: undefined, done: true });
+        await plain.closed;
+        console.log('tee branch closed independently');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "tee branch closed independently\n");
+}
+
+#[test]
 fn web_streams_handle_byob_backpressure_and_cancellation() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');

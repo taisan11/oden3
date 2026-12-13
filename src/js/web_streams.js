@@ -665,10 +665,18 @@
         if (result.done) {
           for (const controller of controllers) {
             const branch = controllerSlots.get(controller);
-            if (branch.state === 'readable') controller.close();
+            if (branch.state !== 'readable') continue;
+            if (bytes) {
+              branch.closing = true;
+              finishBytes(branch);
+            } else controller.close();
           }
-          if (request && !canceled[index]) request.respondWithNewView(value);
-          if (bytes) for (const controller of controllers) controller.byobRequest?.respond(0);
+          if (bytes) {
+            if (request && requestSlots.get(request).stream) request.respondWithNewView(value);
+            for (const controller of controllers) {
+              if (controllerSlots.get(controller).state === 'closed') controller.byobRequest?.respond(0);
+            }
+          }
           finished = true;
           cancellation.resolve();
         } else if (bytes) {
