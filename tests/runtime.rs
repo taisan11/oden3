@@ -8100,6 +8100,29 @@ fn network_dns_dgram_ipc_and_tls_basics() {
 }
 
 #[test]
+fn web_stream_byob_rejects_short_reads_after_close_is_requested() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const stream = new ReadableStream({
+          type: 'bytes',
+          start(controller) {
+            controller.enqueue(new Uint8Array([1, 2, 3]));
+            controller.close();
+          },
+        });
+        const reader = stream.getReader({ mode: 'byob' });
+        assert.deepStrictEqual([...(await reader.read(new Uint8Array(2), { min: 2 })).value], [1, 2]);
+        const reason = await reader.read(new Uint8Array(4), { min: 2 }).catch(error => error);
+        assert.ok(reason instanceof TypeError);
+        await assert.rejects(reader.closed, error => error === reason);
+        console.log('short BYOB read rejected');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "short BYOB read rejected\n");
+}
+
+#[test]
 fn web_streams_handle_byob_backpressure_and_cancellation() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');

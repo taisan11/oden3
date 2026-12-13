@@ -225,11 +225,14 @@
     return record.filled >= record.minimum;
   }
 
-  function drainBytes(s) {
+  function drainBytes(s, rejectShortRead = false) {
     const ready = [];
     while (s.pending.length && s.queue.length) {
       const request = s.pending[0];
-      if (request.record && !request.record.auto && !consumeBytes(s, request.record)) break;
+      if (request.record && !request.record.auto && !consumeBytes(s, request.record)) {
+        if (rejectShortRead) errorReadable(s, new TypeError('Insufficient bytes for a BYOB read'));
+        break;
+      }
       s.pending.shift();
       ready.push([request, request.record && !request.record.auto ? requestView(request.record) : s.queue.shift()]);
     }
@@ -261,8 +264,9 @@
     }
     request.record = record;
     request.internal = internal;
+    const rejectShortRead = s.closing && !s.pending.length;
     s.pending.push(request);
-    if (record && s.queue.length) drainBytes(s);
+    if (record && s.queue.length) drainBytes(s, rejectShortRead);
     pull(s);
     return request.promise;
   }
