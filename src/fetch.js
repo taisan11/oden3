@@ -787,7 +787,10 @@
   async function runFetch(input, init) {
     const request = new Request(input, init);
     const signal = request.signal;
-    signal.throwIfAborted();
+    if (signal.aborted) {
+      void request.body?.cancel(signal.reason).catch(() => {});
+      throw signal.reason;
+    }
     const protocol = new URL(request.url).protocol;
     if (protocol === 'data:') {
       try { return await verifyIntegrity(fromDataURL(request), request); }

@@ -2944,6 +2944,12 @@ let crossOrigin;
     setTimeout(() => controller.abort(reason), 20);
     await assert.rejects(pending, error => error === reason);
     assert.equal(cancelled, reason);
+    let earlyCancelled;
+    const unread = new ReadableStream({ cancel(error) { earlyCancelled = error; } });
+    const unreadRequest = new Request(url, { method: 'POST', duplex: 'half', body: unread });
+    await assert.rejects(fetch(unreadRequest, { signal: AbortSignal.abort(reason) }), error => error === reason);
+    assert.equal(earlyCancelled, reason);
+    assert.equal(unread.locked, false);
 
     const sha256 = createHash('sha256').update('hello').digest('base64');
     const sha512 = createHash('sha512').update('else').digest('base64');
