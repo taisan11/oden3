@@ -1029,12 +1029,6 @@
       writable.fd = fd;
       writable.readable = false;
       if (tty.isatty(fd)) writable.isTTY = true;
-      writable.write = (data, encoding, callback) => {
-        if (typeof encoding === 'function') [callback, encoding] = [encoding, undefined];
-        const result = host(kind, fileBytes(data, encoding));
-        if (typeof callback === 'function') nextTick(callback);
-        return result;
-      };
       return writable;
     }
     process.stdout = makeStdioWritable('stdout', 1);
