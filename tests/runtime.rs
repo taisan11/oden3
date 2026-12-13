@@ -547,12 +547,12 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
     async fetch(request) {
       assert.ok(request instanceof Request);
       assert.ok(request.headers instanceof Headers);
-      assert.ok(request.signal instanceof AbortSignal);
       const url = new URL(request.url);
       if (url.pathname === '/headers') {
         savedRequest = request;
         return new Response('ok', { headers: { 'x-latin1': 'café' } });
       }
+      assert.ok(request.signal instanceof AbortSignal);
       if (url.pathname === '/ready') return new Response(null, { status: 204 });
       if (url.pathname === '/fail') throw new Error('handler failed');
       if (url.pathname === '/head') return new Response('ignored', { headers: { 'x-head': 'yes' } });
@@ -605,6 +605,12 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
   const headersReply = await fetch(new URL('/headers', server.url), { headers: { 'x-test': 'lazy' } });
   assert.equal(headersReply.headers.get('x-latin1'), 'café');
   assert.equal(await headersReply.text(), 'ok');
+  const savedSignal = savedRequest.signal;
+  assert.ok(savedSignal instanceof AbortSignal);
+  assert.equal(savedSignal.aborted, false);
+  assert.equal(savedRequest.signal, savedSignal);
+  assert.notEqual(savedRequest.clone().signal, savedSignal);
+  assert.notEqual(new Request(savedRequest).signal, savedSignal);
   assert.equal(savedRequest.clone().headers.get('x-test'), 'lazy');
   assert.equal(new Request(savedRequest).headers.get('x-test'), 'lazy');
   assert.throws(() => savedRequest.headers.set('x-test', 'new'), TypeError);
@@ -882,6 +888,60 @@ server.finished.then(() => clearTimeout(watchdog));
     } else {
         assert_eq!(line, "aborted\n");
     }
+}
+
+#[test]
+fn oden_serve_bodyless_request_signal_can_be_first_read_after_disconnect() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpStream,
+        process::Stdio,
+        time::Duration,
+    };
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+const assert = require('node:assert/strict');
+const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000);
+let savedRequest;
+const server = Oden.serve({ port: 0, async fetch(request) {
+  savedRequest = request;
+  server.stop();
+  console.log('waiting for disconnect');
+  await new Promise(() => {});
+} });
+console.log(server.port);
+server.finished.then(() => {
+  assert.equal(savedRequest.signal.aborted, true);
+  assert.equal(savedRequest.signal.reason.name, 'AbortError');
+  clearTimeout(watchdog);
+});
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let port = line.trim().parse::<u16>().unwrap();
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .unwrap();
+    line.clear();
+    output.read_line(&mut line).unwrap();
+    assert_eq!(line, "waiting for disconnect\n");
+    socket2::SockRef::from(&client)
+        .set_linger(Some(Duration::ZERO))
+        .unwrap();
+    drop(client);
+    assert!(child.wait().unwrap().success());
 }
 
 #[test]
