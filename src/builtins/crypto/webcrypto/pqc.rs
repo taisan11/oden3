@@ -1,5 +1,8 @@
 use super::{DigestContext, Key, KeyContext, lc};
-use std::ptr::{null, null_mut};
+use std::{
+    mem::MaybeUninit,
+    ptr::{null, null_mut},
+};
 use zeroize::Zeroizing;
 
 #[derive(Clone, Copy)]
@@ -19,6 +22,42 @@ fn expanded_private(key: &Key) -> Option<Zeroizing<Vec<u8>>> {
         (lc::EVP_PKEY_get_raw_private_key(key.ptr(), out.as_mut_ptr(), &mut len) == 1
             && len == out.len())
         .then_some(out)
+    }
+}
+
+fn exact_mldsa_private_encoding(data: &[u8]) -> Option<()> {
+    fn take(input: &mut lc::CBS, tag: lc::CBS_ASN1_TAG) -> Option<lc::CBS> {
+        let mut out = MaybeUninit::uninit();
+        // SAFETY: The caller keeps the input bytes live for both cursors.
+        unsafe { (lc::CBS_get_asn1(input, out.as_mut_ptr(), tag) == 1).then(|| out.assume_init()) }
+    }
+
+    const SEQUENCE: lc::CBS_ASN1_TAG = lc::CBS_ASN1_SEQUENCE as _;
+    const OCTETS: lc::CBS_ASN1_TAG = lc::CBS_ASN1_OCTETSTRING as _;
+    let mut reader = MaybeUninit::uninit();
+    // SAFETY: All cursors borrow the live input and are used only here.
+    unsafe {
+        lc::CBS_init(reader.as_mut_ptr(), data.as_ptr(), data.len());
+        let mut outer = take(&mut reader.assume_init(), SEQUENCE)?;
+        take(&mut outer, lc::CBS_ASN1_INTEGER as _)?;
+        take(&mut outer, SEQUENCE)?;
+        let mut private = take(&mut outer, OCTETS)?;
+        let mut tag = 0;
+        let mut choice = MaybeUninit::uninit();
+        if lc::CBS_get_any_asn1(&mut private, choice.as_mut_ptr(), &mut tag) != 1
+            || lc::CBS_len(&private) != 0
+        {
+            return None;
+        }
+        if tag == SEQUENCE {
+            let mut both = choice.assume_init();
+            take(&mut both, OCTETS)?;
+            take(&mut both, OCTETS)?;
+            if lc::CBS_len(&both) != 0 {
+                return None;
+            }
+        }
+        Some(())
     }
 }
 
@@ -65,6 +104,25 @@ mod tests {
         );
         expanded[32] ^= 1;
         assert!(alg.transform("import-pkcs8", &both(&expanded)).is_none());
+    }
+
+    #[test]
+    fn mldsa_pkcs8_rejects_trailing_private_key_data() {
+        let alg = Algorithm::named("ML-DSA-44").unwrap();
+        let seed = [0x42; 32];
+        let key = alg.keygen(Some(&seed)).unwrap();
+        let expanded = expanded_private(&key).unwrap();
+        let mut sequence = der(0x04, &seed);
+        sequence.extend(der(0x04, &expanded));
+        let mut private = der(0x30, &sequence);
+        private.push(0);
+        sequence.push(0);
+        for trailing in [private, der(0x30, &sequence)] {
+            assert!(
+                alg.transform("import-pkcs8", &mldsa44_pkcs8(&trailing))
+                    .is_none()
+            );
+        }
     }
 }
 
@@ -177,6 +235,9 @@ impl Algorithm {
             }
             "import-pkcs8" => {
                 let key = self.parse(data, true)?;
+                if matches!(self, Self::Dsa(_)) {
+                    exact_mldsa_private_encoding(data)?;
+                }
                 let mut len = 0;
                 // SAFETY: With a null output the getter only reports the seed length.
                 if unsafe { lc::EVP_PKEY_get_private_seed(key.ptr(), null_mut(), &mut len) } != 1 {
