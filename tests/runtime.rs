@@ -1795,6 +1795,42 @@ fn http_server_drains_upload_after_early_final_response() {
 }
 
 #[test]
+fn http_server_advances_once_after_discarded_chunked_upload() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('chunked pipeline did not finish'); }, 3000);
+        const seen = [];
+        const server = http.createServer((req, res) => {
+          seen.push(req.url);
+          if (req.url === '/upload') {
+            // Force parser backpressure before it reaches the already-buffered chunk terminator.
+            req._readableState.highWaterMark = 1;
+            req._writableState.highWaterMark = 1;
+            req.pause();
+            res.end('first');
+          } else {
+            setImmediate(() => res.end('second'));
+          }
+        });
+        server.listen(0, '127.0.0.1', () => {
+          const client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'POST /upload HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n1\r\na\r\n0\r\n\r\n' +
+            'GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n',
+          ));
+          client.resume();
+          client.once('end', () => {
+            assert.deepEqual(seen, ['/upload', '/next']);
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_discards_remaining_paused_upload_before_next_request() {
     Fixture::new().check(
         r#"

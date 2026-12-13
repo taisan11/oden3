@@ -478,10 +478,12 @@
             let leftover;
             const advance = () => {
               if (!res.writableFinished || leftover === undefined || socket.destroyed) return;
+              const pending = leftover;
+              leftover = undefined;
               if (!res.shouldKeepAlive || !this.listening ||
-                  (socket.readableEnded && (!this.httpAllowHalfOpen || !leftover.length))) {
+                  (socket.readableEnded && (!this.httpAllowHalfOpen || !pending.length))) {
                 socket.end(() => socket.destroy());
-              } else next(leftover);
+              } else next(pending);
             };
             req.once(bodyComplete, (bytes) => { leftover = bytes; advance(); });
             res.once('finish', () => {
