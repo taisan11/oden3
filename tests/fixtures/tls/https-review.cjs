@@ -28,6 +28,12 @@ const { once } = require('node:events');
         }
         if (body.length < 3) return;
         assert.equal(body, 'abc');
+      } else if (mode === 'early-final' && request.startsWith('POST ')) {
+        assert.match(request, /expect: 100-continue\r\n/i);
+        socket.write('HTTP/1.1 417 Expectation Failed\r\nContent-Length: 0\r\n\r\n');
+        return;
+      } else if (mode === 'flush') {
+        assert.match(request, /x-flushed: value\r\n/i);
       }
       socket.end('HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok');
     });
@@ -71,6 +77,47 @@ const { once } = require('node:events');
     }
     await checkResponse(https.get(url, { ...trust, agent: new Agent() }));
     assert.equal(calls, 2);
+  } else if (mode === 'lookup') {
+    const lookupError = Object.assign(new Error('custom lookup failed'), { code: 'ENOTFOUND' });
+    const agent = new https.Agent({ ...trust, maxSockets: 1 });
+    const req = https.get({ host: 'localhost', port: +url.port, agent, lookup(_name, _options, cb) {
+      cb(lookupError);
+    } });
+    const next = https.get({ host: 'localhost', port: +url.port, agent, lookup(_name, _options, cb) {
+      cb(null, '127.0.0.1', 4);
+    } });
+    const [, [err]] = await Promise.all([checkResponse(next), once(req, 'error')]);
+    assert.equal(err, lookupError);
+  } else if (mode === 'early-final') {
+    const agent = new https.Agent({ ...trust, maxSockets: 1 });
+    const req = https.request(url, {
+      agent, method: 'POST', headers: { Expect: '100-continue', 'Content-Length': 3 },
+    });
+    const [res] = await once(req, 'response');
+    assert.equal(res.statusCode, 417);
+    res.resume();
+    await once(res, 'end');
+    await checkResponse(https.get(url, { agent }));
+  } else if (mode === 'positional') {
+    const agent = new https.Agent();
+    for (const args of [[+url.port, { ...trust, host: '127.0.0.1' }], [+url.port, '127.0.0.1', trust]]) {
+      const socket = agent.createConnection(...args);
+      await once(socket, 'secureConnect');
+      assert.equal(socket.authorized, true);
+      socket.end('GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n');
+      let raw = '';
+      for await (const chunk of socket) raw += chunk;
+      assert.match(raw, /^HTTP\/1.1 200 OK\r\n/);
+    }
+  } else if (mode === 'flush') {
+    const req = https.request(url, { ...trust, headers: { 'X-Flushed': 'value' } });
+    req.flushHeaders();
+    assert(req.headersSent);
+    assert.throws(() => req.setHeader('X-Flushed', 'other'), { code: 'ERR_HTTP_HEADERS_SENT' });
+    assert.throws(() => req.removeHeader('X-Flushed'), { code: 'ERR_HTTP_HEADERS_SENT' });
+    const done = checkResponse(req);
+    req.end();
+    await done;
   } else {
     const req = https.request(url, {
       ...trust, method: 'POST', headers: { Expect: '100-continue', 'Content-Length': 3 },

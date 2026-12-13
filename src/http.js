@@ -846,20 +846,25 @@
         const connected = (reason, socket) => {
           if (settled) return;
           settled = true;
-          if (factory) {
-            if (reason) process.nextTick(failed, reason);
-            else process.nextTick(attach, socket, reused, true);
-          } else if (reason) failed(reason);
-          else attach(socket, reused, false);
+          if (reason) process.nextTick(failed, reason);
+          else attach(socket, reused, Boolean(factory));
+        };
+        let returned = false;
+        let pending;
+        const onConnection = (reason, socket) => {
+          if (returned) connected(reason, socket);
+          else pending ??= [reason, socket];
         };
         try {
           if (!secure) socket = reused || net.connect(connectOptions);
-          else socket = factory ? factory.call(createConnection ? options : agent, tlsOptions, connected) : tls.connect(tlsOptions);
+          else socket = factory ? factory.call(createConnection ? options : agent, tlsOptions, onConnection) : tls.connect(tlsOptions);
         } catch (reason) {
           connected(reason);
           return;
         }
-        if (socket || !factory) connected(null, socket);
+        returned = true;
+        if (pending) connected(...pending);
+        else if (socket || !factory) connected(null, socket);
       });
     }
     _send(data, final, callback) {

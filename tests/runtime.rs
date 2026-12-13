@@ -88,6 +88,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_delivers_synchronous_lookup_errors_and_releases_agent_slot() {
+    check_https_review("lookup");
+}
+
+#[test]
 fn https_flushes_expect_headers_before_body() {
     check_https_review("continue");
 }

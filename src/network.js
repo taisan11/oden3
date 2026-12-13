@@ -1042,6 +1042,14 @@
         options.autoSelectFamilyAttemptTimeout ?? defaultAutoSelectFamilyAttemptTimeout,
       );
       const lookupFn = options.lookup || dns.lookup;
+      const lookup = (options, callback) => {
+        let synchronous = true;
+        lookupFn(hostname, options, (...result) => {
+          if (synchronous) process.nextTick(callback, ...result);
+          else callback(...result);
+        });
+        synchronous = false;
+      };
 
       if (options.noDelay !== undefined) this._noDelay = options.noDelay;
       if (options.keepAlive !== undefined) this._keepAlive = options.keepAlive;
@@ -1057,7 +1065,7 @@
 
       if (autoSelectFamily && family === 0) {
         const lookupOpts = { all: true, family: 0, hints: options.hints || 0 };
-        lookupFn(hostname, lookupOpts, (err, addresses, fam) => {
+        lookup(lookupOpts, (err, addresses, fam) => {
           if (this.destroyed) return;
           if (err) {
             this.destroy(err);
@@ -1084,7 +1092,7 @@
         });
       } else {
         const lookupOpts = { family, hints: options.hints || 0 };
-        lookupFn(hostname, lookupOpts, (err, address, fam) => {
+        lookup(lookupOpts, (err, address, fam) => {
           if (this.destroyed) return;
           this.emit('lookup', err, address, fam, hostname);
           if (err) {
