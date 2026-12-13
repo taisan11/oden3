@@ -8,15 +8,8 @@ const wpt = join(__dirname, '../node_compat/node-main/test/fixtures/wpt');
 const pending = [];
 const failures = [];
 let passed = 0;
-let skipped = 0;
 let suite;
 function run(body, name) {
-  if (suite === 'url' && name === 'URLSearchParams constructor, DOMException as argument' &&
-      !Object.hasOwn(DOMException, 'INDEX_SIZE_ERR')) {
-    skipped++;
-    console.log('SKIP URLSearchParams DOMException input: legacy DOMException constants unavailable');
-    return;
-  }
   try {
     body();
     passed++;
@@ -66,7 +59,7 @@ async function main() {
     'resources/urlpattern-hasregexpgroups-tests.js',
     'resources/urlpatterntests.js',
   ]);
-  console.log(`${passed} URL Web Platform Tests passed, ${skipped} skipped`);
+  console.log(`${passed} URL Web Platform Tests passed`);
   assert.strictEqual(failures.length, 0, failures.join('\n'));
 }
 
