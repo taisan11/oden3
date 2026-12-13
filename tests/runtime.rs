@@ -99,9 +99,18 @@ const h2 = require('node:http2');
 const { once } = require('node:events');
 const timeout = setTimeout(() => { throw new Error('HTTP/2 timed out'); }, 5000);
 const body = Buffer.alloc(256 * 1024, 97);
+let receivedPartial;
+const partialRead = new Promise(resolve => { receivedPartial = resolve; });
 const server = h2.createServer();
 server.on('stream', async (stream, headers) => {
   if (headers[':path'] === '/reset') return stream.close(h2.constants.NGHTTP2_CANCEL);
+  if (headers[':path'] === '/partial') {
+    stream.respond();
+    stream.write('partial');
+    await partialRead;
+    stream.close(h2.constants.NGHTTP2_CANCEL);
+    return;
+  }
   if (headers[':path'] === '/echo') {
     const chunks = [];
     for await (const chunk of stream) chunks.push(chunk);
@@ -140,6 +149,19 @@ server.on('stream', async (stream, headers) => {
   assert.equal((await trailers)[0]['x-final'], 'yes');
   await resetDone;
   assert.equal(reset.rstCode, h2.constants.NGHTTP2_CANCEL);
+  const partial = client.request({ ':path': '/partial' });
+  let aborted = 0;
+  partial.on('aborted', () => { aborted++; });
+  const chunks = [];
+  await assert.rejects(async () => {
+    for await (const chunk of partial) {
+      chunks.push(chunk);
+      receivedPartial();
+    }
+  }, { code: 'ERR_STREAM_PREMATURE_CLOSE' });
+  assert.equal(String(Buffer.concat(chunks)), 'partial');
+  assert.equal(aborted, 1);
+  assert.equal(partial.rstCode, h2.constants.NGHTTP2_CANCEL);
   const close = once(client, 'close');
   client.close();
   await close;

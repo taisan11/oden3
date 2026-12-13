@@ -1035,6 +1035,11 @@
       this._ready = Promise.resolve(id);
     }
 
+    async *[Symbol.asyncIterator]() {
+      yield* super[Symbol.asyncIterator]();
+      if (this._cancelledRead) throw error('ERR_STREAM_PREMATURE_CLOSE', 'Premature close');
+    }
+
     _read() {
       this._wanted = true;
       this._pump();
@@ -1303,7 +1308,10 @@
               stream._finishTrailers?.[0]();
               stream.end();
             } else {
-              stream.emit('aborted');
+              if (!stream._ended) {
+                stream._cancelledRead = value === 8;
+                stream.emit('aborted');
+              }
               stream.destroy(value && value !== 8 ? h2Error('Stream reset with code ' + value) : undefined);
             }
           }
