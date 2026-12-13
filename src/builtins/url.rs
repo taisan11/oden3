@@ -53,7 +53,14 @@ fn parse_url(input: &str, base: Option<&str>) -> Option<WebUrl> {
 
 struct UrlRecord(RefCell<WebUrl>);
 
-unsafe impl GarbageCollected for UrlRecord {}
+// The record holds no references into the V8 heap.
+unsafe impl GarbageCollected for UrlRecord {
+    fn trace(&self, _: &mut v8::cppgc::Visitor) {}
+
+    fn get_name(&self) -> &'static std::ffi::CStr {
+        c"URL record"
+    }
+}
 
 fn parts<'s>(
     scope: &mut PinScope<'s, '_>,
