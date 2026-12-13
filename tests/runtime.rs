@@ -4632,6 +4632,15 @@ fn wintertc_performance_console_and_timer_globals() {
       console.debug('debug %d', 2);
       console.dir({ key: 1 });
       console.dirxml('dirxml');
+      let customCalls = 0;
+      const customDir = { [require('node:util').inspect.custom]() {
+        customCalls++;
+        return 'custom dir';
+      } };
+      console.dir(customDir);
+      assert.strictEqual(customCalls, 0);
+      console.dir(customDir, { customInspect: true });
+      assert.strictEqual(customCalls, 1);
       console.table([{ value: 2, hidden: 3 }], ['value']);
       console.count();
       console.count();
@@ -4690,6 +4699,7 @@ fn wintertc_performance_console_and_timer_globals() {
     "#);
     let out = stdout(&output);
     assert!(out.starts_with("debug 2\n{ key: 1 }\ndirxml\n"), "{out}");
+    assert_eq!(out.lines().filter(|line| *line == "custom dir").count(), 1);
     assert!(out.contains("│ (index) │ value │"), "{out}");
     assert!(out.contains("default: 1\ndefault: 2\ndefault: 1\n"), "{out}");
     assert!(out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"), "{out}");

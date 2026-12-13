@@ -2595,7 +2595,9 @@
       } catch {}
       print(process.stderr, text);
     },
-    dir(value = undefined, options = undefined) { print(process.stdout, inspect(value, options)); },
+    dir(value = undefined, options = undefined) {
+      print(process.stdout, inspect(value, { customInspect: false, ...options }));
+    },
     count(label = 'default') {
       label = String(label);
       const count = (counts.get(label) ?? 0) + 1;
