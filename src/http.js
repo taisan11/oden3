@@ -1236,7 +1236,14 @@
             this.emit('stream', stream, headers, Number(end), value);
             this._server.emit('stream', stream, headers, Number(end), value);
             if (this._server.listenerCount('request')) {
-              this._server.emit('request', new Http2ServerRequest(stream, headers, value), new Http2ServerResponse(stream));
+              const request = new Http2ServerRequest(stream, headers, value);
+              const response = new Http2ServerResponse(stream);
+              response.once('finish', () => {
+                if (request.readableFlowing === null && !request.readableDidRead && !request.listenerCount('readable')) {
+                  request.resume();
+                }
+              });
+              this._server.emit('request', request, response);
             }
           } else if (stream) {
             stream.emit(headers[':status'] < 200 ? 'headers' : 'response', headers, Number(end), value);
