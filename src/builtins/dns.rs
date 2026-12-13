@@ -51,23 +51,15 @@ impl DnsError {
     }
 
     fn to_v8<'s>(&self, scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Value>> {
-        let msg = js_string(scope, &self.message).try_into().ok()?;
-        let err = v8::Exception::error(scope, msg);
-        let obj: Local<v8::Object> = err.try_into().ok()?;
-        let code_key = js_string(scope, "code");
-        let code_val = js_string(scope, self.code);
-        obj.set(scope, code_key, code_val)?;
-        let errno_key = js_string(scope, "errno");
-        obj.set(scope, errno_key, code_val)?;
-        let syscall_key = js_string(scope, "syscall");
-        let syscall_val = js_string(scope, self.syscall);
-        obj.set(scope, syscall_key, syscall_val)?;
+        let mut properties = vec![
+            ("code", self.code),
+            ("errno", self.code),
+            ("syscall", self.syscall),
+        ];
         if let Some(hostname) = &self.hostname {
-            let host_key = js_string(scope, "hostname");
-            let host_val = js_string(scope, hostname);
-            obj.set(scope, host_key, host_val)?;
+            properties.push(("hostname", hostname));
         }
-        Some(err)
+        crate::host::coded_error(scope, &self.message, &properties)
     }
 }
 
@@ -129,12 +121,11 @@ fn system_servers() -> Vec<String> {
     if let Ok(content) = std::fs::read_to_string("/etc/resolv.conf") {
         for line in content.lines() {
             let line = line.trim();
-            if let Some(rest) = line.strip_prefix("nameserver") {
-                if let Some(ip) = rest.split_whitespace().next()
-                    && ip.parse::<IpAddr>().is_ok()
-                {
-                    servers.push(ip.to_string());
-                }
+            if let Some(rest) = line.strip_prefix("nameserver")
+                && let Some(ip) = rest.split_whitespace().next()
+                && ip.parse::<IpAddr>().is_ok()
+            {
+                servers.push(ip.to_string());
             }
         }
     }

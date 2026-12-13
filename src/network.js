@@ -161,6 +161,10 @@
   let defaultResultOrder = 'verbatim';
   let defaultServers = host('dns', 'systemServers');
 
+  function invalidArgType(message) {
+    return Object.assign(new TypeError(message), { code: 'ERR_INVALID_ARG_TYPE' });
+  }
+
   function invalidArgValue(name, value, reason) {
     const detail = reason ? `. ${reason}` : '';
     const err = new TypeError(`The argument '${name}' is invalid${detail}. Received ${JSON.stringify(value)}`);
@@ -194,10 +198,7 @@
       return { family: options, hints, all, order };
     }
     if (typeof options !== 'object') {
-      throw Object.assign(
-        new TypeError(`The "options" argument must be of type object or number. Received type ${typeof options}`),
-        { code: 'ERR_INVALID_ARG_TYPE' },
-      );
+      throw invalidArgType(`The "options" argument must be of type object or number. Received type ${typeof options}`);
     }
     if (options.family !== undefined) {
       if (options.family === 0 || options.family === 4 || options.family === 6) {
@@ -212,19 +213,13 @@
     }
     if (options.hints !== undefined) {
       if (typeof options.hints !== 'number') {
-        throw Object.assign(
-          new TypeError(`The "options.hints" property must be of type number. Received type ${typeof options.hints}`),
-          { code: 'ERR_INVALID_ARG_TYPE' },
-        );
+        throw invalidArgType(`The "options.hints" property must be of type number. Received type ${typeof options.hints}`);
       }
       hints = options.hints | 0;
     }
     if (options.all !== undefined) {
       if (typeof options.all !== 'boolean') {
-        throw Object.assign(
-          new TypeError(`The "options.all" property must be of type boolean. Received type ${typeof options.all}`),
-          { code: 'ERR_INVALID_ARG_TYPE' },
-        );
+        throw invalidArgType(`The "options.all" property must be of type boolean. Received type ${typeof options.all}`);
       }
       all = options.all;
     }
@@ -242,11 +237,7 @@
   function validateRrtype(rrtype) {
     if (rrtype === undefined) return 'A';
     if (typeof rrtype !== 'string') {
-      const err = new TypeError(
-        `The "rrtype" argument must be of type string. Received type ${typeof rrtype} (${rrtype})`,
-      );
-      err.code = 'ERR_INVALID_ARG_TYPE';
-      throw err;
+      throw invalidArgType(`The "rrtype" argument must be of type string. Received type ${typeof rrtype} (${rrtype})`);
     }
     if (!VALID_RRTYPES.has(rrtype)) {
       const err = new TypeError(`The argument 'rrtype' is invalid. Received '${rrtype}'`);
@@ -268,11 +259,7 @@
 
   function resolvePromise(hostname, rrtype, ttl, isReverse, servers) {
     if (typeof hostname !== 'string') {
-      const err = new TypeError(
-        `The "hostname" argument must be of type string. Received type ${typeof hostname}`,
-      );
-      err.code = 'ERR_INVALID_ARG_TYPE';
-      throw err;
+      throw invalidArgType(`The "hostname" argument must be of type string. Received type ${typeof hostname}`);
     }
     const p = host('dns', 'resolve', hostname, rrtype, Boolean(ttl), Boolean(isReverse), servers);
     if (rrtype === 'TLSA' || rrtype === 'ANY') {
@@ -283,11 +270,7 @@
 
   function lookupPromise(hostname, options) {
     if (hostname && typeof hostname !== 'string') {
-      const err = new TypeError(
-        `The "hostname" argument must be of type string. Received type ${typeof hostname}`,
-      );
-      err.code = 'ERR_INVALID_ARG_TYPE';
-      throw err;
+      throw invalidArgType(`The "hostname" argument must be of type string. Received type ${typeof hostname}`);
     }
     const { family, hints, all, order } = validateLookupOptions(options);
     if (!hostname) {
@@ -298,7 +281,7 @@
 
   function lookupServicePromise(address, port) {
     if (typeof address !== 'string') {
-      throw Object.assign(new TypeError('The "address" argument must be of type string'), { code: 'ERR_INVALID_ARG_TYPE' });
+      throw invalidArgType('The "address" argument must be of type string');
     }
     if (typeof port !== 'number' || !Number.isInteger(port) || port < 0 || port > 65535) {
       throw invalidArgumentValue('port', port);
@@ -315,7 +298,7 @@
     }
     setServers(servers) {
       if (!Array.isArray(servers)) {
-        throw Object.assign(new TypeError('The "servers" argument must be an instance of Array'), { code: 'ERR_INVALID_ARG_TYPE' });
+        throw invalidArgType('The "servers" argument must be an instance of Array');
       }
       this._servers = servers.map(String);
     }
@@ -333,17 +316,6 @@
     resolve6(hostname, options) {
       return resolvePromise(hostname, 'AAAA', Boolean(options?.ttl), false, this._effectiveServers());
     }
-    resolveAny(hostname) { return resolvePromise(hostname, 'ANY', false, false, this._effectiveServers()); }
-    resolveCaa(hostname) { return resolvePromise(hostname, 'CAA', false, false, this._effectiveServers()); }
-    resolveCname(hostname) { return resolvePromise(hostname, 'CNAME', false, false, this._effectiveServers()); }
-    resolveMx(hostname) { return resolvePromise(hostname, 'MX', false, false, this._effectiveServers()); }
-    resolveNaptr(hostname) { return resolvePromise(hostname, 'NAPTR', false, false, this._effectiveServers()); }
-    resolveNs(hostname) { return resolvePromise(hostname, 'NS', false, false, this._effectiveServers()); }
-    resolvePtr(hostname) { return resolvePromise(hostname, 'PTR', false, false, this._effectiveServers()); }
-    resolveSoa(hostname) { return resolvePromise(hostname, 'SOA', false, false, this._effectiveServers()); }
-    resolveSrv(hostname) { return resolvePromise(hostname, 'SRV', false, false, this._effectiveServers()); }
-    resolveTlsa(hostname) { return resolvePromise(hostname, 'TLSA', false, false, this._effectiveServers()); }
-    resolveTxt(hostname) { return resolvePromise(hostname, 'TXT', false, false, this._effectiveServers()); }
     reverse(ip) {
       let arpa;
       try {
@@ -364,7 +336,7 @@
     cancel() {}
     _wrap(promise, callback) {
       if (typeof callback !== 'function') {
-        throw Object.assign(new TypeError('The "callback" argument must be of type function'), { code: 'ERR_INVALID_ARG_TYPE' });
+        throw invalidArgType('The "callback" argument must be of type function');
       }
       const cb = withDomain(callback);
       const req = {};
@@ -389,19 +361,37 @@
       if (typeof options === 'function') { callback = options; options = undefined; }
       return this._wrap(this._inner.resolve6(hostname, options), callback);
     }
-    resolveAny(hostname, callback) { return this._wrap(this._inner.resolveAny(hostname), callback); }
-    resolveCaa(hostname, callback) { return this._wrap(this._inner.resolveCaa(hostname), callback); }
-    resolveCname(hostname, callback) { return this._wrap(this._inner.resolveCname(hostname), callback); }
-    resolveMx(hostname, callback) { return this._wrap(this._inner.resolveMx(hostname), callback); }
-    resolveNaptr(hostname, callback) { return this._wrap(this._inner.resolveNaptr(hostname), callback); }
-    resolveNs(hostname, callback) { return this._wrap(this._inner.resolveNs(hostname), callback); }
-    resolvePtr(hostname, callback) { return this._wrap(this._inner.resolvePtr(hostname), callback); }
-    resolveSoa(hostname, callback) { return this._wrap(this._inner.resolveSoa(hostname), callback); }
-    resolveSrv(hostname, callback) { return this._wrap(this._inner.resolveSrv(hostname), callback); }
-    resolveTlsa(hostname, callback) { return this._wrap(this._inner.resolveTlsa(hostname), callback); }
-    resolveTxt(hostname, callback) { return this._wrap(this._inner.resolveTxt(hostname), callback); }
     reverse(ip, callback) { return this._wrap(this._inner.reverse(ip), callback); }
   }
+
+  const recordTypes = {
+    resolveAny: 'ANY',
+    resolveCaa: 'CAA',
+    resolveCname: 'CNAME',
+    resolveMx: 'MX',
+    resolveNaptr: 'NAPTR',
+    resolveNs: 'NS',
+    resolvePtr: 'PTR',
+    resolveSoa: 'SOA',
+    resolveSrv: 'SRV',
+    resolveTlsa: 'TLSA',
+    resolveTxt: 'TXT',
+  };
+  const defineMethod = (target, name, value) =>
+    Object.defineProperty(target, name, { value, writable: true, configurable: true });
+  for (const [name, type] of Object.entries(recordTypes)) {
+    defineMethod(PromisesResolver.prototype, name, {
+      [name](hostname) {
+        return resolvePromise(hostname, type, false, false, this._effectiveServers());
+      },
+    }[name]);
+    defineMethod(CallbackResolver.prototype, name, {
+      [name](hostname, callback) {
+        return this._wrap(this._inner[name](hostname), callback);
+      },
+    }[name]);
+  }
+  const resolverMethods = ['resolve', 'resolve4', 'resolve6', ...Object.keys(recordTypes), 'reverse'];
 
   const defaultPromisesResolver = new PromisesResolver();
   const defaultCallbackResolver = new CallbackResolver();
@@ -414,27 +404,12 @@
     getServers: () => defaultServers.slice(),
     setServers: (servers) => {
       if (!Array.isArray(servers)) {
-        throw Object.assign(new TypeError('The "servers" argument must be an instance of Array'), { code: 'ERR_INVALID_ARG_TYPE' });
+        throw invalidArgType('The "servers" argument must be an instance of Array');
       }
       defaultServers = servers.map(String);
     },
     getDefaultResultOrder,
     setDefaultResultOrder,
-    resolve: (h, r) => defaultPromisesResolver.resolve(h, r),
-    resolve4: (h, o) => defaultPromisesResolver.resolve4(h, o),
-    resolve6: (h, o) => defaultPromisesResolver.resolve6(h, o),
-    resolveAny: (h) => defaultPromisesResolver.resolveAny(h),
-    resolveCaa: (h) => defaultPromisesResolver.resolveCaa(h),
-    resolveCname: (h) => defaultPromisesResolver.resolveCname(h),
-    resolveMx: (h) => defaultPromisesResolver.resolveMx(h),
-    resolveNaptr: (h) => defaultPromisesResolver.resolveNaptr(h),
-    resolveNs: (h) => defaultPromisesResolver.resolveNs(h),
-    resolvePtr: (h) => defaultPromisesResolver.resolvePtr(h),
-    resolveSoa: (h) => defaultPromisesResolver.resolveSoa(h),
-    resolveSrv: (h) => defaultPromisesResolver.resolveSrv(h),
-    resolveTlsa: (h) => defaultPromisesResolver.resolveTlsa(h),
-    resolveTxt: (h) => defaultPromisesResolver.resolveTxt(h),
-    reverse: (ip) => defaultPromisesResolver.reverse(ip),
   };
 
   function dnsLookup(hostname, options, callback) {
@@ -443,7 +418,7 @@
       options = undefined;
     }
     if (typeof callback !== 'function') {
-      throw Object.assign(new TypeError('The "callback" argument must be of type function'), { code: 'ERR_INVALID_ARG_TYPE' });
+      throw invalidArgType('The "callback" argument must be of type function');
     }
     const { all } = validateLookupOptions(options);
     const cb = withDomain(callback);
@@ -463,7 +438,7 @@
 
   function dnsLookupService(address, port, callback) {
     if (typeof callback !== 'function') {
-      throw Object.assign(new TypeError('The "callback" argument must be of type function'), { code: 'ERR_INVALID_ARG_TYPE' });
+      throw invalidArgType('The "callback" argument must be of type function');
     }
     const cb = withDomain(callback);
     const req = {};
@@ -514,22 +489,12 @@
     setServers: dnsPromises.setServers,
     getDefaultResultOrder,
     setDefaultResultOrder,
-    resolve: (h, r, c) => defaultCallbackResolver.resolve(h, r, c),
-    resolve4: (h, o, c) => defaultCallbackResolver.resolve4(h, o, c),
-    resolve6: (h, o, c) => defaultCallbackResolver.resolve6(h, o, c),
-    resolveAny: (h, c) => defaultCallbackResolver.resolveAny(h, c),
-    resolveCaa: (h, c) => defaultCallbackResolver.resolveCaa(h, c),
-    resolveCname: (h, c) => defaultCallbackResolver.resolveCname(h, c),
-    resolveMx: (h, c) => defaultCallbackResolver.resolveMx(h, c),
-    resolveNaptr: (h, c) => defaultCallbackResolver.resolveNaptr(h, c),
-    resolveNs: (h, c) => defaultCallbackResolver.resolveNs(h, c),
-    resolvePtr: (h, c) => defaultCallbackResolver.resolvePtr(h, c),
-    resolveSoa: (h, c) => defaultCallbackResolver.resolveSoa(h, c),
-    resolveSrv: (h, c) => defaultCallbackResolver.resolveSrv(h, c),
-    resolveTlsa: (h, c) => defaultCallbackResolver.resolveTlsa(h, c),
-    resolveTxt: (h, c) => defaultCallbackResolver.resolveTxt(h, c),
-    reverse: (ip, c) => defaultCallbackResolver.reverse(ip, c),
   };
+
+  for (const name of resolverMethods) {
+    dnsPromises[name] = { [name]: (...args) => defaultPromisesResolver[name](...args) }[name];
+    dns[name] = { [name]: (...args) => defaultCallbackResolver[name](...args) }[name];
+  }
 
   builtins.dns = dns;
   builtins['dns/promises'] = dnsPromises;
@@ -544,7 +509,7 @@
   function getDefaultAutoSelectFamily() { return defaultAutoSelectFamily; }
   function setDefaultAutoSelectFamily(val) {
     if (typeof val !== 'boolean') {
-      throw Object.assign(new TypeError('The "value" argument must be of type boolean'), { code: 'ERR_INVALID_ARG_TYPE' });
+      throw invalidArgType('The "value" argument must be of type boolean');
     }
     defaultAutoSelectFamily = val;
   }
@@ -963,6 +928,12 @@
 
         let myTimer = null;
         let timedOut = false;
+        const clearAttemptTimer = () => {
+          if (myTimer === null) return;
+          globalThis.clearTimeout(myTimer);
+          if (this._attemptTimer === myTimer) this._attemptTimer = null;
+          myTimer = null;
+        };
         if (!isLast) {
           myTimer = globalThis.setTimeout(() => {
             if (this._attemptTimer === myTimer) this._attemptTimer = null;
@@ -988,11 +959,7 @@
             }
             this._pendingAttempts.delete(attemptId);
             inFlight--;
-            if (myTimer !== null) {
-              globalThis.clearTimeout(myTimer);
-              if (this._attemptTimer === myTimer) this._attemptTimer = null;
-              myTimer = null;
-            }
+            clearAttemptTimer();
             if (!info || settled || this.destroyed) {
               if (info) host('net', 'destroy', info.id);
               return;
@@ -1005,11 +972,7 @@
             if (timedOut) return;
             this._pendingAttempts.delete(attemptId);
             inFlight--;
-            if (myTimer !== null) {
-              globalThis.clearTimeout(myTimer);
-              if (this._attemptTimer === myTimer) this._attemptTimer = null;
-              myTimer = null;
-            }
+            clearAttemptTimer();
             if (settled || this.destroyed) return;
             errors.push(err);
             this.emit('connectionAttemptFailed', addr, port, fam, err);
@@ -1204,16 +1167,9 @@
 
     _acceptSocket(info) {
       const socket = this._makeSocket();
-      socket._id = info.id;
+      socket._initConnection(info);
       socket.connecting = false;
       socket.pending = false;
-      socket.localAddress = info.localAddress;
-      socket.localPort = info.localPort;
-      socket.localFamily = info.localFamily;
-      socket.remoteAddress = info.remoteAddress;
-      socket.remotePort = info.remotePort;
-      socket.remoteFamily = info.remoteFamily;
-      socket._applyTcpOptions();
       const pause = this._options.pauseOnConnect;
       if (pause) socket.pause();
       this.#connections++;
@@ -1869,15 +1825,42 @@
   };
 
   // --- Fork IPC over localhost TCP ---
-  function extractLines(buf, onLine) {
-    let start = 0;
-    let nl;
-    while ((nl = buf.indexOf(0x0a, start)) !== -1) {
-      const line = buf.subarray(start, nl).toString('utf8');
-      start = nl + 1;
-      onLine(line);
+  function lineReader(onLine) {
+    let buf = Buffer.alloc(0);
+    return (chunk) => {
+      buf = Buffer.concat([buf, chunk]);
+      let start = 0;
+      let nl;
+      while ((nl = buf.indexOf(0x0a, start)) !== -1) {
+        const line = buf.subarray(start, nl).toString('utf8');
+        start = nl + 1;
+        onLine(line);
+      }
+      if (start > 0) buf = buf.subarray(start);
+    };
+  }
+
+  const channelClosed = () => Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
+
+  function ipcSend(connected, message, sendHandle, opts, callback, write) {
+    if (typeof sendHandle === 'function') callback = sendHandle;
+    else if (typeof opts === 'function') callback = opts;
+    if (!connected) {
+      const err = channelClosed();
+      if (typeof callback === 'function') process.nextTick(() => callback(err));
+      return false;
     }
-    return start > 0 ? buf.subarray(start) : buf;
+    write(JSON.stringify(message) + '\n', callback);
+    return true;
+  }
+
+  function emitMessage(target) {
+    return (line) => {
+      if (!line) return;
+      try {
+        target.emit('message', JSON.parse(line));
+      } catch {}
+    };
   }
 
   if (builtins.child_process && typeof builtins.child_process.fork === 'function') {
@@ -1901,7 +1884,7 @@
       child.connected = true;
 
       const failPendingSends = () => {
-        const err = Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
+        const err = channelClosed();
         for (const item of outQueue.splice(0)) {
           if (typeof item.cb === 'function') process.nextTick(() => item.cb(err));
         }
@@ -1913,29 +1896,22 @@
           return;
         }
         let authenticated = false;
-        let recvBuf = Buffer.alloc(0);
-        sock.on('data', (chunk) => {
-          recvBuf = Buffer.concat([recvBuf, chunk]);
-          recvBuf = extractLines(recvBuf, (line) => {
-            if (!authenticated) {
-              if (line !== ipcToken || ipcSock !== null || !child.connected) {
-                sock.destroy();
-                return;
-              }
-              authenticated = true;
-              ipcSock = sock;
-              for (const item of outQueue.splice(0)) {
-                sock.write(item.line, item.cb);
-              }
-              return;
-            }
-            if (!line) return;
-            try {
-              const msg = JSON.parse(line);
-              child.emit('message', msg);
-            } catch {}
-          });
-        });
+        const onMessage = emitMessage(child);
+        sock.on('data', lineReader((line) => {
+          if (authenticated) {
+            onMessage(line);
+            return;
+          }
+          if (line !== ipcToken || ipcSock !== null || !child.connected) {
+            sock.destroy();
+            return;
+          }
+          authenticated = true;
+          ipcSock = sock;
+          for (const item of outQueue.splice(0)) {
+            sock.write(item.line, item.cb);
+          }
+        }));
         sock.on('close', () => {
           if (ipcSock === sock && child.connected) {
             child.connected = false;
@@ -1947,20 +1923,10 @@
       });
 
       child.send = function send(message, sendHandle, opts, callback) {
-        if (typeof sendHandle === 'function') callback = sendHandle;
-        else if (typeof opts === 'function') callback = opts;
-        if (!child.connected) {
-          const err = Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
-          if (typeof callback === 'function') process.nextTick(() => callback(err));
-          return false;
-        }
-        const line = JSON.stringify(message) + '\n';
-        if (ipcSock) {
-          ipcSock.write(line, callback);
-        } else {
-          outQueue.push({ line, cb: callback });
-        }
-        return true;
+        return ipcSend(child.connected, message, sendHandle, opts, callback, (line, cb) => {
+          if (ipcSock) ipcSock.write(line, cb);
+          else outQueue.push({ line, cb });
+        });
       };
 
       child.disconnect = function disconnect() {
@@ -1995,7 +1961,6 @@
     const ipcHost = ipcAddr.slice(0, colon);
     const ipcPort = Number(ipcAddr.slice(colon + 1));
     const ipcSock = createConnection({ host: ipcHost, port: ipcPort });
-    let recvBuf = Buffer.alloc(0);
     process.connected = true;
     ipcSock.write(ipcToken + '\n');
     ipcSock.unref();
@@ -2005,16 +1970,7 @@
     process.on('removeListener', (event) => {
       if (event === 'message' && process.listenerCount('message') === 0) ipcSock.unref();
     });
-    ipcSock.on('data', (chunk) => {
-      recvBuf = Buffer.concat([recvBuf, chunk]);
-      recvBuf = extractLines(recvBuf, (line) => {
-        if (!line) return;
-        try {
-          const msg = JSON.parse(line);
-          process.emit('message', msg);
-        } catch {}
-      });
-    });
+    ipcSock.on('data', lineReader(emitMessage(process)));
     ipcSock.on('close', () => {
       if (process.connected) {
         process.connected = false;
@@ -2023,16 +1979,7 @@
     });
     ipcSock.on('error', () => {});
     process.send = function send(message, sendHandle, opts, callback) {
-      if (typeof sendHandle === 'function') callback = sendHandle;
-      else if (typeof opts === 'function') callback = opts;
-      if (!process.connected) {
-        const err = Object.assign(new Error('Channel closed'), { code: 'ERR_IPC_CHANNEL_CLOSED' });
-        if (typeof callback === 'function') process.nextTick(() => callback(err));
-        return false;
-      }
-      const line = JSON.stringify(message) + '\n';
-      ipcSock.write(line, callback);
-      return true;
+      return ipcSend(process.connected, message, sendHandle, opts, callback, (line, cb) => ipcSock.write(line, cb));
     };
     process.disconnect = function disconnect() {
       if (!process.connected) return;

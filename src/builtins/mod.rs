@@ -33,15 +33,11 @@ fn byte_result<'s>(
 ) -> Option<Result<Local<'s, Value>, Local<'s, Value>>> {
     Some(match result {
         Ok(data) => Ok(crate::host::byte_array(scope, data)?),
-        Err((code, message)) => {
-            let message = crate::js_string(scope, &message).try_into().ok()?;
-            let error = v8::Exception::error(scope, message);
-            let object: Local<v8::Object> = error.try_into().ok()?;
-            let key = crate::js_string(scope, "code");
-            let code = crate::js_string(scope, code);
-            object.set(scope, key, code)?;
-            Err(error)
-        }
+        Err((code, message)) => Err(crate::host::coded_error(
+            scope,
+            &message,
+            &[("code", code)],
+        )?),
     })
 }
 

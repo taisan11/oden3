@@ -454,9 +454,6 @@ pub(super) struct Peer {
 }
 
 pub(super) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option<Local<'s, Value>> {
-    let message = v8::String::new(scope, &err.to_string())?;
-    let exception = v8::Exception::error(scope, message);
-    let object = Local::<v8::Object>::try_from(exception).ok()?;
     let code = if let Some(error) = err
         .get_ref()
         .and_then(|source| source.downcast_ref::<rustls::Error>())
@@ -467,8 +464,7 @@ pub(super) fn error<'s>(scope: &mut PinScope<'s, '_>, err: &io::Error) -> Option
     } else {
         io_error_code(err)
     };
-    set_string(scope, object, "code", code)?;
-    Some(exception)
+    crate::host::coded_error(scope, &err.to_string(), &[("code", code)])
 }
 
 fn set_string<'s>(
