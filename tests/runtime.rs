@@ -91,6 +91,11 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn https_fails_pending_upload_after_final_response_to_continue() {
+    check_https_review("continue-final");
+}
+
+#[test]
 fn https_releases_agent_slot_after_final_response_without_continue() {
     check_https_review("early-final");
 }

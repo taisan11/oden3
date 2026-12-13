@@ -705,6 +705,7 @@
     #connected;
     #removeAbort;
     #discardOutgoing = false;
+    #continued = false;
     constructor(config) {
       super({ autoDestroy: false });
       this.#config = config;
@@ -827,6 +828,8 @@
               socket.removeListener('close', onClose);
               agent.release(name, socket);
               agent.done(name);
+            } else if (earlyFinal && this.#continued) {
+              socket.destroy();
             } else if (secure) {
               socket.removeListener('close', onClose);
               socket.once('error', () => socket.destroy());
@@ -852,7 +855,10 @@
         }, {
           emptyBody: this.method === 'HEAD',
           onInformation: (httpVersion, statusCode, statusMessage, headers, rawHeaders) => {
-            if (statusCode === 100) this.emit('continue');
+            if (statusCode === 100) {
+              this.#continued = true;
+              this.emit('continue');
+            }
             this.emit('information', {
               httpVersion, httpVersionMajor: +httpVersion[0], httpVersionMinor: +httpVersion[2],
               statusCode, statusMessage, headers, rawHeaders,
@@ -918,7 +924,11 @@
     }
     _send(data, final, callback) {
       this.#connected.then((socket) => {
-        if (!socket || this.destroyed || this.#discardOutgoing) { callback(); return; }
+        if (this.#discardOutgoing) {
+          callback(error('ERR_STREAM_DESTROYED', 'Cannot write after the final response'));
+          return;
+        }
+        if (!socket || this.destroyed) { callback(); return; }
         if (!this.headersSent) this.#prepareHead();
         this._frame(undefined, socket, data, final, callback);
       }).catch(callback);

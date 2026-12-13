@@ -9,6 +9,7 @@ const { once } = require('node:events');
   const watchdog = setTimeout(() => { throw Error('HTTPS stalled: ' + mode); }, 2500);
   const trust = { ca: fs.readFileSync('ca.pem'), servername: 'localhost' };
   let continued = false;
+  let pausedSocket;
   const server = tls.createServer({
     key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem'),
   }, (socket) => {
@@ -28,6 +29,15 @@ const { once } = require('node:events');
         }
         if (body.length < 3) return;
         assert.equal(body, 'abc');
+      } else if (mode === 'continue-final' && request.startsWith('POST ')) {
+        pausedSocket = socket;
+        socket.removeAllListeners('data');
+        socket.pause();
+        socket.write('HTTP/1.1 100 Continue\r\n\r\n');
+        setTimeout(() => {
+          socket.write('HTTP/1.1 417 Expectation Failed\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno');
+        }, 30);
+        return;
       } else if (mode === 'early-final' && request.startsWith('POST ')) {
         assert.match(request, /expect: 100-continue\r\n/i);
         socket.write('HTTP/1.1 417 Expectation Failed\r\nContent-Length: 0\r\n\r\n');
@@ -96,6 +106,27 @@ const { once } = require('node:events');
     } });
     const [, [err]] = await Promise.all([checkResponse(next), once(req, 'error')]);
     assert.equal(err, lookupError);
+  } else if (mode === 'continue-final') {
+    const agent = new https.Agent({ ...trust, maxSockets: 1 });
+    const body = Buffer.alloc(16 * 1024 * 1024);
+    const req = https.request(url, {
+      agent, method: 'POST', headers: { Expect: '100-continue', 'Content-Length': body.length },
+    });
+    let writeResult;
+    req.on('error', () => {});
+    req.once('continue', () => {
+      writeResult = new Promise((resolve) => {
+        req.write(body, (err) => resolve(err ?? 'success'));
+      });
+    });
+    const res = await new Promise((resolve) => req.once('response', resolve));
+    assert.equal(res.statusCode, 417);
+    let received = '';
+    for await (const chunk of res) received += chunk;
+    assert.equal(received, 'no');
+    assert(await writeResult instanceof Error);
+    pausedSocket.destroy();
+    await checkResponse(https.get(url, { agent }));
   } else if (mode === 'early-final') {
     const agent = new https.Agent({ ...trust, maxSockets: 1 });
     const req = https.request(url, {
