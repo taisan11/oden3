@@ -1,9 +1,10 @@
 use crate::{
-    host::{byte_array, bytes, set_str},
+    host::{byte_array, bytes, set_str, string},
     throw_error,
 };
 use shiguredo_http11::{
-    BodyProgress, DecoderLimits, Error, HeaderName, RequestDecoder, ResponseDecoder, encode_chunk,
+    BodyProgress, DecoderLimits, EncodeError, Error, HeaderName, Method, Request, RequestDecoder,
+    Response, ResponseDecoder, encode_chunk,
 };
 use std::{
     borrow::Cow,
@@ -66,8 +67,14 @@ fn head_error_code(error: &io::Error) -> &'static str {
         {
             "HPE_INVALID_METHOD"
         }
-        Some(Error::InvalidData(message)) if message.starts_with("invalid request-target") => {
+        Some(Error::InvalidData(message))
+            if message.starts_with("invalid request-target")
+                || message.starts_with("invalid request line: invalid request-target") =>
+        {
             "HPE_INVALID_URL"
+        }
+        Some(Error::InvalidData(message)) if message.ends_with("invalid protocol version") => {
+            "HPE_INVALID_VERSION"
         }
         Some(Error::InvalidData(message)) if message.starts_with("invalid status line:") => {
             "HPE_INVALID_STATUS"
@@ -262,11 +269,87 @@ fn decode_head(
     Ok(decoded)
 }
 
+fn encode_request_head(
+    version: String,
+    method: String,
+    target: String,
+    fields: HeaderFields,
+) -> Result<Vec<u8>, EncodeError> {
+    let mut request = Request::with_version(Method::new(method)?, target, version)?;
+    let mut length = None;
+    for (name, value) in fields {
+        if name == "Content-Length" {
+            length = Some((name, value));
+        } else {
+            request.add_header(name, value)?;
+        }
+    }
+    let mut output = request.encode_headers()?;
+    // Node validates Content-Length and streams the body separately. The
+    // request encoder requires an in-memory body of exactly that length.
+    if let Some((name, value)) = length {
+        output.truncate(output.len() - 2);
+        output.extend_from_slice(name.as_bytes());
+        output.extend_from_slice(b": ");
+        output.extend_from_slice(value.as_bytes());
+        output.extend_from_slice(b"\r\n\r\n");
+    }
+    Ok(output)
+}
+
+fn encode_head<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<Local<'s, Value>> {
+    let version = string(scope, args.get(2))?;
+    let kind = args.get(3);
+    let target = string(scope, args.get(4))?;
+    let pairs = Local::<v8::Array>::try_from(args.get(5)).ok()?;
+    let mut fields = Vec::with_capacity(pairs.length() as usize);
+    for i in 0..pairs.length() {
+        let pair = Local::<v8::Array>::try_from(pairs.get_index(scope, i)?).ok()?;
+        let name = string(scope, pair.get_index(scope, 0)?)?;
+        let value = string(scope, pair.get_index(scope, 1)?)?;
+        let name = match HeaderName::new(name) {
+            Ok(name) => name,
+            Err(error) => return Some(throw_error(scope, &error.to_string())),
+        };
+        fields.push((name, value));
+    }
+    let encoded = if kind.is_number() {
+        Response::with_version(version, kind.uint32_value(scope)? as u16, target).and_then(
+            |mut response| {
+                response.set_omit_body(true);
+                for (name, value) in fields {
+                    response.add_header(name, value)?;
+                }
+                response.encode_headers()
+            },
+        )
+    } else {
+        encode_request_head(version, string(scope, kind)?, target, fields)
+    };
+    match encoded {
+        Ok(mut output) => {
+            if !output.is_ascii() {
+                output = std::str::from_utf8(&output)
+                    .ok()?
+                    .chars()
+                    .map(|ch| ch as u8)
+                    .collect();
+            }
+            byte_array(scope, output)
+        }
+        Err(error) => Some(throw_error(scope, &error.to_string())),
+    }
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
     match crate::host::string(scope, args.get(1))?.as_str() {
+        "encodeHead" => encode_head(scope, args),
         "parseHead" => {
             let data = bytes(scope, args.get(2))?;
             let (used, version, status, method, target, fields) =
