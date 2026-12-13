@@ -165,4 +165,7 @@ and waits for active responses to finish. An optional `signal` starts the same
 shutdown when aborted. A handler can initiate shutdown, but should not await it
 before returning its own response.
 
+See the [Hono benchmark](bench/hono/README.md) to compare `Oden.serve` with
+`Bun.serve` using the same app.
+
 Not a drop-in replacement for Node.js. JSON imports, import attributes, synchronous `require()` of ES modules, package `imports` aliases, and custom export conditions are not supported. Native addons, the full Node standard library, and native Windows filesystem semantics are also outside the current scope. **Not a sandbox:** scripts can access files and environment variables, make network requests, and launch commands with the permissions of the launching process. Run only trusted scripts.
