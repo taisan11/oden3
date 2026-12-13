@@ -433,6 +433,10 @@
     } else {
       if (r) r.closed = true;
       if (w) w.closed = true;
+      if (stream._eosCloseCallbacks) {
+        const cbs = stream._eosCloseCallbacks.splice(0);
+        for (const cb of cbs) cb();
+      }
     }
   }
 
@@ -1800,18 +1804,27 @@
       else finish(codeError(Error, 'ERR_STREAM_PREMATURE_CLOSE', 'Premature close'));
     };
 
+    const willEmitClose = (rState ? rState.emitClose : true) && (wState ? wState.emitClose : true);
     cleanup = () => {
       if (abortDisp) abortDisp[Symbol.dispose]();
       stream.removeListener('end', onend);
       stream.removeListener('finish', onfinish);
       stream.removeListener('error', onerror);
       stream.removeListener('close', onclose);
+      if (stream._eosCloseCallbacks) {
+        const idx = stream._eosCloseCallbacks.indexOf(onclose);
+        if (idx !== -1) stream._eosCloseCallbacks.splice(idx, 1);
+      }
     };
 
     if (checkReadable) stream.on('end', onend);
     if (checkWritable) stream.on('finish', onfinish);
     if (opts.error !== false) stream.on('error', onerror);
     stream.on('close', onclose);
+    if (!willEmitClose) {
+      if (!stream._eosCloseCallbacks) stream._eosCloseCallbacks = [];
+      stream._eosCloseCallbacks.push(onclose);
+    }
 
     return cleanup;
   }
