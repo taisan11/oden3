@@ -91,6 +91,225 @@ fn tls_fixture() -> Fixture {
 }
 
 #[test]
+fn http2_multiplexes_bodies_trailers_and_resets() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const h2 = require('node:http2');
+const { once } = require('node:events');
+const timeout = setTimeout(() => { throw new Error('HTTP/2 timed out'); }, 5000);
+const body = Buffer.alloc(256 * 1024, 97);
+const server = h2.createServer();
+server.on('stream', async (stream, headers) => {
+  if (headers[':path'] === '/reset') return stream.close(h2.constants.NGHTTP2_CANCEL);
+  if (headers[':path'] === '/echo') {
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    stream.respond({ ':status': 201, 'x-mode': 'echo' }, { waitForTrailers: true });
+    stream.on('wantTrailers', () => stream.sendTrailers({ 'x-final': 'yes' }));
+    stream.end(Buffer.concat(chunks));
+  } else {
+    stream.respond();
+    stream.end('other');
+  }
+});
+
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = h2.connect('http://127.0.0.1:' + server.address().port);
+  const echo = client.request({ ':path': '/echo', ':method': 'POST' });
+  const reset = client.request({ ':path': '/reset' });
+  const other = client.request({ ':path': '/other' });
+  const response = once(echo, 'response');
+  const trailers = once(echo, 'trailers');
+  const resetDone = once(reset, 'close');
+  const read = async (stream) => {
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    return Buffer.concat(chunks);
+  };
+  const echoBody = read(echo);
+  const otherBody = read(other);
+  echo.end(body);
+  assert.equal(String(await otherBody), 'other');
+  const [headers] = await response;
+  assert.equal(headers[':status'], 201);
+  assert.equal(headers['x-mode'], 'echo');
+  assert.deepStrictEqual(await echoBody, body);
+  assert.equal((await trailers)[0]['x-final'], 'yes');
+  await resetDone;
+  assert.equal(reset.rstCode, h2.constants.NGHTTP2_CANCEL);
+  const close = once(client, 'close');
+  client.close();
+  await close;
+  await new Promise(resolve => server.close(resolve));
+  clearTimeout(timeout);
+  console.log('HTTP/2 streams complete');
+})();
+"#,
+    );
+    assert_eq!(stdout(&output).trim(), "HTTP/2 streams complete");
+}
+
+#[test]
+fn http2_secure_compatibility_handler_negotiates_alpn() {
+    let output = tls_fixture().check(r#"
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { once } = require('node:events');
+const { connect, createSecureServer, Http2ServerRequest, Http2ServerResponse } = require('node:http2');
+const timeout = setTimeout(() => { throw new Error('TLS HTTP/2 timed out'); }, 5000);
+const server = createSecureServer({ cert: readFileSync('cert.pem'), key: readFileSync('key.pem') }, async (req, res) => {
+  assert.ok(req instanceof Http2ServerRequest);
+  assert.ok(res instanceof Http2ServerResponse);
+  assert.equal(req.httpVersion, '2.0');
+  assert.equal(req.stream.session.alpnProtocol, 'h2');
+  let data = '';
+  for await (const chunk of req) data += chunk;
+  res.writeHead(202, { 'x-compat': 'yes' });
+  res.end(data + req.url);
+});
+
+(async () => {
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const client = connect('https://127.0.0.1:' + server.address().port, {
+    ca: readFileSync('ca.pem'), servername: 'localhost',
+  });
+  await once(client, 'connect');
+  assert.equal(client.alpnProtocol, 'h2');
+  const req = client.request({ ':method': 'POST', ':path': '/compat' });
+  const response = once(req, 'response');
+  req.end('body');
+  let data = '';
+  for await (const chunk of req) data += chunk;
+  const [headers] = await response;
+  assert.equal(headers[':status'], 202);
+  assert.equal(headers['x-compat'], 'yes');
+  assert.equal(data, 'body/compat');
+  const close = once(client, 'close');
+  client.close();
+  await close;
+  await new Promise(resolve => server.close(resolve));
+  clearTimeout(timeout);
+  console.log('HTTP/2 TLS complete');
+})();
+"#);
+    assert_eq!(stdout(&output).trim(), "HTTP/2 TLS complete");
+}
+
+#[test]
+fn oden_serve_http2_cleartext_and_tls_with_http1_fallback() {
+    let output = tls_fixture().check(r#"
+const assert = require('node:assert/strict');
+const h2 = require('node:http2');
+const https = require('node:https');
+const { readFileSync } = require('node:fs');
+const { once } = require('node:events');
+const timeout = setTimeout(() => { throw new Error('Oden HTTP/2 timed out'); }, 5000);
+const body = Buffer.alloc(180000, 97);
+const fetch = request => {
+  const url = new URL(request.url);
+  return new Response(request.body ?? url.protocol, { headers: { 'x-scheme': url.protocol } });
+};
+
+(async () => {
+  for (const secure of [false, true]) {
+    const tls = secure ? { cert: readFileSync('cert.pem'), key: readFileSync('key.pem') } : undefined;
+    const server = Oden.serve({ port: 0, fetch, tls });
+    const trust = { ca: readFileSync('ca.pem'), servername: 'localhost' };
+    const client = h2.connect(server.url, trust);
+    const req = client.request({ ':method': 'POST', ':path': '/body' });
+    const response = once(req, 'response');
+    req.end(body);
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    assert.deepStrictEqual(Buffer.concat(chunks), body);
+    assert.equal((await response)[0]['x-scheme'], secure ? 'https:' : 'http:');
+    const closed = once(client, 'close');
+    client.close();
+    await closed;
+    if (secure) {
+      const text = await new Promise((resolve, reject) => {
+        https.get(server.url, trust, res => {
+          let body = '';
+          res.on('data', chunk => body += chunk);
+          res.on('end', () => resolve(body));
+          res.on('error', reject);
+        }).on('error', reject);
+      });
+      assert.equal(text, 'https:');
+    }
+    await server.stop();
+  }
+  clearTimeout(timeout);
+  console.log('Oden HTTP/2 complete');
+})();
+"#);
+    assert_eq!(stdout(&output).trim(), "Oden HTTP/2 complete");
+}
+
+#[test]
+fn oden_serve_http2_interoperates_with_curl_when_available() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+
+    let Ok(version) = Command::new("curl").arg("--version").output() else {
+        return;
+    };
+    if !stdout(&version)
+        .split_whitespace()
+        .any(|part| part == "HTTP2")
+    {
+        return;
+    }
+    let fixture = Fixture::new();
+    fixture.write(
+        "server.js",
+        r#"
+const server = Oden.serve({
+  port: 0,
+  fetch(request) {
+    const response = new Response(request.body);
+    setTimeout(() => server.stop(), 500);
+    return response;
+  },
+});
+console.log(server.port);
+"#,
+    );
+    let mut server = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("server.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(server.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let result = Command::new("curl")
+        .args([
+            "--silent",
+            "--show-error",
+            "--fail",
+            "--max-time",
+            "5",
+            "--http2-prior-knowledge",
+            "--data",
+            "independent peer",
+        ])
+        .arg(format!("http://127.0.0.1:{}/echo", port.trim()))
+        .output();
+    let _ = server.kill();
+    let _ = server.wait();
+    let result = result.unwrap();
+    assert!(result.status.success(), "{}", stderr(&result));
+    assert_eq!(stdout(&result), "independent peer");
+}
+
+#[test]
 fn https_fails_pending_upload_after_final_response_to_continue() {
     check_https_review("continue-final");
 }

@@ -38,6 +38,7 @@ fn invoke<'s>(
         "fetch" => return crate::builtins::fetch::dispatch(scope, args),
         "fs" => return crate::builtins::fs::dispatch(scope, args),
         "http" => return crate::builtins::http::dispatch(scope, args),
+        "http2" => return crate::builtins::http2::dispatch(scope, args),
         "net" => return crate::builtins::net::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),

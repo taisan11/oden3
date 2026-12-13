@@ -174,18 +174,22 @@
   return function serve(options) {
     if (typeof options === 'function') options = { fetch: options };
     if (options === null || typeof options !== 'object') throw new TypeError('Expected server options or a handler');
-    const { fetch: handler, port = 3000, hostname = '127.0.0.1', onListen, signal } = options;
+    const { fetch: handler, port = 3000, hostname = '127.0.0.1', onListen, signal, tls } = options;
     if (typeof handler !== 'function') throw new TypeError('Expected a fetch handler');
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new RangeError('Invalid port');
     if (typeof hostname !== 'string' || !hostname) throw new TypeError('Invalid hostname');
     if (onListen !== undefined && typeof onListen !== 'function') throw new TypeError('Expected an onListen callback');
     if (signal !== undefined && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
+    if (tls !== undefined && (!tls || typeof tls !== 'object' || tls.cert == null || tls.key == null)) {
+      throw new TypeError('Expected TLS certificate and key');
+    }
 
     const hostName = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
     const urlHost = hostName.includes(':') ? '[' + hostName + ']' : hostName;
-    const origin = new URL('http://' + urlHost);
+    const origin = new URL((tls ? 'https://' : 'http://') + urlHost);
     if (origin.username || origin.password || origin.pathname !== '/' || origin.search || origin.hash) throw new TypeError('Invalid hostname');
-    const [id, boundPort, completion] = host('serve', 'start', hostName, port);
+    const [id, boundPort, completion] = host('serve', 'start', hostName, port,
+      tls && { cert: Array.isArray(tls.cert) ? tls.cert : [tls.cert], key: tls.key, alpn: ['h2', 'http/1.1'] });
     const url = new URL(origin.origin + ':' + boundPort);
     const receiving = receive(id, handler);
     const stop = () => {

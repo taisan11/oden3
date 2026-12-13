@@ -1,15 +1,19 @@
 use super::{
+    http2::{self, BodyChunk},
+    net::Transport,
     serve_http1 as http1,
     socket::{self, TcpTransport},
+    tls::{self, Handshake},
 };
 use crate::{
     Runtime,
     host::{byte_array, bytes, string},
     js_string, throw_error,
 };
-use http::StatusCode;
-use http1::{BodyReader, ReadBuffer, RequestHead, ResponseFraming, ResponseHeadersMeta};
-use shiguredo_http11::{Response, encode_chunk};
+use http::{HeaderMap, HeaderName, HeaderValue, Method, Response, StatusCode};
+use http1::{BodyReader, ReadBuffer, RequestHead, ResponseFraming, ResponseHeadersMeta, Stream};
+use http2::Incoming;
+use shiguredo_http11::{Response as Http1Response, encode_chunk};
 use std::{
     collections::{HashMap, VecDeque},
     io,
@@ -17,7 +21,6 @@ use std::{
     sync::{Arc, Mutex as SyncMutex},
 };
 use tokio::{
-    net::TcpStream,
     sync::{Mutex, mpsc, oneshot},
     task::JoinSet,
 };
@@ -127,6 +130,7 @@ impl SocketEvents {
 }
 
 enum ResponseAction {
+    H2(Response<Download>),
     Written {
         close: bool,
     },
@@ -148,13 +152,42 @@ struct Exchange {
     http10: bool,
     keep_alive: bool,
     unconsumed: bool,
-    stream: Arc<TcpStream>,
+    stream: Option<Arc<Stream>>,
     stop: CancellationToken,
-    upload: Option<Arc<Upload>>,
+    upload: Option<ExchangeUpload>,
     head: Option<oneshot::Sender<ResponseAction>>,
     download: Option<mpsc::Sender<Chunk>>,
     closed: Arc<SyncMutex<CloseState>>,
     disconnected: CancellationToken,
+}
+
+#[derive(Clone)]
+enum ExchangeUpload {
+    Http1(Arc<Upload>),
+    Http2(Arc<H2Upload>),
+}
+
+impl ExchangeUpload {
+    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Http1(upload) => upload.read().await,
+            Self::Http2(upload) => upload.read().await,
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        match self {
+            Self::Http1(upload) => upload.is_complete(),
+            Self::Http2(_) => true,
+        }
+    }
+
+    fn discard(&self) {
+        match self {
+            Self::Http1(upload) => upload.discard(),
+            Self::Http2(upload) => upload.discard(),
+        }
+    }
 }
 
 enum CloseState {
@@ -180,7 +213,7 @@ impl Drop for CloseGuard {
 struct Upload {
     body: Mutex<UploadBody>,
     input: Option<Arc<Mutex<ReadBuffer>>>,
-    expect: Mutex<Option<Arc<TcpStream>>>,
+    expect: Mutex<Option<Arc<Stream>>>,
     discard: CancellationToken,
     disconnected: CancellationToken,
 }
@@ -224,7 +257,7 @@ impl Upload {
             if let Some(stream) = expect.take() {
                 let head = http1::response(StatusCode::CONTINUE, false)?
                     .encode_headers().map_err(io::Error::other)?;
-                write_all_stream(&stream, &head).await?;
+                stream.write_all(&head).await?;
             }
         }
         match body.buffered.pop_front() {
@@ -254,22 +287,8 @@ impl Upload {
     }
 }
 
-async fn write_all_stream(stream: &TcpStream, mut data: &[u8]) -> io::Result<()> {
-    while !data.is_empty() {
-        match stream.try_write(data) {
-            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
-            Ok(written) => data = &data[written..],
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                stream.writable().await?;
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
 async fn write_empty(
-    stream: &TcpStream,
+    stream: &Stream,
     output: &mut Vec<u8>,
     status: StatusCode,
     head_only: bool,
@@ -277,18 +296,18 @@ async fn write_empty(
     close: bool,
 ) -> io::Result<bool> {
     let framing = http1::write_empty_response(output, status, head_only, http10, close)?;
-    write_all_stream(stream, output).await?;
+    stream.write_all(output).await?;
     Ok(framing.close)
 }
 
 async fn write_stream(
-    stream: &TcpStream,
+    stream: &Stream,
     output: &mut Vec<u8>,
     head: Vec<u8>,
     mut chunks: mpsc::Receiver<Chunk>,
     framing: ResponseFraming,
 ) -> io::Result<bool> {
-    write_all_stream(stream, &head).await?;
+    stream.write_all(&head).await?;
     if !framing.body {
         return Ok(framing.close);
     }
@@ -308,16 +327,16 @@ async fn write_stream(
         }
         if framing.chunked {
             *output = encode_chunk(&chunk);
-            write_all_stream(stream, output).await?;
+            stream.write_all(output).await?;
         } else {
-            write_all_stream(stream, &chunk).await?;
+            stream.write_all(&chunk).await?;
         }
     }
     if remaining.is_some_and(|bytes| bytes != 0) {
         return Err(io::Error::other("Response did not reach content-length"));
     }
     if framing.chunked {
-        write_all_stream(stream, &encode_chunk(&[])).await?;
+        stream.write_all(&encode_chunk(&[])).await?;
     }
     Ok(framing.close)
 }
@@ -344,14 +363,15 @@ impl ConnectionInput {
 }
 
 async fn serve_http1(
-    stream: Arc<TcpStream>,
+    stream: Arc<Stream>,
+    prefix: Vec<u8>,
     address: SocketAddr,
     stop: &CancellationToken,
     feed: &SocketFeed,
     disconnected: &CancellationToken,
     read_eof: &CancellationToken,
 ) -> io::Result<()> {
-    let mut input = ConnectionInput::Direct(ReadBuffer::new(stream.clone()));
+    let mut input = ConnectionInput::Direct(ReadBuffer::with_prefix(stream.clone(), &prefix)?);
     let mut output = Vec::new();
     loop {
         if stop.is_cancelled() {
@@ -443,9 +463,9 @@ async fn serve_http1(
             http10,
             keep_alive,
             unconsumed: has_body && upload.is_none(),
-            stream: stream.clone(),
+            stream: Some(stream.clone()),
             stop: stop.clone(),
-            upload: upload.clone(),
+            upload: upload.clone().map(ExchangeUpload::Http1),
             head: Some(head),
             download: None,
             closed,
@@ -480,7 +500,7 @@ async fn serve_http1(
             match action {
                 ResponseAction::Written { close } => Ok(close),
                 ResponseAction::Flush { bytes, close } => {
-                    write_all_stream(&stream, &bytes).await?;
+                    stream.write_all(&bytes).await?;
                     Ok(close)
                 }
                 ResponseAction::Stream {
@@ -488,7 +508,9 @@ async fn serve_http1(
                     chunks,
                     framing,
                 } => write_stream(&stream, &mut output, head, chunks, framing).await,
-                ResponseAction::Error => Err(io::Error::other("Response failed")),
+                ResponseAction::Error | ResponseAction::H2(_) => {
+                    Err(io::Error::other("Response failed"))
+                }
             }
         };
         let result = if let Some(upload) = &upload {
@@ -518,17 +540,366 @@ async fn serve_http1(
     }
 }
 
+#[derive(Default)]
+struct Download {
+    buffered: Option<Vec<u8>>,
+    chunks: Option<mpsc::Receiver<Chunk>>,
+}
+
+fn empty(status: StatusCode) -> Response<Download> {
+    Response::builder()
+        .status(status)
+        .body(Download::default())
+        .unwrap()
+}
+
+struct H2Upload {
+    incoming: Mutex<mpsc::UnboundedReceiver<BodyChunk>>,
+    discard: CancellationToken,
+    disconnected: CancellationToken,
+}
+
+impl H2Upload {
+    fn discard(&self) {
+        self.discard.cancel();
+        if let Ok(mut incoming) = self.incoming.try_lock() {
+            Self::drain(&mut incoming);
+        }
+    }
+
+    fn drain(incoming: &mut mpsc::UnboundedReceiver<BodyChunk>) {
+        incoming.close();
+        while incoming.try_recv().is_ok() {}
+    }
+
+    async fn read(&self) -> io::Result<Option<Vec<u8>>> {
+        let mut incoming = self.incoming.lock().await;
+        tokio::select! {
+            biased;
+            _ = self.discard.cancelled() => {
+                Self::drain(&mut incoming);
+                Err(io::Error::other("Request body is closed"))
+            }
+            _ = self.disconnected.cancelled() => Err(io::Error::other("HTTP/2 stream was reset")),
+            chunk = incoming.recv() => Ok(chunk.map(|mut chunk| std::mem::take(&mut chunk.bytes))),
+        }
+    }
+}
+
+struct H2Exchange {
+    upload: Option<mpsc::UnboundedSender<BodyChunk>>,
+    discard: CancellationToken,
+    disconnected: CancellationToken,
+}
+
+async fn serve_h2_response(
+    session: &http2::Session,
+    id: shiguredo_http2::StreamId,
+    response: Response<Download>,
+    head_only: bool,
+) -> io::Result<()> {
+    let (parts, mut body) = response.into_parts();
+    let field = |key: &[u8], value: &[u8]| {
+        shiguredo_http2::HeaderField::new(key, value).map_err(io::Error::other)
+    };
+    let mut headers = vec![field(b":status", parts.status.as_str().as_bytes())?];
+    for (name, value) in &parts.headers {
+        if !matches!(
+            name.as_str(),
+            "connection" | "keep-alive" | "proxy-connection" | "transfer-encoding" | "upgrade"
+        ) {
+            headers.push(field(name.as_str().as_bytes(), value.as_bytes())?);
+        }
+    }
+    let end = head_only
+        || matches!(parts.status.as_u16(), 204 | 304)
+        || body.chunks.is_none() && body.buffered.as_ref().is_none_or(Vec::is_empty);
+    session.respond(id, headers, end).await?;
+    if end {
+        return Ok(());
+    }
+    if let Some(mut chunks) = body.chunks.take() {
+        while let Some(chunk) = chunks.recv().await {
+            session.data(id, chunk?, false).await?;
+        }
+        session.data(id, Vec::new(), true).await
+    } else {
+        session
+            .data(id, body.buffered.take().unwrap_or_default(), true)
+            .await
+    }
+}
+
+fn h2_request(
+    fields: http2::Headers,
+    address: SocketAddr,
+    secure: bool,
+) -> Option<(Method, String, HeaderMap)> {
+    let mut method = None;
+    let mut authority = None;
+    let mut path = None;
+    let mut headers = HeaderMap::new();
+    for header in &fields {
+        match header.name() {
+            b":method" => method = Method::from_bytes(header.value()).ok(),
+            b":authority" => authority = std::str::from_utf8(header.value()).ok(),
+            b":path" => path = std::str::from_utf8(header.value()).ok(),
+            key if !key.starts_with(b":") => {
+                headers.append(
+                    HeaderName::from_bytes(key).ok()?,
+                    HeaderValue::from_bytes(header.value()).ok()?,
+                );
+            }
+            _ => {}
+        }
+    }
+    let method = method?;
+    let path = path?;
+    let path = if path == "*" { "/" } else { path };
+    let fallback = address.to_string();
+    let authority = authority
+        .or_else(|| headers.get("host")?.to_str().ok())
+        .unwrap_or(&fallback);
+    let authority: http::uri::Authority = authority.parse().ok()?;
+    if authority.as_str().contains('@') {
+        return None;
+    }
+    let scheme = if secure { "https" } else { "http" };
+    let url = url::Url::parse(&format!("{scheme}://{authority}{path}")).ok()?;
+    Some((method, url.into(), headers))
+}
+
+async fn serve_http2(
+    transport: Transport,
+    address: SocketAddr,
+    stop: CancellationToken,
+    feed: SocketFeed,
+    prefix: Vec<u8>,
+    secure: bool,
+) -> io::Result<()> {
+    use shiguredo_http2::ErrorCode;
+
+    let (driver, session, mut events) = http2::Driver::new(transport, true);
+    let mut driver = tokio::spawn(driver.run(stop.clone(), prefix));
+    let mut responses = JoinSet::new();
+    let mut active = HashMap::<u32, H2Exchange>::new();
+    let result = loop {
+        let event = tokio::select! {
+            event = events.recv() => {
+                let Some(event) = event else {
+                    break (&mut driver).await.unwrap_or_else(|error| Err(io::Error::other(error)));
+                };
+                event
+            }
+            _ = responses.join_next(), if !responses.is_empty() => continue,
+        };
+        match event {
+            Incoming::Headers(id, fields, end) => {
+                let Some((method, url, headers)) = h2_request(fields, address, secure) else {
+                    session.reset(id, ErrorCode::ProtocolError).await;
+                    continue;
+                };
+                let discard = CancellationToken::new();
+                let disconnected = CancellationToken::new();
+                let (send, recv) = mpsc::unbounded_channel();
+                let has_body = !end && !matches!(method, Method::GET | Method::HEAD);
+                let upload = has_body.then(|| {
+                    Arc::new(H2Upload {
+                        incoming: Mutex::new(recv),
+                        discard: discard.clone(),
+                        disconnected: disconnected.clone(),
+                    })
+                });
+                active.insert(
+                    id.as_u32(),
+                    H2Exchange {
+                        upload: has_body.then_some(send),
+                        discard: discard.clone(),
+                        disconnected: disconnected.clone(),
+                    },
+                );
+                let (head, response) = oneshot::channel();
+                let closed = Arc::new(SyncMutex::new(CloseState::Pending));
+                let guard = CloseGuard {
+                    state: closed.clone(),
+                    closed: feed.closed.clone(),
+                };
+                let head_only = method == Method::HEAD;
+                let mut metadata = Vec::new();
+                metadata.extend_from_slice(method.as_str().as_bytes());
+                metadata.push(0);
+                metadata.extend_from_slice(url.as_bytes());
+                metadata.push(0);
+                for (name, value) in &headers {
+                    metadata.extend_from_slice(name.as_str().as_bytes());
+                    metadata.push(0);
+                    metadata.extend_from_slice(value.as_bytes());
+                    metadata.push(0);
+                }
+                let exchange = Exchange {
+                    metadata: Some(Arc::new(metadata)),
+                    is_head: head_only,
+                    http10: false,
+                    keep_alive: true,
+                    unconsumed: false,
+                    stream: None,
+                    stop: stop.clone(),
+                    upload: upload.clone().map(ExchangeUpload::Http2),
+                    head: Some(head),
+                    download: None,
+                    closed,
+                    disconnected: disconnected.clone(),
+                };
+                let feed = feed.clone();
+                let session = session.clone();
+                responses.spawn(async move {
+                    let _guard = guard;
+                    let respond = async {
+                        feed.incoming
+                            .send(exchange)
+                            .await
+                            .map_err(io::Error::other)?;
+                        let response = match response.await {
+                            Ok(ResponseAction::H2(response)) => response,
+                            Err(_) => empty(StatusCode::INTERNAL_SERVER_ERROR),
+                            _ => return Err(io::Error::other("Invalid HTTP/2 response action")),
+                        };
+                        serve_h2_response(&session, id, response, head_only).await
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = disconnected.cancelled() => {}
+                        result = respond => {
+                            if result.is_err() {
+                                disconnected.cancel();
+                                session.reset(id, ErrorCode::InternalError).await;
+                            }
+                        }
+                    }
+                    if let Some(upload) = upload {
+                        upload.discard();
+                    }
+                });
+            }
+            Incoming::Data(id, data, end) => {
+                if let Some(stream) = active.get_mut(&id.as_u32()) {
+                    if !data.bytes.is_empty()
+                        && !stream.discard.is_cancelled()
+                        && let Some(upload) = &stream.upload
+                    {
+                        let _ = upload.send(data);
+                    }
+                    if end || stream.discard.is_cancelled() {
+                        stream.upload = None;
+                    }
+                }
+            }
+            Incoming::Trailers(id, _) => {
+                if let Some(stream) = active.get_mut(&id.as_u32()) {
+                    stream.upload = None;
+                }
+            }
+            Incoming::Reset(id, _) => {
+                if let Some(stream) = active.remove(&id.as_u32()) {
+                    stream.disconnected.cancel();
+                }
+            }
+            Incoming::Closed(id) => {
+                active.remove(&id.as_u32());
+            }
+            Incoming::Goaway(..) => {}
+        }
+    };
+    for (_, stream) in active {
+        stream.disconnected.cancel();
+    }
+    while responses.join_next().await.is_some() {}
+    result
+}
+
 async fn serve_connection(
     stream: tokio::net::TcpStream,
     address: SocketAddr,
     stop: CancellationToken,
     feed: SocketFeed,
+    tls: Option<Arc<rustls::ServerConfig>>,
 ) -> io::Result<()> {
+    if let Some(config) = tls {
+        stream.set_nodelay(true)?;
+        let handshake = Handshake::Server(config);
+        let (io, peer) = tokio::select! {
+            _ = stop.cancelled() => return Ok(()),
+            result = tokio::time::timeout(std::time::Duration::from_secs(30),
+                handshake.run(TcpTransport::new(stream), Vec::new())) => result??,
+        };
+        if peer.alpn.as_deref() == Some(b"h2") {
+            return serve_http2(
+                Transport::Tls(Box::new(io)),
+                address,
+                stop,
+                feed,
+                Vec::new(),
+                true,
+            )
+            .await;
+        }
+        let disconnected = CancellationToken::new();
+        let result = serve_http1(
+            Arc::new(Stream::Tls(io)),
+            Vec::new(),
+            address,
+            &stop,
+            &feed,
+            &disconnected,
+            &CancellationToken::new(),
+        )
+        .await;
+        disconnected.cancel();
+        return result;
+    }
     let (transport, peer) = TcpTransport::with_peer_monitor(stream)?;
-    let stream = Arc::new(transport.into_stream());
+    let stream = transport.into_stream();
+    let preface = shiguredo_http2::CONNECTION_PREFACE;
+    let mut prefix = Vec::with_capacity(8192);
+    let is_h2 = tokio::select! {
+        _ = stop.cancelled() => return Ok(()),
+        result = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            while prefix.len() < preface.len() {
+                match stream.try_read_buf(&mut prefix) {
+                    Ok(0) => return Ok::<_, io::Error>(false),
+                    Ok(_) if !preface.starts_with(&prefix[..prefix.len().min(preface.len())]) => return Ok(false),
+                    Ok(_) => {}
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => stream.readable().await?,
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(true)
+        }) => result??,
+    };
+    if is_h2 {
+        drop(peer);
+        return serve_http2(
+            Transport::tcp(TcpTransport::new(stream)),
+            address,
+            stop,
+            feed,
+            prefix,
+            false,
+        )
+        .await;
+    }
+    let stream = Arc::new(Stream::Tcp(stream));
     let disconnected = CancellationToken::new();
     let read_eof = CancellationToken::new();
-    let serve = serve_http1(stream, address, &stop, &feed, &disconnected, &read_eof);
+    let serve = serve_http1(
+        stream,
+        prefix,
+        address,
+        &stop,
+        &feed,
+        &disconnected,
+        &read_eof,
+    );
     let watch = async {
         if peer.wait_for_error(read_eof.clone()).await.is_err() {
             std::future::pending::<()>().await;
@@ -548,6 +919,7 @@ async fn listen(
     address: SocketAddr,
     stop: CancellationToken,
     feed: SocketFeed,
+    tls: Option<Arc<rustls::ServerConfig>>,
 ) -> io::Result<()> {
     let listener = socket::register(listener)?;
     let mut connections = JoinSet::new();
@@ -561,7 +933,7 @@ async fn listen(
                     Ok(connection) => connection,
                     Err(error) => break Err(error),
                 };
-                connections.spawn(serve_connection(stream, address, stop.clone(), feed.clone()));
+                connections.spawn(serve_connection(stream, address, stop.clone(), feed.clone(), tls.clone()));
             }
         }
     };
@@ -681,6 +1053,14 @@ fn start<'s>(
 ) -> Option<Local<'s, Value>> {
     let hostname = string(scope, args.get(2))?;
     let port = args.get(3).uint32_value(scope)? as u16;
+    let tls = if let Ok(options) = Local::<v8::Object>::try_from(args.get(4)) {
+        match tls::server_config(scope, options) {
+            Ok(config) => Some(config),
+            Err(error) => return Some(throw_error(scope, &error)),
+        }
+    } else {
+        None
+    };
     let (listener, address) = match socket::bind((hostname.as_str(), port)) {
         Ok(listener) => listener,
         Err(error) => return Some(throw_error(scope, &error.to_string())),
@@ -705,7 +1085,13 @@ fn start<'s>(
     );
     runtime.io.submit(
         resolver,
-        listen(listener, address, stop, SocketFeed { incoming, closed }),
+        listen(
+            listener,
+            address,
+            stop,
+            SocketFeed { incoming, closed },
+            tls,
+        ),
         finish_listener,
     );
     let id = id_value(scope, id);
@@ -716,7 +1102,7 @@ fn start<'s>(
 fn encode_js_headers(
     scope: &mut PinScope<'_, '_>,
     pairs: Local<v8::Array>,
-    response: &mut Response,
+    response: &mut Http1Response,
 ) -> Option<Result<ResponseHeadersMeta, &'static str>> {
     let mut meta = ResponseHeadersMeta::default();
     let len = pairs.length();
@@ -772,11 +1158,81 @@ fn encode_js_headers(
     Some(Ok(meta))
 }
 
+fn respond_h2<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    id: u64,
+) -> Option<Local<'s, Value>> {
+    let status = StatusCode::from_u16(args.get(3).uint32_value(scope)? as u16).ok()?;
+    let pairs = Local::<v8::Array>::try_from(args.get(4)).ok()?;
+    if scope
+        .get_slot::<Runtime>()?
+        .servers
+        .exchanges
+        .get(&id)
+        .is_none_or(|exchange| {
+            exchange.disconnected.is_cancelled()
+                || exchange.head.as_ref().is_none_or(|head| head.is_closed())
+        })
+    {
+        return Some(v8::Integer::new(scope, 0).into());
+    }
+    let mut response = empty(status);
+    for index in 0..pairs.length() {
+        let pair = Local::<v8::Array>::try_from(pairs.get_index(scope, index)?).ok()?;
+        let name = pair.get_index(scope, 0)?;
+        let value = pair.get_index(scope, 1)?;
+        let name = HeaderName::from_bytes(string(scope, name)?.as_bytes()).ok()?;
+        let value = if let Ok(text) = Local::<v8::String>::try_from(value) {
+            let view = v8::ValueView::new(scope, text);
+            match view.data() {
+                v8::ValueViewData::OneByte(data) => HeaderValue::from_bytes(data),
+                v8::ValueViewData::TwoByte(data) => {
+                    let data: Vec<_> = data.iter().map(|&unit| unit as u8).collect();
+                    HeaderValue::from_bytes(&data)
+                }
+            }
+        } else {
+            HeaderValue::from_bytes(&bytes(scope, value)?)
+        };
+        let Ok(value) = value else {
+            return Some(throw_error(scope, "Invalid HTTP response header"));
+        };
+        response.headers_mut().append(name, value);
+    }
+    let body = args.get(5);
+    if body.is_uint8_array() || body.is_string() {
+        response.body_mut().buffered = Some(bytes(scope, body)?);
+    }
+    let runtime = scope.get_slot_mut::<Runtime>()?;
+    let mut sent = false;
+    if let Some(exchange) = runtime.servers.exchanges.get_mut(&id)
+        && let Some(head) = exchange.head.take()
+    {
+        if body.is_true() {
+            let (send, recv) = mpsc::channel(1);
+            exchange.download = Some(send);
+            response.body_mut().chunks = Some(recv);
+        }
+        sent = head.send(ResponseAction::H2(response)).is_ok();
+    }
+    Some(v8::Integer::new(scope, i32::from(sent)).into())
+}
+
 fn respond<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
     id: u64,
 ) -> Option<Local<'s, Value>> {
+    if scope
+        .get_slot::<Runtime>()?
+        .servers
+        .exchanges
+        .get(&id)
+        .is_some_and(|exchange| exchange.stream.is_none())
+    {
+        return respond_h2(scope, args, id);
+    }
     let status = StatusCode::from_u16(args.get(3).uint32_value(scope)? as u16).ok()?;
     let pairs = Local::<v8::Array>::try_from(args.get(4)).ok()?;
     let body = args.get(5);
@@ -912,8 +1368,8 @@ fn respond<'s>(
                 })
                 .is_ok();
             i32::from(sent)
-        } else if !has_upload {
-            match exchange.stream.try_write(&write_buf) {
+        } else if !has_upload && let Some(Stream::Tcp(stream)) = exchange.stream.as_deref() {
+            match stream.try_write(&write_buf) {
                 Ok(written) if written == write_buf.len() => {
                     let sent = head
                         .send(ResponseAction::Written {
