@@ -1,6 +1,6 @@
 use crate::{
     Runtime,
-    host::{byte_array, bytes, coded_error, string},
+    host::{byte_array, bytes, string},
     js_string,
 };
 use std::{
@@ -512,14 +512,24 @@ fn file_error<'s>(scope: &mut PinScope<'s, '_>, error: Error) -> Local<'s, Value
     if let Some(dest) = &error.dest {
         message.push_str(&format!(" -> '{dest}'"));
     }
-    let mut properties = vec![("code", code), ("syscall", error.op.as_str())];
-    properties.extend(error.path.as_deref().map(|path| ("path", path)));
-    properties.extend(error.dest.as_deref().map(|dest| ("dest", dest)));
-    let value = coded_error(scope, &message, &properties).unwrap();
+    let message = js_string(scope, &message);
+    let value = v8::Exception::error(scope, message.try_into().unwrap());
     let object = Local::<v8::Object>::try_from(value).unwrap();
-    let key = js_string(scope, "errno");
     let errno = v8::Integer::new(scope, errno).into();
+    let key = js_string(scope, "errno");
     object.set(scope, key, errno);
+    for (key, text) in [
+        ("code", Some(code)),
+        ("syscall", Some(&error.op)),
+        ("path", error.path.as_deref()),
+        ("dest", error.dest.as_deref()),
+    ] {
+        if let Some(text) = text {
+            let key = js_string(scope, key);
+            let text = js_string(scope, text);
+            object.set(scope, key, text);
+        }
+    }
     value
 }
 
