@@ -5461,6 +5461,24 @@ fn abort_on_uncaught_bypasses_exception_listener() {
 }
 
 #[test]
+fn process_redirects_warnings_with_an_event_listener() {
+    let f = Fixture::new();
+    let out = f.run(&[
+        "--redirect-warnings=warnings.log",
+        "-e",
+        "process.on('warning', warning => console.log(warning.message)); process.emitWarning('redirected');",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "redirected\n");
+    assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+    assert!(
+        fs::read_to_string(f.0.join("warnings.log"))
+            .unwrap()
+            .contains("Warning: redirected")
+    );
+}
+
+#[test]
 fn process_env_define_property_requires_value() {
     let f = Fixture::new();
     f.check(

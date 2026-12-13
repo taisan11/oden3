@@ -2360,14 +2360,19 @@
         return;
       }
       nextTick(() => {
-        if (!process.emit('warning', warning) && !execArgv.includes('--no-warnings')) {
-          const text = '(node:' + process.pid + ') ' + (warning.code ? '[' + warning.code + '] ' : '') +
-            warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n';
-          const filename = warningFileFlag ?? process.env.NODE_REDIRECT_WARNINGS;
-          if (filename) {
-            try { fs.appendFileSync(filename, text); return; } catch {}
-          }
-          process.stderr.write(text);
+        const suppressed = execArgv.includes('--no-warnings');
+        const filename = warningFileFlag ?? process.env.NODE_REDIRECT_WARNINGS;
+        const formatWarning = () => '(node:' + process.pid + ') ' + (warning.code ? '[' + warning.code + '] ' : '') +
+          warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n';
+        let redirected = false;
+        if (!suppressed && filename) {
+          try {
+            fs.appendFileSync(filename, formatWarning());
+            redirected = true;
+          } catch {}
+        }
+        if (!process.emit('warning', warning) && !suppressed && !redirected) {
+          process.stderr.write(formatWarning());
         }
       });
     },
