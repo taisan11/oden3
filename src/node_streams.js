@@ -1921,6 +1921,7 @@
         readable: idx < total - 1,
         writable: idx > 0,
       }, (err) => {
+        if (settled) return;
         if (err) {
           error = error || err;
           destroyAll(error);
