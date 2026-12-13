@@ -79,9 +79,34 @@ for (const method of [WebAssembly.compileStreaming, WebAssembly.instantiateStrea
   await assert.rejects(method(response(), ...args), error => error === reason);
 }
 
-const sandbox = { source: response() };
+const sandbox = { assert, response };
 assert.ok(await vm.runInNewContext(
-  'WebAssembly.compileStreaming(source).then(module => module instanceof WebAssembly.Module)', sandbox));
+  'WebAssembly.compileStreaming(response()).then(module => module instanceof WebAssembly.Module)', sandbox));
+await vm.runInContext(`
+  (async () => {
+    for (const method of [WebAssembly.compileStreaming, WebAssembly.instantiateStreaming]) {
+      const valid = method(response());
+      assert.ok(valid instanceof Promise);
+      await valid;
+
+      const used = response();
+      await used.arrayBuffer();
+      const locked = response();
+      const reader = locked.body.getReader();
+      try {
+        for (const source of [{}, response('wrong MIME', { headers: {} }),
+          response(undefined, { status: 404 }), used, locked]) {
+          const p = method(source);
+          assert.ok(p instanceof Promise);
+          await assert.rejects(p, error => error instanceof TypeError);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    await assert.rejects(WebAssembly.instantiateStreaming(response(), null), error => error instanceof TypeError);
+  })()
+`, sandbox);
 assert.ok((await WebAssembly.compileStreaming(response())) instanceof WebAssembly.Module);
 
 console.log('WebAssembly streaming ok');

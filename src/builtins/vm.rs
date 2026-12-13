@@ -183,10 +183,9 @@ pub fn dispatch<'s>(
             let new_ctx = v8::Context::new(scope, Default::default());
             let token = scope.get_current_context().get_security_token(scope);
             new_ctx.set_security_token(token);
-            let key = js_string(scope, "WebAssembly");
-            let wasm = new_ctx.global(scope).get(scope, key)?;
+            let global = new_ctx.global(scope);
             let undefined = v8::undefined(scope).into();
-            install_wasm.call(scope, undefined, &[wasm])?;
+            install_wasm.call(scope, undefined, &[global.into()])?;
             let global_ctx = Global::new(scope, new_ctx);
             let vm = &mut scope.get_slot_mut::<Runtime>()?.vm;
             let ctx_id = vm.next_ctx_id;

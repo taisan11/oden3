@@ -234,9 +234,9 @@
     state.source = left;
     attach(to, right, true, state.signal);
   }
-  async function consume(object) {
+  async function consume(object, TypeErrorCtor = TypeError) {
     const state = bodyState(object);
-    if (bodyUnusable(state)) throw new TypeError('Body is unusable');
+    if (bodyUnusable(state)) throw new TypeErrorCtor('Body is unusable');
     const stream = bodyStream(state);
     if (!stream) return new Uint8Array();
     const parts = [];
@@ -464,30 +464,33 @@
       return new Response(json, { status: init?.status, statusText: init?.statusText, headers: responseHeaders });
     }
   }
-  async function wasmResponseBytes(source) {
+  async function wasmResponseBytes(source, TypeErrorCtor) {
     const response = await source;
     const state = responses.get(response);
-    if (!state) throw new TypeError('Expected a Response');
+    if (!state) throw new TypeErrorCtor('Expected a Response');
     const type = headerGet.call(state.headers, 'content-type');
     if (type?.replace(/^[\t ]+|[\t ]+$/g, '').toLowerCase() !== 'application/wasm') {
-      throw new TypeError('Expected Content-Type application/wasm');
+      throw new TypeErrorCtor('Expected Content-Type application/wasm');
     }
     if (state.status < 200 || state.status > 299 || state.type === 'opaque' || state.type === 'opaqueredirect') {
-      throw new TypeError('Invalid WebAssembly response');
+      throw new TypeErrorCtor('Invalid WebAssembly response');
     }
-    return consume(response);
+    return consume(response, TypeErrorCtor);
   }
-  function installWasmStreaming(wasm) {
+  function installWasmStreaming({ WebAssembly: wasm, Promise: PromiseCtor, TypeError: TypeErrorCtor }) {
     const { compile, instantiate } = wasm;
     const methods = {
-      async compileStreaming(source, options = undefined) {
-        return compile(await wasmResponseBytes(source), options);
+      compileStreaming(source, options = undefined) {
+        return new PromiseCtor(resolve => resolve(
+          wasmResponseBytes(source, TypeErrorCtor).then(bytes => compile(bytes, options))));
       },
-      async instantiateStreaming(source, imports = undefined, options = undefined) {
-        if (imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))) {
-          throw new TypeError('Expected an imports object');
-        }
-        return instantiate(await wasmResponseBytes(source), imports, options);
+      instantiateStreaming(source, imports = undefined, options = undefined) {
+        return new PromiseCtor(resolve => {
+          if (imports !== undefined && (imports === null || (typeof imports !== 'object' && typeof imports !== 'function'))) {
+            throw new TypeErrorCtor('Expected an imports object');
+          }
+          resolve(wasmResponseBytes(source, TypeErrorCtor).then(bytes => instantiate(bytes, imports, options)));
+        });
       },
     };
     for (const [name, value] of Object.entries(methods)) {

@@ -521,7 +521,7 @@
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
   const { makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
   Object.assign(globalThis, fetchGlobals);
-  installWasmStreaming(WebAssembly);
+  installWasmStreaming(globalThis);
   Object.defineProperty(globalThis, 'Oden', {
     value: { serve: makeServe(host, web, makeServerRequest, takeServerBody, serverResponseHeaders) }, writable: true, configurable: true,
   });
