@@ -8,14 +8,16 @@ const duration = process.env.DURATION ?? '10s';
 const warmup = process.env.WARMUP ?? '2s';
 const connections = process.env.CONNECTIONS ?? '50';
 const nodeHttp = process.argv.includes('--node-http');
+const nodeHttps = process.argv.includes('--node-https');
+const scheme = nodeHttps ? 'https' : 'http';
 const routes = [
   ['/text', 'text/plain', 'Hello, Hono!'],
   ['/json', 'application/json', '{"message":"Hello, Hono!"}'],
   ['/users/42', 'application/json', '{"id":"42"}'],
 ];
-const runtimes = nodeHttp ? [
-  ['Bun node:http', process.execPath, '../http/server.mjs'],
-  ['Oden node:http', null, '../http/server.mjs'],
+const runtimes = nodeHttp || nodeHttps ? [
+  ['Bun node:' + scheme, process.execPath, '../http/server.mjs'],
+  ['Oden node:' + scheme, null, '../http/server.mjs'],
 ] : [
   ['Bun.serve', process.execPath, 'bun.mjs'],
   ['Oden.serve', null, 'oden.mjs'],
@@ -46,7 +48,8 @@ async function buildOden() {
 async function benchmark(url, time) {
   const output = await run([
     'oha', '--no-tui', '--http-version', '1.1', '--output-format', 'json',
-    '--wait-ongoing-requests-after-deadline', '-t', '5s', '-c', connections, '-z', time, url,
+    '--wait-ongoing-requests-after-deadline', ...(nodeHttps ? ['--insecure'] : []),
+    '-t', '5s', '-c', connections, '-z', time, url,
   ], true);
   const { summary, latencyPercentiles, statusCodeDistribution, errorDistribution } = JSON.parse(output);
   if (!statusCodeDistribution[200] || Object.keys(statusCodeDistribution).length !== 1
@@ -69,7 +72,8 @@ const results = [];
 process.once('SIGINT', () => process.exit(130));
 process.once('SIGTERM', () => process.exit(143));
 for (const [name, executable, entry] of runtimes) {
-  const server = Bun.spawn([executable ?? odenExecutable, resolve(import.meta.dir, entry)], { stdout: 'pipe', stderr: 'inherit' });
+  const server = Bun.spawn([executable ?? odenExecutable, resolve(import.meta.dir, entry),
+    ...(nodeHttps ? ['--tls'] : [])], { stdout: 'pipe', stderr: 'inherit' });
   const stop = () => server.kill();
   process.on('exit', stop);
   const lines = createInterface({ input: Readable.fromWeb(server.stdout) });
@@ -80,15 +84,18 @@ for (const [name, executable, entry] of runtimes) {
     ]);
     if (!/^\d+$/.test(port)) throw new Error(`${name} reported an invalid port: ${port}`);
     for (const [path, type, body] of routes) {
-      const url = `http://127.0.0.1:${port}${path}`;
-      const response = await fetch(url, { signal: AbortSignal.timeout(5000), redirect: 'error' });
+      const url = `${scheme}://127.0.0.1:${port}${path}`;
+      const response = await fetch(url, {
+        signal: AbortSignal.timeout(5000), redirect: 'error',
+        ...(nodeHttps ? { tls: { rejectUnauthorized: false } } : {}),
+      });
       if (response.status !== 200 || response.headers.get('content-type')?.split(';')[0] !== type
           || await response.text() !== body) {
         throw new Error(`${name} ${path}: unexpected HTTP response`);
       }
     }
     for (const [path] of routes) {
-      const url = `http://127.0.0.1:${port}${path}`;
+      const url = `${scheme}://127.0.0.1:${port}${path}`;
       console.log(`Benchmarking ${name} ${path}`);
       await benchmark(url, warmup);
       results.push([name, path, ...await benchmark(url, duration)]);

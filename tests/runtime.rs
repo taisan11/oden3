@@ -139,6 +139,13 @@ fn check_https_review(mode: &str) {
 }
 
 #[test]
+fn https_serves_requests_and_reuses_only_matching_tls_connections() {
+    let fixture = tls_fixture();
+    let output = fixture.check(include_str!("fixtures/tls/https-server.cjs"));
+    assert_eq!(stdout(&output).trim(), "HTTPS server and Agent");
+}
+
+#[test]
 fn https_get_uses_http_framing_after_tls_handshake() {
     let fixture = tls_fixture();
     let output = fixture.check(include_str!("fixtures/tls/https-client.cjs"));

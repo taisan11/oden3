@@ -1848,8 +1848,6 @@
     connect: tlsConnect,
   };
 
-  builtins.https = { Server: TLSServer, createServer: builtins.tls.createServer };
-
   // --- Fork IPC over localhost TCP ---
   function extractLines(buf, onLine) {
     let start = 0;
