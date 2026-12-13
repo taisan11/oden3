@@ -1872,6 +1872,53 @@ fn http_server_discards_remaining_paused_upload_before_next_request() {
 }
 
 #[test]
+fn http_server_keeps_streaming_upload_to_backpressured_pipe_after_response() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const { Writable } = require('node:stream');
+        const deadline = setTimeout(() => { throw Error('pipe did not finish'); }, 3000);
+        const size = 128 * 1024;
+        let client;
+        let unblock;
+        const server = http.createServer((req, res) => {
+          let received = 0;
+          const sink = new Writable({
+            highWaterMark: 1,
+            write(chunk, _, callback) {
+              received += chunk.length;
+              if (received === 1) {
+                unblock = callback;
+                setImmediate(() => {
+                  assert.equal(req.readableFlowing, false);
+                  res.end('early');
+                });
+              } else callback();
+            },
+          });
+          sink.on('finish', () => {
+            assert.equal(received, size + 1);
+            client.destroy();
+            server.close(() => clearTimeout(deadline));
+          });
+          req.pipe(sink);
+        });
+        server.listen(0, '127.0.0.1', () => {
+          client = net.connect(server.address().port, '127.0.0.1', () => client.write(
+            'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: ' + (size + 1) + '\r\n\r\na',
+          ));
+          client.once('data', () => {
+            client.write(Buffer.alloc(size, 'x'));
+            setTimeout(unblock, 25);
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_discards_unread_upload_after_early_response() {
     Fixture::new().check(
         r#"

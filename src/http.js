@@ -488,7 +488,8 @@
             req.once(bodyComplete, (bytes) => { leftover = bytes; advance(); });
             res.once('finish', () => {
               if (req.readableFlowing === null && !req.readableDidRead) req.resume();
-              else if (req.readableFlowing === false && !req.listenerCount('readable')) discardBody();
+              else if (req.readableFlowing === false && !req.listenerCount('readable') &&
+                  !req._readableState.pipes.length) discardBody();
               advance();
             });
             this.emit('request', req, res);
