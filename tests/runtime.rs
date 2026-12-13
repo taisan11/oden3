@@ -547,6 +547,12 @@ const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 3000)
     async fetch(request) {
       assert.ok(request instanceof Request);
       assert.ok(request.headers instanceof Headers);
+      if (request.method === 'GET') {
+        assert.equal(request.body, null);
+        assert.equal(request.bodyUsed, false);
+        assert.equal((await request.clone().bytes()).length, 0);
+        assert.equal((await new Request(request).text()), '');
+      }
       const url = new URL(request.url);
       if (url.pathname === '/headers') {
         savedRequest = request;
@@ -797,6 +803,207 @@ server.finished.then(() => clearTimeout(watchdog));
     let (headers, body) = response.split_once("\r\n\r\n").unwrap();
     assert!(headers.lines().any(|line| line == "content-length: 4"));
     assert_eq!(body, "done");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn oden_serve_handles_continue_and_large_pipelined_responses() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpStream,
+        process::Stdio,
+        time::Duration,
+    };
+
+    fn read_response(reader: &mut impl BufRead, status: u16) -> Vec<u8> {
+        let mut line = String::new();
+        reader.read_line(&mut line).unwrap();
+        assert!(line.starts_with(&format!("HTTP/1.1 {status} ")), "{line:?}");
+        let mut len = None;
+        loop {
+            line.clear();
+            assert_ne!(reader.read_line(&mut line).unwrap(), 0);
+            if line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.strip_prefix("content-length: ") {
+                len = Some(value.trim().parse().unwrap());
+            }
+        }
+        let mut body = vec![0; if status == 100 { 0 } else { len.unwrap() }];
+        reader.read_exact(&mut body).unwrap();
+        body
+    }
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        r#"
+const server = Oden.serve({ port: 0, async fetch(request) {
+  switch (new URL(request.url).pathname) {
+    case '/upload': return new Response(String((await request.bytes()).byteLength));
+    case '/large': return new Response('x'.repeat(70000));
+    default:
+      server.stop();
+      return new Response('last');
+  }
+} });
+const watchdog = setTimeout(() => { throw new Error('serve timed out'); }, 5000);
+server.finished.then(() => clearTimeout(watchdog));
+console.log(server.port);
+"#,
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let mut client =
+        TcpStream::connect(("127.0.0.1", port.trim().parse::<u16>().unwrap())).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let mut reader = BufReader::new(client.try_clone().unwrap());
+    client
+        .write_all(b"POST /upload HTTP/1.1\r\nHost: localhost\r\nContent-Length: 70000\r\nExpect: 100-continue\r\n\r\n")
+        .unwrap();
+    assert!(read_response(&mut reader, 100).is_empty());
+    let upload = vec![b'a'; 70000];
+    for chunk in upload.chunks(4096) {
+        client.write_all(chunk).unwrap();
+    }
+    client
+        .write_all(b"GET /large HTTP/1.1\r\nHost: localhost\r\n\r\nGET /final HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .unwrap();
+    assert_eq!(read_response(&mut reader, 200), b"70000");
+    assert_eq!(read_response(&mut reader, 200), vec![b'x'; 70000]);
+    assert_eq!(read_response(&mut reader, 200), b"last");
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn oden_serve_finishes_fixed_length_stream_without_waiting_for_source_close() {
+    use std::io::{Read, Write};
+
+    with_oden_serve_wire(
+        r#"
+let cancelled;
+const cancellation = new Promise((resolve) => { cancelled = resolve; });
+const server = Oden.serve({ port: 0, async fetch(request) {
+  if (new URL(request.url).pathname === '/stream') {
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([111, 107])); },
+      cancel() { cancelled(); },
+    }), { headers: { 'content-length': '2' } });
+  }
+  await cancellation;
+  server.stop();
+  return new Response('last');
+} });
+"#,
+        |client| {
+            client.get_mut().write_all(b"GET /stream HTTP/1.1\r\nHost: localhost\r\n\r\nGET /final HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n").unwrap();
+            let mut wire = String::new();
+            client.read_to_string(&mut wire).unwrap();
+            assert!(wire.starts_with("HTTP/1.1 200 "), "{wire:?}");
+            assert!(wire.contains("\r\n\r\nokHTTP/1.1 200 "), "{wire:?}");
+            assert!(wire.ends_with("\r\n\r\nlast"), "{wire:?}");
+        },
+    );
+}
+
+#[test]
+fn oden_serve_keeps_pipeline_after_streaming_response_consumes_upload() {
+    use std::io::{BufRead, Read, Write};
+
+    with_oden_serve_wire(
+        r#"
+const server = Oden.serve({ port: 0, fetch(request) {
+  if (request.method === 'POST') {
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        controller.enqueue(await request.bytes());
+        controller.close();
+      },
+    }));
+  }
+  server.stop();
+  return new Response('last');
+} });
+"#,
+        |client| {
+            client
+                .get_mut()
+                .write_all(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n")
+                .unwrap();
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(client.read_line(&mut head).unwrap(), 0);
+            }
+            assert!(head.starts_with("HTTP/1.1 200 "), "{head:?}");
+            client
+                .get_mut()
+                .write_all(
+                    b"abcGET /final HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let mut body = String::new();
+            client.read_to_string(&mut body).unwrap();
+            assert!(
+                body.starts_with("3\r\nabc\r\n0\r\n\r\nHTTP/1.1 200 "),
+                "{body:?}"
+            );
+            assert!(body.ends_with("\r\n\r\nlast"), "{body:?}");
+        },
+    );
+}
+
+fn with_oden_serve_wire(
+    script: &str,
+    check: impl FnOnce(&mut std::io::BufReader<std::net::TcpStream>),
+) {
+    use std::{
+        io::{BufRead, BufReader},
+        net::TcpStream,
+        process::Stdio,
+        time::Duration,
+    };
+
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.js",
+        &format!(
+            r#"
+{script}
+const watchdog = setTimeout(() => {{ throw new Error('serve timed out'); }}, 5000);
+server.finished.then(() => clearTimeout(watchdog));
+console.log(server.port);
+"#
+        ),
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(&fixture.0)
+        .arg("main.js")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut port = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut port)
+        .unwrap();
+    let client = TcpStream::connect(("127.0.0.1", port.trim().parse::<u16>().unwrap())).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    client
+        .set_write_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    check(&mut BufReader::new(client));
     assert!(child.wait().unwrap().success());
 }
 

@@ -95,6 +95,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             opts.exec_argv.push(text.into_owned());
         } else if text.starts_with("--max-old-space-size=")
             || text.starts_with("--max-semi-space-size=")
+            || text == "--perf-basic-prof"
         {
             opts.exec_argv.push(text.into_owned());
             opts.v8_flags.push(arg.to_string_lossy().into_owned());

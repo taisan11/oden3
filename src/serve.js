@@ -35,12 +35,12 @@
     }
   }
 
-  async function respond(handler, [id, url, method, headers, hasBody]) {
+  async function respond(handler, [id, url, method, headers, hasBody], active) {
     const controller = new RequestAbort();
     let reader;
     let closed = false;
     let sent = false;
-    host('serve', 'closed', id).then((disconnected) => {
+    active.set(id, (disconnected) => {
       closed = true;
       if (!sent || disconnected) controller.abort();
       reader?.cancel().catch(() => {});
@@ -65,7 +65,10 @@
         while (!closed) {
           const { done, value } = await reader.read();
           if (done || closed) break;
-          if (value.byteLength && !await host('serve', 'write', id, value)) break;
+          if (value.byteLength && !await host('serve', 'write', id, value)) {
+            reader.cancel().catch(() => {});
+            break;
+          }
         }
         host('serve', 'write', id, null);
       }
@@ -80,10 +83,17 @@
   }
 
   async function receive(id, handler) {
+    const active = new Map();
     for (;;) {
-      const requests = await host('serve', 'next', id);
-      if (!requests) return;
-      for (const request of requests) void respond(handler, request);
+      const events = await host('serve', 'next', id);
+      if (!events) return;
+      const [requests, closed] = events;
+      for (const request of requests) void respond(handler, request, active);
+      for (const [id, disconnected] of closed) {
+        const finish = active.get(id);
+        active.delete(id);
+        try { finish(disconnected); } catch (error) { void Promise.reject(error); }
+      }
     }
   }
 
