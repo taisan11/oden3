@@ -958,12 +958,14 @@
     let shuttingDown = false;
     let lastWrite = resolved;
     let removeAbort;
-    function shutdown(action, failed, reason) {
+    function shutdown(action, failed, reason, waitWhileErroring = false) {
       if (shuttingDown) return;
       shuttingDown = true;
       void (async () => {
         try {
-          if (d.state === 'writable' && !d.closing) await then(lastWrite, undefined, noop);
+          if (!d.closing && (d.state === 'writable' || (waitWhileErroring && d.state === 'erroring'))) {
+            await then(lastWrite, undefined, noop);
+          }
           await action?.();
           if (failed) result.reject(reason);
           else result.resolve();
@@ -990,10 +992,11 @@
       shutdown(preventCancel ? null : () => reader.cancel(error), true, error);
     }
     function sourceClosed() {
-      shutdown(preventClose ? null : () => {
+      const closeDestination = preventClose ? null : () => {
         if (d.state === 'errored' || d.state === 'erroring') throw d.error;
         if (!d.closing && d.state !== 'closed') return closeWritable(d);
-      }, false);
+      };
+      shutdown(closeDestination, false, undefined, true);
     }
     if (signal?.aborted) { abort(); return result.promise; }
     if (signal) removeAbort = onAbort(signal, abort);
