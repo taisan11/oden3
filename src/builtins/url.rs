@@ -229,6 +229,43 @@ fn resolve_pattern_pathname(init: &mut urlpattern::UrlPatternInit) {
     *pathname = resolved;
 }
 
+fn use_opaque_pattern_pathname(
+    init: &mut urlpattern::UrlPatternInit,
+    options: &UrlPatternOptions,
+) -> Result<(), urlpattern::Error> {
+    let Some(pathname) = &mut init.pathname else {
+        return Ok(());
+    };
+    if !pathname.starts_with('/') {
+        return Ok(());
+    }
+    const SPECIAL_SCHEMES: [&str; 6] = ["ftp", "file", "http", "https", "ws", "wss"];
+    let is_special = if let Some(protocol) = &init.protocol {
+        let protocol = urlpattern::UrlPattern::<PatternRegexp>::parse(
+            urlpattern::UrlPatternInit {
+                protocol: Some(protocol.clone()),
+                ..Default::default()
+            },
+            options.clone(),
+        )?
+        .protocol;
+        protocol.pattern_string.is_empty()
+            || SPECIAL_SCHEMES
+                .iter()
+                .any(|scheme| protocol.matcher.matches(scheme).is_some())
+    } else {
+        init.base_url
+            .as_ref()
+            .is_none_or(|base| SPECIAL_SCHEMES.contains(&base.scheme()))
+    };
+    if !is_special {
+        // The crate otherwise uses slash-delimited matching for leading slashes,
+        // even when the protocol cannot match any special scheme.
+        pathname.insert(0, '\\');
+    }
+    Ok(())
+}
+
 fn pattern<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -257,6 +294,7 @@ fn pattern<'s>(
         };
         let compiled = init.and_then(|mut init| {
             resolve_pattern_pathname(&mut init);
+            use_opaque_pattern_pathname(&mut init, &options)?;
             quirks::parse_pattern::<PatternRegexp>(init, options)
         });
         let Ok(compiled) = compiled else {

@@ -3564,6 +3564,10 @@ fn wintertc_url_interfaces() {
       const match = pattern.exec('https://example.org/docs/123');
       assert.deepStrictEqual(match.pathname.groups, { id: '123', tab: undefined });
       assert.strictEqual(pattern.test('https://example.org/docs/abc'), false);
+      const custom = new URLPattern({ protocol: 'custom', pathname: '/:id' });
+      assert.deepStrictEqual(custom.exec('custom:/a/b').pathname.groups, { id: 'a/b' });
+      assert.strictEqual(new URLPattern({ protocol: '(custom|https)', pathname: '/:id' })
+        .test('custom:/a/b'), false);
       for (const relative of [
         new URLPattern('item', 'https://a/(x)/'),
         new URLPattern({ pathname: 'item', baseURL: 'https://a/(x)/' }),
