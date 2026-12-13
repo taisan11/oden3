@@ -36,7 +36,8 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake clang libclang-dev
+          sudo apt-get install -y cmake clang libclang-dev g++-12
+          echo "CXX=g++-12" >> "$GITHUB_ENV"
       - name: Install Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal --component clippy
