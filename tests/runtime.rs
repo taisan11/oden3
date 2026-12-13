@@ -917,6 +917,52 @@ const server = Oden.serve({ port: 0, async fetch(request) {
     );
 }
 
+#[test]
+fn oden_serve_keeps_pipeline_after_streaming_response_consumes_upload() {
+    use std::io::{BufRead, Read, Write};
+
+    with_oden_serve_wire(
+        r#"
+const server = Oden.serve({ port: 0, fetch(request) {
+  if (request.method === 'POST') {
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        controller.enqueue(await request.bytes());
+        controller.close();
+      },
+    }));
+  }
+  server.stop();
+  return new Response('last');
+} });
+"#,
+        |client| {
+            client
+                .get_mut()
+                .write_all(b"POST /echo HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\n")
+                .unwrap();
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert_ne!(client.read_line(&mut head).unwrap(), 0);
+            }
+            assert!(head.starts_with("HTTP/1.1 200 "), "{head:?}");
+            client
+                .get_mut()
+                .write_all(
+                    b"abcGET /final HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+                )
+                .unwrap();
+            let mut body = String::new();
+            client.read_to_string(&mut body).unwrap();
+            assert!(
+                body.starts_with("3\r\nabc\r\n0\r\n\r\nHTTP/1.1 200 "),
+                "{body:?}"
+            );
+            assert!(body.ends_with("\r\n\r\nlast"), "{body:?}");
+        },
+    );
+}
+
 fn with_oden_serve_wire(
     script: &str,
     check: impl FnOnce(&mut std::io::BufReader<std::net::TcpStream>),

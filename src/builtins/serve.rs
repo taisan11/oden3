@@ -388,8 +388,10 @@ async fn serve_http1(
             if let Some(upload) = &upload {
                 upload.expect.lock().await.take();
             }
-            let unconsumed =
-                !framing.is_empty() && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+            let unconsumed = !framing.is_empty()
+                && (upload.is_none()
+                    || response.body().chunks.is_none()
+                        && !upload.as_ref().is_some_and(|upload| upload.is_complete()));
             write_response(
                 &mut *writer.lock().await,
                 &mut output,
@@ -408,6 +410,8 @@ async fn serve_http1(
             std::future::pending::<io::Result<bool>>().await
         };
         let result = tokio::select! { result = serve => result, result = watch_upload => result };
+        let unconsumed =
+            !framing.is_empty() && !upload.as_ref().is_some_and(|upload| upload.is_complete());
         if result.is_err() {
             disconnected.cancel();
         }
@@ -415,7 +419,7 @@ async fn serve_http1(
             upload.discard();
         }
         drop(guard);
-        if result? {
+        if result? || unconsumed {
             return Ok(());
         }
         // Keep capacity for ordinary responses, not the largest response on this connection.
