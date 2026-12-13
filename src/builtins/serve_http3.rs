@@ -319,6 +319,7 @@ struct RequestFrameLimits {
     header_len: usize,
     payload_remaining: u64,
     body_remaining: u64,
+    fin: bool,
 }
 
 impl Default for RequestFrameLimits {
@@ -328,6 +329,7 @@ impl Default for RequestFrameLimits {
             header_len: 0,
             payload_remaining: 0,
             body_remaining: DEFAULT_MAX_RECEIVED_BODY_SIZE,
+            fin: false,
         }
     }
 }
@@ -379,6 +381,7 @@ async fn receive_request(
         .receive_vec(CHUNK_SIZE)
         .await
         .map_err(|_| RequestError::Stream(ErrorCode::RequestCancelled))?;
+    limits.fin = chunk.fin;
     limits.check(&chunk.data)?;
     Ok((
         feed_stream(protocol, recv.id(), &chunk.data, chunk.fin)?,
@@ -557,10 +560,10 @@ async fn request(
 ) -> Result<(), ErrorCode> {
     let id = send.id();
     let mut guard = None;
+    let mut limits = RequestFrameLimits::default();
     let stopped = send.stopped();
     tokio::pin!(stopped);
     let serve = async {
-        let mut limits = RequestFrameLimits::default();
         let (head, events) = tokio::select! {
             biased;
             _ = stop.cancelled() => return Err(RequestError::Stream(ErrorCode::RequestRejected)),
@@ -639,7 +642,9 @@ async fn request(
     };
     let result = match sent {
         Ok(acknowledged) => {
-            let _ = recv.stop_sending(ErrorCode::NoError.code()).await;
+            if !limits.fin {
+                let _ = recv.stop_sending(ErrorCode::NoError.code()).await;
+            }
             if acknowledged || matches!(stopped.await, Ok(None)) {
                 Ok(())
             } else {
