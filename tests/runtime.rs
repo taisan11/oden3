@@ -6009,6 +6009,8 @@ fn web_crypto_private_material_is_not_thenable() {
         const cipher = { name: 'AES-GCM', iv: new Uint8Array(12) };
         const wrapping = await subtle.generateKey(aes, false, ['wrapKey', 'unwrapKey']);
         const wrapped = await subtle.wrapKey('raw', await subtle.generateKey(aes, true, ['encrypt']), wrapping, cipher);
+        const kem = 'ML-KEM-512';
+        const { publicKey, privateKey } = await subtle.generateKey(kem, false, ['encapsulateKey', 'decapsulateKey']);
         let lookups = 0;
         Object.defineProperty(Uint8Array.prototype, 'then', {
           configurable: true,
@@ -6018,13 +6020,20 @@ fn web_crypto_private_material_is_not_thenable() {
           configurable: true,
           get() { lookups++; return undefined; }
         });
+        Object.defineProperty(Object.prototype, 'then', {
+          configurable: true,
+          get() { if (this.sharedKey instanceof Uint8Array) lookups++; }
+        });
         try {
           await subtle.generateKey('Ed25519', false, ['sign']);
           await subtle.deriveKey(params, base, aes, false, ['encrypt']);
           await subtle.unwrapKey('raw', wrapped, wrapping, cipher, aes, false, ['encrypt']);
+          const { ciphertext } = await subtle.encapsulateKey(kem, publicKey, 'AES-GCM', false, ['encrypt']);
+          await subtle.decapsulateKey(kem, privateKey, ciphertext, 'AES-GCM', false, ['decrypt']);
         } finally {
           delete Uint8Array.prototype.then;
           delete ArrayBuffer.prototype.then;
+          delete Object.prototype.then;
         }
         assert.equal(lookups, 0);
         console.log('private material stayed internal');
@@ -6228,6 +6237,95 @@ fn web_crypto_asymmetric_formats_signatures_and_agreement() {
     "#,
     );
     assert_eq!(stdout(&output), "asymmetric Web Crypto ok\n");
+}
+
+#[test]
+fn web_crypto_post_quantum_keys() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { subtle } = crypto;
+      (async () => {
+        for (const [name, seedSize, publicSize, outputSize] of [
+          ['ML-DSA-44',   32, 1312, 2420],
+          ['ML-DSA-65',   32, 1952, 3309],
+          ['ML-DSA-87',   32, 2592, 4627],
+          ['ML-KEM-512',  64,  800,  768],
+          ['ML-KEM-768',  64, 1184, 1088],
+          ['ML-KEM-1024', 64, 1568, 1568],
+        ]) {
+          const kem = seedSize === 64;
+          const publicUses = kem ? ['encapsulateKey', 'encapsulateBits'] : ['verify'];
+          const privateUses = kem ? ['decapsulateKey', 'decapsulateBits'] : ['sign'];
+          const { publicKey, privateKey } = await subtle.generateKey(name.toLowerCase(), true, [...privateUses, ...publicUses]);
+          assert.deepStrictEqual(privateKey.algorithm, { name });
+          assert.deepStrictEqual(publicKey.usages, publicUses);
+          assert.deepStrictEqual(privateKey.usages, privateUses);
+          const raw = await subtle.exportKey('raw-public', publicKey);
+          const seed = await subtle.exportKey('raw-seed', privateKey);
+          const spki = await subtle.exportKey('spki', publicKey);
+          const pkcs8 = await subtle.exportKey('pkcs8', privateKey);
+          const jwk = await subtle.exportKey('jwk', privateKey);
+          assert.strictEqual(raw.byteLength, publicSize);
+          assert.strictEqual(seed.byteLength, seedSize);
+          assert.strictEqual(jwk.kty, 'AKP');
+          assert.strictEqual(jwk.alg, name);
+          assert.deepStrictEqual(Buffer.from(jwk.pub, 'base64url'), Buffer.from(raw));
+          assert.deepStrictEqual(Buffer.from(jwk.priv, 'base64url'), Buffer.from(seed));
+          const importedPublic = await subtle.importKey('raw-public', raw, name, false, publicUses);
+          const derPublic = await subtle.importKey('spki', spki, name, true, publicUses);
+          for (const [format, data] of [['jwk', jwk], ['raw-seed', seed], ['pkcs8', pkcs8]]) {
+            const imported = await subtle.importKey(format, data, name, false, privateUses);
+            await assert.rejects(subtle.exportKey('raw-seed', imported), { name: 'InvalidAccessError' });
+            const derived = await subtle.getPublicKey(imported, publicUses);
+            assert.strictEqual(derived.type, 'public');
+            assert.strictEqual(derived.extractable, true);
+            assert.deepStrictEqual(await subtle.exportKey('spki', derived), spki);
+          }
+          await assert.rejects(subtle.getPublicKey(publicKey, publicUses), { name: 'InvalidAccessError' });
+          await assert.rejects(subtle.getPublicKey(privateKey, privateUses), { name: 'SyntaxError' });
+          await assert.rejects(subtle.importKey('raw-seed', new Uint8Array(seedSize - 1), name, true, privateUses),
+            { name: 'DataError' });
+          await assert.rejects(subtle.importKey('jwk', { ...jwk, pub: 'AA' }, name, true, privateUses),
+            { name: 'DataError' });
+          const jwkPublic = await subtle.exportKey('jwk', publicKey);
+          assert.ok(!Object.hasOwn(jwkPublic, 'priv'));
+          assert.deepStrictEqual(await subtle.exportKey('spki', await subtle.importKey('jwk', jwkPublic, name, true, publicUses)), spki);
+          if (kem) {
+            const { sharedKey, ciphertext } = await subtle.encapsulateBits(name, importedPublic);
+            assert.strictEqual(sharedKey.byteLength, 32);
+            assert.strictEqual(ciphertext.byteLength, outputSize);
+            assert.deepStrictEqual(await subtle.decapsulateBits(name, privateKey, ciphertext), sharedKey);
+            await assert.rejects(subtle.decapsulateBits(name, privateKey, ciphertext.slice(1)), { name: 'OperationError' });
+            const altered = new Uint8Array(ciphertext.slice(0));
+            altered[0] ^= 1;
+            assert.notDeepStrictEqual(await subtle.decapsulateBits(name, privateKey, altered), sharedKey);
+            await assert.rejects(subtle.encapsulateBits(name, privateKey), { name: 'InvalidAccessError' });
+            const bitsOnly = await subtle.getPublicKey(privateKey, ['encapsulateBits']);
+            await assert.rejects(subtle.encapsulateKey(name, bitsOnly, 'AES-GCM', false, ['encrypt']),
+              { name: 'InvalidAccessError' });
+            const wrapped = await subtle.encapsulateKey(name, derPublic, 'AES-GCM', true, ['encrypt']);
+            const recovered = await subtle.decapsulateKey(name, privateKey, wrapped.ciphertext, 'AES-GCM', true, ['decrypt']);
+            assert.deepStrictEqual(recovered.algorithm, { name: 'AES-GCM', length: 256 });
+            assert.deepStrictEqual(await subtle.exportKey('raw-secret', recovered),
+              await subtle.exportKey('raw-secret', wrapped.sharedKey));
+          } else {
+            const msg = Uint8Array.of(11, 23, 42);
+            const alg = { name, context: Uint8Array.of(1, 2, 3) };
+            const signature = await subtle.sign(alg, structuredClone(privateKey), msg);
+            assert.strictEqual(signature.byteLength, outputSize);
+            assert.strictEqual(await subtle.verify(alg, importedPublic, signature, msg), true);
+            assert.strictEqual(await subtle.verify(name, derPublic, signature, msg), false);
+            assert.strictEqual(await subtle.verify(alg, derPublic, signature.slice(1), msg), false);
+            await assert.rejects(subtle.sign({ name, context: new Uint8Array(256) }, privateKey, msg),
+              { name: 'OperationError' });
+          }
+        }
+        console.log('post-quantum Web Crypto ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "post-quantum Web Crypto ok\n");
 }
 
 #[test]

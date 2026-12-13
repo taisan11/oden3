@@ -42,14 +42,17 @@
   const ec = ['ECDSA', 'ECDH'];
   const ed = ['ED25519', 'ED448'];
   const agreement = ['ECDH', 'X25519', 'X448'];
-  const asymmetric = [...rsa, ...ec, ...ed, 'X25519', 'X448'];
+  const kem = ['ML-KEM-512', 'ML-KEM-768', 'ML-KEM-1024'];
+  const dsa = ['ML-DSA-44', 'ML-DSA-65', 'ML-DSA-87'];
+  const pqc = [...kem, ...dsa];
+  const asymmetric = [...rsa, ...ec, ...ed, 'X25519', 'X448', ...pqc];
   const generateAlgs = [...secret, ...asymmetric];
   const importable = [...generateAlgs, ...kdfs];
   const cipherAlgs = [...ciphers, 'RSA-OAEP'];
   const wrapAlgs = [...aes, 'RSA-OAEP'];
-  const signAlgs = ['HMAC', 'RSA-PSS', 'RSASSA-PKCS1-V1_5', 'ECDSA', ...ed];
+  const signAlgs = ['HMAC', 'RSA-PSS', 'RSASSA-PKCS1-V1_5', 'ECDSA', ...ed, ...dsa];
   const deriveAlgs = [...kdfs, ...agreement];
-  const formats = ['raw', 'pkcs8', 'spki', 'jwk'];
+  const formats = ['raw', 'raw-public', 'raw-private', 'raw-seed', 'raw-secret', 'pkcs8', 'spki', 'jwk'];
   const allUsages = ['encrypt', 'decrypt', 'sign', 'verify', 'deriveKey', 'deriveBits', 'wrapKey', 'unwrapKey',
     'encapsulateKey', 'encapsulateBits', 'decapsulateKey', 'decapsulateBits'];
 
@@ -236,7 +239,7 @@
   }
   function readJwk(value, parsed = false) {
     if (!object(value)) throw new TypeError('Expected a JSON Web Key');
-    const fields = ['alg', 'crv', 'd', 'dp', 'dq', 'e', 'ext', 'k', 'key_ops', 'kty', 'n', 'oth', 'p', 'q', 'qi', 'use', 'x', 'y'];
+    const fields = ['alg', 'crv', 'd', 'dp', 'dq', 'e', 'ext', 'k', 'key_ops', 'kty', 'n', 'oth', 'p', 'priv', 'pub', 'q', 'qi', 'use', 'x', 'y'];
     const jwk = { __proto__: null };
     for (let i = 0; i < fields.length; i++) {
       const field = fields[i];
@@ -272,6 +275,7 @@
   }
   function encode(data) { return host('crypto', 'subtleBase64Encode', data); }
   function importSecret(format, input, alg, extractable, requested) {
+    if (format === 'raw-secret') format = 'raw';
     const { name } = alg;
     if (includes(kdfs, name) && format !== 'raw') fail('NotSupportedError', 'Unsupported KDF key format');
     if (format !== 'raw' && format !== 'jwk') fail('NotSupportedError', 'Unsupported secret key format');
@@ -295,7 +299,7 @@
     return create(alg, material, extractable, requested);
   }
   function exportSecret(format, record) {
-    if (format === 'raw') return call(typedBuffer, host('crypto', 'subtleCopy', record.bytes));
+    if (format === 'raw' || format === 'raw-secret') return call(typedBuffer, host('crypto', 'subtleCopy', record.bytes));
     if (format !== 'jwk') fail('NotSupportedError', 'Unsupported secret key format');
     return { key_ops: copyList(record.usages), ext: record.extractable, kty: 'oct',
       k: encode(record.bytes), alg: jwkAlgorithm(record, record.length) };
@@ -303,6 +307,8 @@
 
   const oaepPublic = ['encrypt', 'wrapKey'];
   const oaepPrivate = ['decrypt', 'unwrapKey'];
+  const kemPublic = ['encapsulateKey', 'encapsulateBits'];
+  const kemPrivate = ['decapsulateKey', 'decapsulateBits'];
   const rsaPublicFields = ['n', 'e'];
   const rsaPrivateFields = ['n', 'e', 'd', 'p', 'q', 'dp', 'dq', 'qi'];
   const ecPublicFields = ['x', 'y'];
@@ -312,7 +318,14 @@
   function pairUsages(name, type) {
     if (name === 'RSA-OAEP') return type === 'public' ? oaepPublic : oaepPrivate;
     if (includes(agreement, name)) return type === 'public' ? empty : deriving;
+    if (includes(kem, name)) return type === 'public' ? kemPublic : kemPrivate;
     return type === 'public' ? ['verify'] : ['sign'];
+  }
+  function validatePairUsages(name, type, requested) {
+    const allowed = pairUsages(name, type);
+    for (let i = 0; i < requested.length; i++) {
+      if (!includes(allowed, requested[i])) fail('SyntaxError', 'Invalid key usage');
+    }
   }
   function validatePairAlgorithm(alg) {
     if (includes(ec, alg.name) && !includes(['P-256', 'P-384', 'P-521'], alg.curve)) {
@@ -322,6 +335,7 @@
   function transform(alg, operation, material, error) {
     const data = host('crypto', 'subtleTransformKey', alg.name, alg.curve ?? '', operation, material);
     if (data === undefined) fail(error, 'Invalid or unsupported key data');
+    if (data === null) fail('NotSupportedError', 'Expanded private keys without a seed are not supported');
     return data;
   }
   function rsaMetadata(alg, material, type) {
@@ -338,14 +352,12 @@
   }
   function importPair(format, input, alg, extractable, requested) {
     const { name, curve } = alg;
+    if (format === 'raw-public') format = 'raw';
     const rsaKey = includes(rsa, name);
     const ecKey = includes(ec, name);
     if (format === 'raw' && rsaKey) fail('NotSupportedError', 'RSA has no raw key format');
     const type = format === 'pkcs8' || (format === 'jwk' && input.d !== undefined) ? 'private' : 'public';
-    const allowed = pairUsages(name, type);
-    for (let i = 0; i < requested.length; i++) {
-      if (!includes(allowed, requested[i])) fail('SyntaxError', 'Invalid key usage');
-    }
+    validatePairUsages(name, type, requested);
     validatePairAlgorithm(alg);
     let material;
     if (format === 'jwk') {
@@ -368,6 +380,7 @@
   }
   function exportPair(format, record) {
     const { name, curve, type } = record;
+    if (format === 'raw-public') format = 'raw';
     if (format === 'jwk') {
       const parts = host('crypto', 'subtleExportJwk', name, curve ?? '', type === 'private', record.bytes);
       if (parts === undefined) fail('OperationError', 'Key export failed');
@@ -391,11 +404,48 @@
     }
     fail(format === 'raw' && includes(rsa, name) ? 'NotSupportedError' : 'InvalidAccessError', 'Invalid key export format');
   }
+  function pqcFormat(format) {
+    if (format === 'pkcs8' || format === 'raw-seed') return 'private';
+    if (format === 'spki' || format === 'raw-public') return 'public';
+    fail('NotSupportedError', 'Unsupported PQC key format');
+  }
+  function importPqc(format, input, alg, extractable, requested) {
+    const type = format === 'jwk' ? (input.priv === undefined ? 'public' : 'private') : pqcFormat(format);
+    validatePairUsages(alg.name, type, requested);
+    let material;
+    if (format === 'jwk') {
+      if (input.kty !== 'AKP' || input.alg !== alg.name) fail('DataError', 'Invalid PQC JWK type or algorithm');
+      validateJwk(input, extractable, requested, includes(kem, alg.name) ? 'enc' : 'sig', alg.name);
+      const pub = decode(input.pub);
+      if (type === 'private') {
+        material = transform(alg, 'import-raw-seed', decode(input.priv), 'DataError');
+        const spki = transform(alg, 'public-spki', material, 'DataError');
+        const expected = transform(alg, 'export-raw-public', spki, 'DataError');
+        if (encode(pub) !== encode(expected)) fail('DataError', 'Inconsistent PQC JWK public key');
+      } else material = transform(alg, 'import-raw-public', pub, 'DataError');
+    } else material = transform(alg, `import-${format}`, input, 'DataError');
+    return create(alg, material, extractable, requested, type);
+  }
+  function exportPqc(format, record) {
+    const { name, type, bytes: material } = record;
+    if (format === 'jwk') {
+      const spki = type === 'private' ? transform(record, 'public-spki', material, 'OperationError') : material;
+      const pub = encode(transform(record, 'export-raw-public', spki, 'OperationError'));
+      const alg = { kty: 'AKP', alg: name, pub, key_ops: copyList(record.usages), ext: record.extractable };
+      return type === 'public' ? alg : { ...alg, priv: encode(transform(record, 'export-raw-seed', material, 'OperationError')) };
+    }
+    if (type !== pqcFormat(format)) fail('InvalidAccessError', 'Invalid key export format');
+    const data = format === 'spki' || format === 'pkcs8'
+      ? host('crypto', 'subtleCopy', material) : transform(record, `export-${format}`, material, 'OperationError');
+    return call(typedBuffer, data);
+  }
   function importKeyData(format, data, alg, extractable, requested) {
+    if (includes(pqc, alg.name)) return importPqc(format, data, alg, extractable, requested);
     return includes(asymmetric, alg.name) ? importPair(format, data, alg, extractable, requested) :
       importSecret(format, data, alg, extractable, requested);
   }
   function exportKeyData(format, record) {
+    if (includes(pqc, record.name)) return exportPqc(format, record);
     return record.type === 'secret' ? exportSecret(format, record) : exportPair(format, record);
   }
   async function generatePair(alg, extractable, requested) {
@@ -508,7 +558,7 @@
   }
   function signatureAlgorithm(input) {
     const { name, dict } = algorithm(input, signAlgs);
-    const context = name === 'ED448' ? dict?.context : undefined;
+    const context = name === 'ED448' || includes(dsa, name) ? dict?.context : undefined;
     return { name, digest: name === 'ECDSA' ? hash(dict) : '',
       saltLength: name === 'RSA-PSS' ? uint(member(dict, 'saltLength'), 0xffffffff) : 0,
       context: context === undefined ? empty : bytes(context) };
@@ -520,6 +570,18 @@
         : await host('crypto', 'subtleAsymmetricSign', params.name, record.curve ?? '',
           record.digest ?? params.digest, params.saltLength, record.bytes, data, sig, params.context);
     } catch { fail('OperationError', 'Signature operation failed'); }
+  }
+
+  async function runKem(record, ciphertext) {
+    try {
+      return await host('crypto', 'subtleKem', record.name, record.bytes, ciphertext);
+    } catch { fail('OperationError', 'Key encapsulation operation failed'); }
+  }
+  function splitEncapsulation(output) {
+    const data = takeMaterial(output);
+    const buffer = call(typedBuffer, data);
+    return { sharedKey: host('crypto', 'subtleCopy', new U8(buffer, 0, 32)),
+      ciphertext: call(typedBuffer, host('crypto', 'subtleCopy', new U8(buffer, 32))) };
   }
 
   class SubtleCrypto {
@@ -630,6 +692,59 @@
       const output = await derive(params, record, length);
       const material = derivedMaterial(output, params, length);
       return importSecret('raw', material, target, !!extractable, requested);
+    }
+    async encapsulateBits(algorithmId, key) {
+      this.#check();
+      required(arguments, 2);
+      recordOf(key);
+      const { name } = algorithm(algorithmId, kem);
+      const output = await runKem(keyFor(key, name, 'encapsulateBits'));
+      const { sharedKey, ciphertext } = splitEncapsulation(output);
+      return { ciphertext, sharedKey: call(typedBuffer, sharedKey) };
+    }
+    async encapsulateKey(algorithmId, key, sharedKeyAlgorithm, extractable, keyUsage) {
+      this.#check();
+      required(arguments, 5);
+      recordOf(key);
+      const requested = usages(keyUsage);
+      const { name } = algorithm(algorithmId, kem);
+      const target = keyAlgorithm(sharedKeyAlgorithm, 'import');
+      const output = await runKem(keyFor(key, name, 'encapsulateKey'));
+      const { sharedKey, ciphertext } = splitEncapsulation(output);
+      return { ciphertext, sharedKey: importKeyData('raw-secret', sharedKey, target, !!extractable, requested) };
+    }
+    async decapsulateBits(algorithmId, key, ciphertext) {
+      this.#check();
+      required(arguments, 3);
+      recordOf(key);
+      const input = bytes(ciphertext);
+      const { name } = algorithm(algorithmId, kem);
+      const output = await runKem(keyFor(key, name, 'decapsulateBits'), input);
+      return call(typedBuffer, takeMaterial(output));
+    }
+    async decapsulateKey(algorithmId, key, ciphertext, sharedKeyAlgorithm, extractable, keyUsage) {
+      this.#check();
+      required(arguments, 6);
+      recordOf(key);
+      bufferView(ciphertext);
+      const requested = usages(keyUsage);
+      const input = bytes(ciphertext);
+      const { name } = algorithm(algorithmId, kem);
+      const target = keyAlgorithm(sharedKeyAlgorithm, 'import');
+      const output = await runKem(keyFor(key, name, 'decapsulateKey'), input);
+      return importKeyData('raw-secret', takeMaterial(output), target, !!extractable, requested);
+    }
+    async getPublicKey(key, keyUsage) {
+      this.#check();
+      required(arguments, 2);
+      const record = recordOf(key);
+      const requested = usages(keyUsage);
+      if (!includes(asymmetric, record.name)) fail('NotSupportedError', 'Unsupported public key algorithm');
+      if (record.type !== 'private') fail('InvalidAccessError', 'Expected a private key');
+      validatePairUsages(record.name, 'public', requested);
+      const material = transform(record, 'public-spki', record.bytes, 'OperationError');
+      const { bytes: privateMaterial, ...algorithm } = record;
+      return create(algorithm, material, true, requested, 'public');
     }
     async wrapKey(format, key, wrappingKey, algorithmId) {
       this.#check();
