@@ -1086,6 +1086,9 @@ assert.deepEqual(parsed.positionals, ['-literal']);
 assert.deepEqual(parsed.tokens[1], { kind: 'option', index: 0, name: 'name', rawName: '-n',
   value: 'first', inlineValue: true });
 assert.deepEqual(parseArgs({ args: [], tokens: true }).tokens, []);
+assert.deepEqual({ ...parseArgs({ args: ['--no-cache', '--no-key=value'], strict: false,
+  allowNegative: true }).values }, { cache: false, 'no-key': 'value' });
+assert.throws(() => parseArgs({ args: ['--no-cache'], allowNegative: true }), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
 assert.throws(() => parseArgs({ args: ['--unknown'] }), { code: 'ERR_PARSE_ARGS_UNKNOWN_OPTION' });
 assert.throws(() => parseArgs({ args: ['--name', '--other'], options: { name: { type: 'string' } } }),
   { code: 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' });

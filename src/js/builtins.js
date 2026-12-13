@@ -1600,11 +1600,11 @@
     let terminated = false;
     let i = 0;
     const option = (name, rawName, index, input, inlineValue) => {
-      const negative = allowNegative && rawName.startsWith('--no-') && (strict || input === undefined) &&
-        defs.get(name.slice(3))?.type === 'boolean';
+      const negative = allowNegative && rawName.startsWith('--no-') &&
+        (strict ? defs.get(name.slice(3))?.type === 'boolean' : input === undefined);
       if (negative) name = name.slice(3);
       const def = defs.get(name);
-      if (input === undefined && def?.type === 'string' && i + 1 < args.length) {
+      if (!negative && input === undefined && def?.type === 'string' && i + 1 < args.length) {
         input = args[++i];
         check('args[' + i + ']', input, 'string');
         inlineValue = false;
