@@ -101,6 +101,18 @@
   }
   function immutable(object) { headers.get(object).guard = 'immutable'; return object; }
 
+  const { entries: headerEntries, get: headerGet, getSetCookie, [Symbol.iterator]: headerIterator } = Headers.prototype;
+  function serverResponseHeaders(object) {
+    const pairs = headers.get(object)?.pairs;
+    if (pairs?.length <= 1 && object[Symbol.iterator] === headerIterator
+        && object.entries === headerEntries && object.get === headerGet && object.getSetCookie === getSetCookie) {
+      return pairs;
+    }
+    return Array.from(object, ([name, value]) => [
+      name, typeof value === 'string' ? value : Buffer.from(value, 'latin1'),
+    ]);
+  }
+
   const normalizeLines = (text) => text.replace(/\r\n|\r|\n/g, '\r\n');
   const escapeName = (text) => text.replace(/[\r\n"]/g, (char) => '%' + char.charCodeAt(0).toString(16).padStart(2, '0').toUpperCase());
   function multipart(form) {
@@ -305,10 +317,24 @@
     if (!choices.includes(text)) throw new TypeError('Invalid Request option: ' + text);
     return text;
   }
+  function requestURL(state) {
+    if (state.url === undefined) {
+      const begin = state.metadata.indexOf('\0') + 1;
+      state.url = state.metadata.slice(begin, state.metadata.indexOf('\0', begin));
+    }
+    return state.url;
+  }
+  function requestVerb(state) {
+    return state.method ??= state.metadata.slice(0, state.metadata.indexOf('\0'));
+  }
   function requestHeaders(state) {
     if (state.headers === null) {
-      state.headers = immutable(new Headers(state.pairs));
-      state.pairs = undefined;
+      const raw = state.metadata;
+      const begin = raw.indexOf('\0', raw.indexOf('\0') + 1) + 1;
+      const fields = raw.slice(begin).split('\0');
+      const pairs = [];
+      for (let i = 0; i + 1 < fields.length; i += 2) pairs.push([fields[i], fields[i + 1]]);
+      state.headers = immutable(new Headers(pairs));
     }
     return state.headers;
   }
@@ -320,8 +346,8 @@
       super();
       if (arguments.length === 0) throw new TypeError('A Request needs an input');
       const prior = requests.get(input);
-      const url = prior?.url ?? parseURL(input);
-      const method = init.method === undefined ? prior?.method ?? 'GET' : requestMethod(init.method);
+      const url = prior ? requestURL(prior) : parseURL(input);
+      const method = init.method === undefined ? prior ? requestVerb(prior) : 'GET' : requestMethod(init.method);
       const ownHeaders = new Headers(init.headers ?? (prior && requestHeaders(prior)));
       const signal = init.signal === undefined ? prior && requestSignal(prior) : init.signal;
       if (signal != null && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
@@ -354,8 +380,8 @@
         referrerPolicy: init.referrerPolicy === undefined ? prior?.referrerPolicy ?? '' : String(init.referrerPolicy),
         integrity: init.integrity === undefined ? prior?.integrity ?? '' : String(init.integrity) });
     }
-    get url() { return requests.get(this).url; }
-    get method() { return requests.get(this).method; }
+    get url() { return requestURL(requests.get(this)); }
+    get method() { return requestVerb(requests.get(this)); }
     get headers() { return requestHeaders(requests.get(this)); }
     get signal() { return requestSignal(requests.get(this)); }
     get redirect() { return requests.get(this).redirect; }
@@ -379,9 +405,9 @@
     }
   }
 
-  function makeServerRequest(url, method, pairs, stream, serverAbort) {
+  function makeServerRequest(metadata, stream, serverAbort) {
     const request = Object.create(Request.prototype);
-    requests.set(request, { url, method, headers: null, pairs, serverAbort,
+    requests.set(request, { url: undefined, method: undefined, headers: null, metadata, serverAbort,
       redirect: 'follow', credentials: 'same-origin', mode: 'cors', cache: 'default', keepalive: false,
       referrer: 'about:client', referrerPolicy: '', integrity: '' });
     if (stream) attach(request, stream, true, serverAbort.signal);
@@ -540,5 +566,5 @@
       throw signal.aborted ? signal.reason : error;
     }
   }
-  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody };
+  return { fetch(input, init = undefined) { return runFetch(input, init); }, Request, Response, Headers, makeServerRequest, takeServerBody, serverResponseHeaders };
 })

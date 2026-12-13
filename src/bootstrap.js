@@ -531,10 +531,10 @@
   };
   installNetwork(host, builtins, invalidArgumentValue);
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
-  const { makeServerRequest, takeServerBody, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
+  const { makeServerRequest, takeServerBody, serverResponseHeaders, ...fetchGlobals } = makeFetch(host, web, getProxyConfig);
   Object.assign(globalThis, fetchGlobals);
   Object.defineProperty(globalThis, 'Oden', {
-    value: { serve: makeServe(host, web, makeServerRequest, takeServerBody) }, writable: true, configurable: true,
+    value: { serve: makeServe(host, web, makeServerRequest, takeServerBody, serverResponseHeaders) }, writable: true, configurable: true,
   });
   builtins.url.URLSearchParams = URLSearchParams;
   builtins.url.bindSearchParams(web.bindSearchParams);
