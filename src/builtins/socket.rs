@@ -1,6 +1,7 @@
 use std::{
     io,
-    net::{SocketAddr, ToSocketAddrs},
+    net::{Shutdown, SocketAddr, ToSocketAddrs},
+    time::Duration,
 };
 use tokio::{
     io::Interest,
@@ -27,6 +28,83 @@ pub struct TcpTransport {
 }
 
 impl TcpTransport {
+    pub fn new(stream: TcpStream) -> Self {
+        Self { stream }
+    }
+
+    pub async fn connect(address: SocketAddr) -> io::Result<Self> {
+        TcpStream::connect(address).await.map(Self::new)
+    }
+
+    pub fn local_addr(&self) -> io::Result<SocketAddr> {
+        self.stream.local_addr()
+    }
+
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+        self.stream.peer_addr()
+    }
+
+    pub fn set_nodelay(&self, enabled: bool) -> io::Result<()> {
+        self.stream.set_nodelay(enabled)
+    }
+
+    pub fn set_keepalive(&self, enabled: bool, delay: Duration) -> io::Result<()> {
+        let socket = socket2::SockRef::from(&self.stream);
+        if enabled && !delay.is_zero() {
+            let keepalive = socket2::TcpKeepalive::new().with_time(delay);
+            #[cfg(any(
+                target_os = "android",
+                target_os = "cygwin",
+                target_os = "dragonfly",
+                target_os = "emscripten",
+                target_os = "freebsd",
+                target_os = "fuchsia",
+                target_os = "illumos",
+                target_os = "ios",
+                target_os = "linux",
+                target_os = "macos",
+                target_os = "netbsd",
+                target_os = "nuttx",
+                target_os = "tvos",
+                target_os = "visionos",
+                target_os = "watchos",
+                target_os = "windows",
+                all(target_os = "wasi", not(target_env = "p1")),
+            ))]
+            if socket
+                .set_tcp_keepalive(
+                    &keepalive
+                        .clone()
+                        .with_interval(Duration::from_secs(1))
+                        .with_retries(10),
+                )
+                .is_ok()
+            {
+                return Ok(());
+            }
+            socket.set_tcp_keepalive(&keepalive)
+        } else {
+            socket.set_keepalive(enabled)
+        }
+    }
+
+    pub async fn write_all(&self, mut data: &[u8]) -> io::Result<()> {
+        while !data.is_empty() {
+            self.stream.writable().await?;
+            match self.stream.try_write(data) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(written) => data = &data[written..],
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn shutdown_write(&self) -> io::Result<()> {
+        socket2::SockRef::from(&self.stream).shutdown(Shutdown::Write)
+    }
+
     pub fn with_peer_monitor(stream: TcpStream) -> io::Result<(Self, PeerMonitor)> {
         stream.set_nodelay(true)?;
         let socket = stream.into_std()?;
@@ -49,7 +127,90 @@ impl TcpTransport {
     }
 }
 
+#[derive(Default)]
+pub struct TcpReadBuffer {
+    bytes: Vec<u8>,
+    terminal: Option<io::Result<()>>,
+}
+
+impl TcpReadBuffer {
+    pub async fn read_batch(&mut self, transport: &TcpTransport) -> io::Result<Option<Vec<u8>>> {
+        const READ_SIZE: usize = 16 * 1024;
+        if let Some(result) = self.terminal.take() {
+            return result.map(|()| None);
+        }
+        let stream = &transport.stream;
+        let mut end = 0;
+        loop {
+            if end == 0 {
+                stream.readable().await?;
+                if self.bytes.is_empty() {
+                    self.bytes.resize(4 * READ_SIZE, 0);
+                }
+            }
+            let limit = end + READ_SIZE;
+            match stream.try_read(&mut self.bytes[end..limit]) {
+                Ok(0) if end == 0 => return Ok(None),
+                Ok(0) => {
+                    self.terminal = Some(Ok(()));
+                    break;
+                }
+                Ok(n) => {
+                    end += n;
+                    if n < READ_SIZE || end == self.bytes.len() {
+                        break;
+                    }
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    if end != 0 {
+                        break;
+                    }
+                }
+                Err(error) if end == 0 => return Err(error),
+                Err(error) => {
+                    self.terminal = Some(Err(error));
+                    break;
+                }
+            }
+        }
+        Ok(Some(self.bytes[..end].to_vec()))
+    }
+}
+
 pub struct PeerMonitor(std::net::TcpStream);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn tcp_options_change_on_the_underlying_socket() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let transport = TcpTransport::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let _peer = listener.accept().await.unwrap();
+        let socket = socket2::SockRef::from(&transport.stream);
+        transport.set_nodelay(true).unwrap();
+        transport
+            .set_keepalive(true, Duration::from_secs(1))
+            .unwrap();
+        assert!(transport.nodelay().unwrap());
+        assert!(socket.keepalive().unwrap());
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            assert_eq!(
+                socket.tcp_keepalive_interval().unwrap(),
+                Duration::from_secs(1)
+            );
+            assert_eq!(socket.tcp_keepalive_retries().unwrap(), 10);
+        }
+        transport.set_nodelay(false).unwrap();
+        transport.set_keepalive(false, Duration::ZERO).unwrap();
+        assert!(!transport.nodelay().unwrap());
+        assert!(!socket.keepalive().unwrap());
+    }
+}
 
 impl PeerMonitor {
     #[cfg(unix)]

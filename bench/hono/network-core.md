@@ -30,12 +30,13 @@ listener shutdown, and per-handle ordering.
 
 ## Migration order
 
-1. **`node:net`**: use the transport for accepted and outbound connections and
-   batch accept, read, write, and close notifications. Preserve pause/resume,
-   half-open sockets, drain, ordered write callbacks, errors, TCP options, and
-   ref/unref. Use owned receive buffers so retaining a JS chunk cannot mutate
-   later reads. Check the existing Node/Bun fixtures and measure loopback TCP
-   echo throughput and latency before and after.
+1. **`node:net`**: accepted and outbound TCP connections now use the shared
+   transport. Listener completions can deliver multiple accepts, reads drain
+   into a bounded reusable buffer, and writable-stream batches are coalesced
+   before sending. Each delivered JS chunk owns its bytes independently of
+   the receive buffer. EOF and errors still pass through the stream lifecycle
+   and its backpressure, pause, half-close, and callback handling. See the
+   [TCP echo benchmark](../net/README.md) for before/after measurements.
 2. **`node:http`**: share the HTTP framing layer over the same transport while
    preserving Node's stream and connection API. Cover pipelining, partial
    headers and bodies, framing errors, keep-alive, chunked bodies, interim

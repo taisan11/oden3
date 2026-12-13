@@ -597,9 +597,13 @@
     return [options, cb];
   }
 
+  function keepAliveDelay(value) {
+    return Math.min(0xffffffff, Math.max(0, Math.floor(Number(value) / 1000) * 1000 || 0));
+  }
+
   class Socket extends Duplex {
     constructor(options = {}) {
-      super({ allowHalfOpen: Boolean(options?.allowHalfOpen) });
+      super({ allowHalfOpen: Boolean(options?.allowHalfOpen), highWaterMark: options?.highWaterMark });
       this.connecting = false;
       this.pending = true;
       this.localAddress = undefined;
@@ -617,6 +621,9 @@
       this._attemptTimer = null;
       this._queuedWrites = [];
       this._reading = false;
+      this._noDelay = options?.noDelay;
+      this._keepAlive = options?.keepAlive;
+      this._keepAliveDelay = keepAliveDelay(options?.keepAliveInitialDelay);
     }
 
     address() {
@@ -670,8 +677,23 @@
       return this;
     }
 
-    setNoDelay() { return this; }
-    setKeepAlive() { return this; }
+    setNoDelay(enable = true) {
+      this._noDelay = Boolean(enable);
+      if (this._id !== null) host('net', 'setNoDelay', this._id, this._noDelay);
+      return this;
+    }
+
+    setKeepAlive(enable = false, initialDelay = 0) {
+      this._keepAlive = Boolean(enable);
+      this._keepAliveDelay = keepAliveDelay(initialDelay);
+      if (this._id !== null) host('net', 'setKeepAlive', this._id, this._keepAlive, this._keepAliveDelay);
+      return this;
+    }
+
+    _applyTcpOptions() {
+      if (this._noDelay !== undefined) this.setNoDelay(this._noDelay);
+      if (this._keepAlive !== undefined) this.setKeepAlive(this._keepAlive, this._keepAliveDelay);
+    }
 
     _cancelAllAttempts(exceptId) {
       if (this._attemptTimer !== null) {
@@ -696,6 +718,7 @@
       this.remoteAddress = info.remoteAddress;
       this.remotePort = info.remotePort;
       this.remoteFamily = info.remoteFamily;
+      this._applyTcpOptions();
       if (!this._refed) {
         host('net', 'setRef', this._id, false);
       }
@@ -708,11 +731,11 @@
       const queued = this._queuedWrites;
       this._queuedWrites = [];
       const writes = [];
-      for (const [buf, cb] of queued) {
+      for (const [data, cb] of queued) {
         if (this.destroyed || this._id === null) {
           cb(new Error('Socket is closed'));
         } else {
-          writes.push(host('net', 'write', this._id, buf).then(() => cb(), (err) => cb(err)));
+          writes.push(this._send(data, cb));
         }
       }
       if (this._pendingFinal) {
@@ -757,7 +780,7 @@
               return;
             }
             this._resetTimeout();
-            if (this.push(Buffer.from(chunk))) {
+            if (this.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength))) {
               pump();
             } else {
               this._reading = false;
@@ -782,15 +805,32 @@
 
     _write(chunk, encoding, callback) {
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding);
+      this._writeData(buf, callback);
+    }
+
+    _writev(chunks, callback) {
+      const buffers = chunks.map(({ chunk, encoding }) =>
+        Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, encoding));
+      this._writeData(buffers, callback);
+    }
+
+    _writeData(data, callback) {
       if (this.destroyed) {
         callback(new Error('Socket is closed'));
         return;
       }
       if (this._id === null) {
-        this._queuedWrites.push([buf, callback]);
+        this._queuedWrites.push([data, callback]);
         return;
       }
-      host('net', 'write', this._id, buf).then(() => callback(), (err) => callback(err));
+      this._send(data, callback);
+    }
+
+    _send(data, callback) {
+      return host('net', Array.isArray(data) ? 'writev' : 'write', this._id, data).then(() => {
+        this._resetTimeout();
+        callback();
+      }, callback);
     }
 
     _final(callback) {
@@ -965,6 +1005,9 @@
       );
       const lookupFn = options.lookup || dns.lookup;
 
+      if (options.noDelay !== undefined) this._noDelay = options.noDelay;
+      if (options.keepAlive !== undefined) this._keepAlive = options.keepAlive;
+      if (options.keepAliveInitialDelay !== undefined) this._keepAliveDelay = keepAliveDelay(options.keepAliveInitialDelay);
       this.connecting = true;
       this.pending = true;
 
@@ -1087,30 +1130,19 @@
       const next = () => {
         if (!this.listening || this._id !== serverId) return;
         host('net', 'accept', serverId).then(
-          (info) => {
-            if (!info) return;
-            if (!this.listening || this._id !== serverId) {
-              host('net', 'destroy', info.id);
-              return;
+          (batch) => {
+            if (!batch) return;
+            const [connections, error] = batch;
+            for (const info of connections) {
+              if (!this.listening || this._id !== serverId) {
+                host('net', 'destroy', info.id);
+                continue;
+              }
+              this._acceptSocket(info);
             }
-            const socket = new Socket(this._options);
-            socket._id = info.id;
-            socket.connecting = false;
-            socket.pending = false;
-            socket.localAddress = info.localAddress;
-            socket.localPort = info.localPort;
-            socket.localFamily = info.localFamily;
-            socket.remoteAddress = info.remoteAddress;
-            socket.remotePort = info.remotePort;
-            socket.remoteFamily = info.remoteFamily;
-            this.#connections++;
-            socket.once('close', () => {
-              this.#connections--;
-              this.#emitCloseIfDrained();
-            });
-            this.emit('connection', socket);
-            if (!socket.destroyed && socket._id !== null) {
-              socket._startReading();
+            if (error) {
+              if (this.listening && this._id === serverId) this.emit('error', error);
+              return;
             }
             next();
           },
@@ -1122,6 +1154,31 @@
         );
       };
       next();
+    }
+
+    _acceptSocket(info) {
+      const socket = new Socket(this._options);
+      socket._id = info.id;
+      socket.connecting = false;
+      socket.pending = false;
+      socket.localAddress = info.localAddress;
+      socket.localPort = info.localPort;
+      socket.localFamily = info.localFamily;
+      socket.remoteAddress = info.remoteAddress;
+      socket.remotePort = info.remotePort;
+      socket.remoteFamily = info.remoteFamily;
+      socket._applyTcpOptions();
+      const pause = this._options.pauseOnConnect;
+      if (pause) socket.pause();
+      this.#connections++;
+      socket.once('close', () => {
+        this.#connections--;
+        this.#emitCloseIfDrained();
+      });
+      this.emit('connection', socket);
+      if (!pause && !socket.destroyed && socket._id !== null) {
+        socket._startReading();
+      }
     }
 
     close(cb) {

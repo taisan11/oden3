@@ -1,3 +1,4 @@
+use super::socket::{self, TcpReadBuffer, TcpTransport};
 use crate::{
     Runtime,
     host::{byte_array, bytes, string},
@@ -10,15 +11,9 @@ use std::{
     net::{IpAddr, SocketAddr},
     sync::{Arc, Mutex as SyncMutex},
     task::Poll,
+    time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{
-        TcpListener, TcpStream,
-        tcp::{OwnedReadHalf, OwnedWriteHalf},
-    },
-    sync::Mutex,
-};
+use tokio::{net::TcpListener, sync::Mutex};
 use tokio_util::sync::CancellationToken;
 use v8::{Global, Local, PinScope, Value};
 
@@ -31,11 +26,37 @@ pub struct Net {
 }
 
 struct TcpHandle {
-    reader: Arc<Mutex<OwnedReadHalf>>,
-    writer: Arc<Mutex<OwnedWriteHalf>>,
-    cancel: CancellationToken,
+    connection: Arc<Connection>,
     refed: bool,
     active_read_job: Option<usize>,
+}
+
+struct Connection {
+    transport: TcpTransport,
+    reader: Mutex<TcpReadBuffer>,
+    writer: Mutex<()>,
+    cancel: CancellationToken,
+}
+
+impl Net {
+    fn add_socket(&mut self, transport: TcpTransport) -> u32 {
+        let id = self.next_id;
+        self.next_id = id.wrapping_add(1);
+        self.sockets.insert(
+            id,
+            TcpHandle {
+                connection: Arc::new(Connection {
+                    transport,
+                    reader: Mutex::default(),
+                    writer: Mutex::default(),
+                    cancel: CancellationToken::new(),
+                }),
+                refed: true,
+                active_read_job: None,
+            },
+        );
+        id
+    }
 }
 
 struct TcpServerHandle {
@@ -154,13 +175,16 @@ fn make_conn_info<'s>(
 }
 
 enum ConnectOutcome {
-    Connected(u32, TcpStream, SocketAddr, SocketAddr),
+    Connected(u32, TcpTransport, SocketAddr, SocketAddr),
     Cancelled(u32),
     Failed(u32, io::Error, String, u16),
 }
 
 enum AcceptOutcome {
-    Accepted(TcpStream, SocketAddr, SocketAddr),
+    Accepted(
+        Vec<(TcpTransport, SocketAddr, SocketAddr)>,
+        Option<io::Error>,
+    ),
     Closed,
     Failed(io::Error),
 }
@@ -201,33 +225,21 @@ pub fn dispatch<'s>(
                 async move {
                     tokio::select! {
                         _ = cancel_clone.cancelled() => ConnectOutcome::Cancelled(attempt_id),
-                        res = TcpStream::connect(target) => match res {
-                            Ok(stream) => {
-                                let local = stream.local_addr().unwrap_or(target);
-                                let peer = stream.peer_addr().unwrap_or(target);
-                                ConnectOutcome::Connected(attempt_id, stream, local, peer)
+                        res = TcpTransport::connect(target) => match res {
+                            Ok(transport) => {
+                                let local = transport.local_addr().unwrap_or(target);
+                                let peer = transport.peer_addr().unwrap_or(target);
+                                ConnectOutcome::Connected(attempt_id, transport, local, peer)
                             }
                             Err(e) => ConnectOutcome::Failed(attempt_id, e, addr_copy, port),
                         }
                     }
                 },
                 |scope, outcome| match outcome {
-                    ConnectOutcome::Connected(attempt_id, stream, local, peer) => {
+                    ConnectOutcome::Connected(attempt_id, transport, local, peer) => {
                         let runtime = scope.get_slot_mut::<Runtime>()?;
                         runtime.net.pending_connects.remove(&attempt_id);
-                        let id = runtime.net.next_id;
-                        runtime.net.next_id = id.wrapping_add(1);
-                        let (reader, writer) = stream.into_split();
-                        runtime.net.sockets.insert(
-                            id,
-                            TcpHandle {
-                                reader: Arc::new(Mutex::new(reader)),
-                                writer: Arc::new(Mutex::new(writer)),
-                                cancel: CancellationToken::new(),
-                                refed: true,
-                                active_read_job: None,
-                            },
-                        );
+                        let id = runtime.net.add_socket(transport);
                         Some(Ok(make_conn_info(scope, id, local, peer)?))
                     }
                     ConnectOutcome::Cancelled(attempt_id) => {
@@ -282,25 +294,17 @@ pub fn dispatch<'s>(
                 resolver.resolve(scope, null_val)?;
                 return Some(resolver.get_promise(scope).into());
             };
-            let reader = handle.reader.clone();
-            let cancel = handle.cancel.clone();
+            let connection = handle.connection.clone();
             let refed = handle.refed;
             let job_id = runtime.io.submit_with_ref(
                 global,
                 refed,
                 async move {
-                    let mut guard = reader.lock().await;
-                    let mut buf = vec![0u8; 65536];
+                    let mut reader = connection.reader.lock().await;
                     tokio::select! {
-                        _ = cancel.cancelled() => Ok(None),
-                        res = guard.read(&mut buf) => match res {
-                            Ok(0) => Ok(None),
-                            Ok(n) => {
-                                buf.truncate(n);
-                                Ok(Some(buf))
-                            }
-                            Err(e) => Err(e),
-                        }
+                        biased;
+                        _ = connection.cancel.cancelled() => Ok(None),
+                        res = reader.read_batch(&connection.transport) => res,
                     }
                 },
                 |scope, result| match result {
@@ -314,9 +318,22 @@ pub fn dispatch<'s>(
             }
             Some(resolver.get_promise(scope).into())
         }
-        "write" => {
+        "write" | "writev" => {
             let id = args.get(2).uint32_value(scope)?;
-            let data = bytes(scope, args.get(3))?;
+            let data = if op == "write" {
+                bytes(scope, args.get(3))?
+            } else {
+                let chunks = Local::<v8::Array>::try_from(args.get(3)).ok()?;
+                let mut data = Vec::new();
+                for i in 0..chunks.length() {
+                    let chunk =
+                        Local::<v8::Uint8Array>::try_from(chunks.get_index(scope, i)?).ok()?;
+                    let start = data.len();
+                    data.resize(start.checked_add(chunk.byte_length())?, 0);
+                    chunk.copy_contents(&mut data[start..]);
+                }
+                data
+            };
             let resolver = v8::PromiseResolver::new(scope)?;
             let global = Global::new(scope, resolver);
             let runtime = scope.get_slot_mut::<Runtime>()?;
@@ -326,15 +343,15 @@ pub fn dispatch<'s>(
                 resolver.reject(scope, exc)?;
                 return Some(resolver.get_promise(scope).into());
             };
-            let writer = handle.writer.clone();
-            let cancel = handle.cancel.clone();
+            let connection = handle.connection.clone();
             runtime.io.submit(
                 global,
                 async move {
-                    let mut guard = writer.lock().await;
+                    let _writer = connection.writer.lock().await;
                     tokio::select! {
-                        _ = cancel.cancelled() => Err(io::Error::new(io::ErrorKind::BrokenPipe, "closed")),
-                        res = guard.write_all(&data) => res,
+                        biased;
+                        _ = connection.cancel.cancelled() => Err(io::ErrorKind::BrokenPipe.into()),
+                        res = connection.transport.write_all(&data) => res,
                     }
                 },
                 |scope, result| match result {
@@ -354,12 +371,16 @@ pub fn dispatch<'s>(
                 resolver.resolve(scope, undef)?;
                 return Some(resolver.get_promise(scope).into());
             };
-            let writer = handle.writer.clone();
+            let connection = handle.connection.clone();
             runtime.io.submit(
                 global,
                 async move {
-                    let mut guard = writer.lock().await;
-                    guard.shutdown().await
+                    let _writer = connection.writer.lock().await;
+                    if connection.cancel.is_cancelled() {
+                        Ok(())
+                    } else {
+                        connection.transport.shutdown_write()
+                    }
                 },
                 |scope, result| match result {
                     Ok(()) => Some(Ok(v8::undefined(scope).into())),
@@ -371,7 +392,24 @@ pub fn dispatch<'s>(
         "destroy" => {
             let id = args.get(2).uint32_value(scope)?;
             if let Some(handle) = scope.get_slot_mut::<Runtime>()?.net.sockets.remove(&id) {
-                handle.cancel.cancel();
+                handle.connection.cancel.cancel();
+            }
+            Some(v8::undefined(scope).into())
+        }
+        "setNoDelay" | "setKeepAlive" => {
+            let id = args.get(2).uint32_value(scope)?;
+            let enabled = args.get(3).is_true();
+            let delay = Duration::from_millis(args.get(4).uint32_value(scope).unwrap_or(0).into());
+            let runtime = scope.get_slot::<Runtime>()?;
+            if let Some(handle) = runtime.net.sockets.get(&id) {
+                let transport = &handle.connection.transport;
+                if op == "setKeepAlive" {
+                    let _ = transport.set_keepalive(enabled, delay);
+                } else if let Err(err) = transport.set_nodelay(enabled) {
+                    let exc = net_error(scope, &op, &err, None, None)?;
+                    scope.throw_exception(exc);
+                    return None;
+                }
             }
             Some(v8::undefined(scope).into())
         }
@@ -414,16 +452,16 @@ pub fn dispatch<'s>(
                 }
             };
             let bind = if host.is_empty() {
-                std::net::TcpListener::bind(
+                socket::bind(
                     &[
                         addr,
                         SocketAddr::new(IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED), port),
                     ][..],
                 )
             } else {
-                std::net::TcpListener::bind(addr)
+                socket::bind(addr)
             };
-            let std_listener = match bind {
+            let (std_listener, local) = match bind {
                 Ok(l) => l,
                 Err(e) => {
                     let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
@@ -431,16 +469,10 @@ pub fn dispatch<'s>(
                     return None;
                 }
             };
-            if let Err(e) = std_listener.set_nonblocking(true) {
-                let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
-                scope.throw_exception(exc);
-                return None;
-            }
-            let local = std_listener.local_addr().unwrap_or(addr);
             let runtime = scope.get_slot_mut::<Runtime>()?;
             let handle = runtime.io.handle();
             let _guard = handle.enter();
-            let listener = match TcpListener::from_std(std_listener) {
+            let listener = match socket::register(std_listener) {
                 Ok(l) => l,
                 Err(e) => {
                     let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
@@ -496,13 +528,34 @@ pub fn dispatch<'s>(
                         let Some(listener) = listener.as_ref() else {
                             return Poll::Ready(AcceptOutcome::Closed);
                         };
-                        listener.poll_accept(cx).map(|result| match result {
-                            Ok((stream, peer)) => {
-                                let local = stream.local_addr().unwrap_or(peer);
-                                AcceptOutcome::Accepted(stream, local, peer)
+                        let connection = |stream, peer| {
+                            let transport = TcpTransport::new(stream);
+                            let local = transport.local_addr().unwrap_or(peer);
+                            (transport, local, peer)
+                        };
+                        let (stream, peer) = match listener.poll_accept(cx) {
+                            Poll::Pending => return Poll::Pending,
+                            Poll::Ready(Err(error)) => {
+                                return Poll::Ready(AcceptOutcome::Failed(error));
                             }
-                            Err(e) => AcceptOutcome::Failed(e),
-                        })
+                            Poll::Ready(Ok(pair)) => pair,
+                        };
+                        let mut batch = Vec::with_capacity(16);
+                        batch.push(connection(stream, peer));
+                        let mut trailing_error = None;
+                        while batch.len() < 16 {
+                            match listener.poll_accept(cx) {
+                                Poll::Pending => break,
+                                Poll::Ready(Ok((stream, peer))) => {
+                                    batch.push(connection(stream, peer))
+                                }
+                                Poll::Ready(Err(error)) => {
+                                    trailing_error = Some(error);
+                                    break;
+                                }
+                            }
+                        }
+                        Poll::Ready(AcceptOutcome::Accepted(batch, trailing_error))
                     });
                     tokio::select! {
                         _ = cancel.cancelled() => AcceptOutcome::Closed,
@@ -510,22 +563,22 @@ pub fn dispatch<'s>(
                     }
                 },
                 |scope, outcome| match outcome {
-                    AcceptOutcome::Accepted(stream, local, peer) => {
-                        let runtime = scope.get_slot_mut::<Runtime>()?;
-                        let id = runtime.net.next_id;
-                        runtime.net.next_id = id.wrapping_add(1);
-                        let (reader, writer) = stream.into_split();
-                        runtime.net.sockets.insert(
-                            id,
-                            TcpHandle {
-                                reader: Arc::new(Mutex::new(reader)),
-                                writer: Arc::new(Mutex::new(writer)),
-                                cancel: CancellationToken::new(),
-                                refed: true,
-                                active_read_job: None,
-                            },
-                        );
-                        Some(Ok(make_conn_info(scope, id, local, peer)?))
+                    AcceptOutcome::Accepted(batch, trailing_error) => {
+                        let mut values = Vec::with_capacity(batch.len());
+                        for (transport, local, peer) in batch {
+                            let id = scope.get_slot_mut::<Runtime>()?.net.add_socket(transport);
+                            values.push(make_conn_info(scope, id, local, peer)?);
+                        }
+                        let connections = v8::Array::new_with_elements(scope, &values).into();
+                        let error = match trailing_error {
+                            Some(error) => net_error(scope, "accept", &error, None, None)?,
+                            None => v8::null(scope).into(),
+                        };
+                        Some(Ok(v8::Array::new_with_elements(
+                            scope,
+                            &[connections, error],
+                        )
+                        .into()))
                     }
                     AcceptOutcome::Closed => Some(Ok(v8::null(scope).into())),
                     AcceptOutcome::Failed(err) => {
