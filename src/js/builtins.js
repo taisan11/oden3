@@ -2105,6 +2105,39 @@
     }
     return next === expected.length;
   }
+  function matchLooseEntries(actual, expected, matches) {
+    const assigned = new Map();
+    for (const other of expected) {
+      const index = actual.findIndex((item, i) => !assigned.has(i) && matches(item, other));
+      if (index !== -1) {
+        assigned.set(index, other);
+        continue;
+      }
+      const parents = new Map();
+      const pending = [-1];
+      let free = -1;
+      for (let next = 0; next < pending.length && free === -1; next++) {
+        const from = pending[next];
+        const entry = from === -1 ? other : assigned.get(from);
+        for (let i = 0; i < actual.length; i++) {
+          if (parents.has(i) || !matches(actual[i], entry)) continue;
+          parents.set(i, from);
+          if (!assigned.has(i)) {
+            free = i;
+            break;
+          }
+          pending.push(i);
+        }
+      }
+      if (free === -1) return false;
+      while (free !== -1) {
+        const from = parents.get(free);
+        assigned.set(free, from === -1 ? other : assigned.get(from));
+        free = from;
+      }
+    }
+    return true;
+  }
   function deepCompare(a, b, mode, active = new Map()) {
     if (Object.is(a, b)) return true;
     const partial = mode === 'partial';
@@ -2159,23 +2192,25 @@
       if (map !== types.isMap(b) || set !== types.isSet(b)) return false;
       if (map || set) {
         if (partial ? a.size < b.size : a.size !== b.size) return false;
-        let unmatched = [...a];
-        let expected = b;
+        const matches = (item, other) => map
+          ? compare(item[0], other[0]) && compare(item[1], other[1]) : compare(item, other);
         if (loose) {
           const exact = new Set();
-          expected = [...b].filter((item) => {
+          const expected = [...b].filter((item) => {
             const key = map ? item[0] : item;
             if (!a.has(key) || (map && !compare(a.get(key), item[1]))) return true;
             exact.add(key);
             return false;
           });
-          unmatched = unmatched.filter((item) => !exact.has(map ? item[0] : item));
-        }
-        for (const other of expected) {
-          const index = unmatched.findIndex((item) => map
-            ? compare(item[0], other[0]) && compare(item[1], other[1]) : compare(item, other));
-          if (index === -1) return false;
-          unmatched.splice(index, 1);
+          const unmatched = [...a].filter((item) => !exact.has(map ? item[0] : item));
+          if (!matchLooseEntries(unmatched, expected, matches)) return false;
+        } else {
+          const unmatched = [...a];
+          for (const other of b) {
+            const index = unmatched.findIndex((item) => matches(item, other));
+            if (index === -1) return false;
+            unmatched.splice(index, 1);
+          }
         }
       }
       if (types.isPromise(a) || types.isWeakMap(a) || types.isWeakSet(a)) return false;
