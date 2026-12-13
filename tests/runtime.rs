@@ -642,6 +642,31 @@ port1.close();
 }
 
 #[test]
+fn message_port_cannot_transfer_after_peer_close_notification() {
+    let output = Fixture::new().check(
+        r#"
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const { port1, port2 } = new MessageChannel();
+const closed = once(port2, 'close');
+port1.close();
+(async () => {
+  await closed;
+  const buffer = new ArrayBuffer(2);
+  assert.throws(() => structuredClone(port2, { transfer: [buffer, port2] }),
+    { name: 'DataCloneError' });
+  assert.equal(buffer.byteLength, 2);
+  console.log('closed port rejected without detaching buffer');
+})();
+"#,
+    );
+    assert_eq!(
+        stdout(&output),
+        "closed port rejected without detaching buffer\n"
+    );
+}
+
+#[test]
 fn structured_clone_preserves_web_objects_and_transfer_failures() {
     let output = Fixture::new().check(
         r#"

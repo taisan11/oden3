@@ -374,7 +374,7 @@
         if (!endpoint.queue.length || (!this.#started && !emitter.listenerCount.call(this, 'message'))) {
           if (endpoint.closing) {
             endpoint.queue.length = 0;
-            endpoint.closing = false;
+            this.#detach();
             this.#notifyClose();
           }
           return;
