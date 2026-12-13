@@ -956,6 +956,8 @@ const assert = require('node:assert/strict');
   Object.defineProperty(custom, 'body', { value: new Response('override').body });
   const routes = { '/text': text, '/binary': binary, '/cloned': buffered,
     '/custom': custom, '/empty': new Response(''), '/malformed': new Response(malformed),
+    '/blob': new Response(new Blob(['abc'], { type: ' Text/Plain ' }),
+      { headers: { 'x-test': 'ok', 'set-cookie2': 'filtered' } }),
     '/explicit': new Response('ok', { headers: { 'content-length': '2' } }) };
   const server = Oden.serve({ port: 0, fetch(request) { return routes[new URL(request.url).pathname]; } });
   try {
@@ -974,6 +976,12 @@ const assert = require('node:assert/strict');
     const bytesReply = await fetch(new URL('/binary', server.url));
     assert.equal(bytesReply.headers.get('content-length'), '3');
     assert.deepEqual([...await bytesReply.bytes()], [0, 255, 128]);
+    const blobReply = await fetch(new URL('/blob', server.url));
+    assert.equal(blobReply.headers.get('content-length'), '3');
+    assert.equal(blobReply.headers.get('content-type'), 'text/plain');
+    assert.equal(blobReply.headers.get('x-test'), 'ok');
+    assert.equal(blobReply.headers.get('set-cookie2'), null);
+    assert.equal(await blobReply.text(), 'abc');
     const empty = await fetch(new URL('/empty', server.url));
     assert.equal(empty.headers.get('content-length'), '0');
     assert.equal(await empty.text(), '');

@@ -98,9 +98,7 @@
         append(pair[0], pair[1]);
       }
     } else {
-      for (const key of Object.keys(init)) {
-        if (Object.prototype.propertyIsEnumerable.call(init, key)) append(key, init[key]);
-      }
+      for (const [name, value] of Object.entries(init)) append(name, value);
     }
   }
   function guardedHeaders(init, guard) {
