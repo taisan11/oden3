@@ -148,6 +148,8 @@ const server = Oden.serve({
     assert.equal(url.protocol, 'https:');
     assert.equal(url.host, 'localhost:' + server.port);
     switch (url.pathname) {
+      case '/cookie':
+        return new Response(req.headers.get('cookie'));
       case '/expect':
         return req.text().then(body => new Response(body));
       case '/echo':
@@ -235,6 +237,12 @@ server.finished.then(() => {
             .unwrap();
         let id = h3.send_request(&read("/first?x=1"), true).await.unwrap();
         assert_eq!(body(&mut h3, id).await, b"/first?x=1");
+
+        let mut cookies = read("/cookie");
+        cookies.push(Header::new("cookie", "a=1").unwrap());
+        cookies.push(Header::new("cookie", "b=2").unwrap());
+        let id = h3.send_request(&cookies, true).await.unwrap();
+        assert_eq!(body(&mut h3, id).await, b"a=1; b=2");
 
         let mut expect = headers("POST", "/expect", &authority);
         expect.push(Header::new("expect", "100-continue").unwrap());
@@ -4130,8 +4138,7 @@ fn wintertc_blob_file_form_data_and_base64() {
 
 #[test]
 fn wintertc_performance_console_and_timer_globals() {
-    let output = Fixture::new().check(
-        r#"
+    let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
       assert.strictEqual(performance, require('node:perf_hooks').performance);
       assert.ok(performance instanceof Performance);
@@ -4201,28 +4208,19 @@ fn wintertc_performance_console_and_timer_globals() {
         assert.strictEqual(ticks, 2);
         console.log('timers ok');
       })();
-    "#,
-    );
+    "#);
     let out = stdout(&output);
     assert!(out.starts_with("debug 2\n{ key: 1 }\ndirxml\n"), "{out}");
     assert!(out.contains("│ (index) │ value │"), "{out}");
-    assert!(
-        out.contains("default: 1\ndefault: 2\ndefault: 1\n"),
-        "{out}"
-    );
-    assert!(
-        out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"),
-        "{out}"
-    );
+    assert!(out.contains("default: 1\ndefault: 2\ndefault: 1\n"), "{out}");
+    assert!(out.contains("outer\n  inner\n    nested\n  less nested\nunindented\n"), "{out}");
     assert!(out.ends_with("timers ok\n"), "{out}");
     assert!(
-        out.lines()
-            .any(|line| line.starts_with("work: ") && line.ends_with("ms progress")),
+        out.lines().any(|line| line.starts_with("work: ") && line.ends_with("ms progress")),
         "{out}"
     );
     assert!(
-        out.lines()
-            .any(|line| line.starts_with("work: ") && line.ends_with("ms")),
+        out.lines().any(|line| line.starts_with("work: ") && line.ends_with("ms")),
         "{out}"
     );
     assert!(
@@ -5299,8 +5297,7 @@ fn console_assert_formats_failed_checks() {
 
 #[test]
 fn console_trace_handles_custom_stack_formatters() {
-    let output = Fixture::new().check(
-        r#"
+    let output = Fixture::new().check(r#"
       Error.prepareStackTrace = (_, frames) => frames;
       function caller() { console.trace('custom %d', 42); }
       caller();
@@ -5308,8 +5305,7 @@ fn console_trace_handles_custom_stack_formatters() {
       console.trace('non-coercible');
       Error.prepareStackTrace = () => { throw new Error('formatter error'); };
       console.trace('failed formatter');
-    "#,
-    );
+    "#);
     let error = stderr(&output);
     assert!(error.starts_with("Trace: custom 42\ncaller ("), "{error}");
     assert!(

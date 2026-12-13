@@ -411,9 +411,23 @@ impl RequestHead {
             bytes.push(0);
         }
         for (name, value) in &self.headers {
+            if name == header::COOKIE {
+                continue;
+            }
             bytes.extend_from_slice(name.as_str().as_bytes());
             bytes.push(0);
             bytes.extend_from_slice(value.as_bytes());
+            bytes.push(0);
+        }
+        let cookies = self.headers.get_all(header::COOKIE);
+        let mut cookies = cookies.iter();
+        if let Some(first) = cookies.next() {
+            bytes.extend_from_slice(b"cookie\0");
+            bytes.extend_from_slice(first.as_bytes());
+            for value in cookies {
+                bytes.extend_from_slice(b"; ");
+                bytes.extend_from_slice(value.as_bytes());
+            }
             bytes.push(0);
         }
         bytes.into_boxed_slice()
