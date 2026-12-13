@@ -169,7 +169,8 @@ pub(super) fn generate(name: &str, parameter: &str, bits: u32, exponent: &[u8]) 
             return None;
         }
         if kind == lc::EVP_PKEY_RSA {
-            if exponent.last()? & 1 == 0
+            if bits % 128 != 0
+                || exponent.last()? & 1 == 0
                 || exponent
                     .iter()
                     .skip_while(|&&byte| byte == 0)

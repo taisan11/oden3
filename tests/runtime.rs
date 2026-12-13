@@ -3911,6 +3911,23 @@ fn web_crypto_symmetric_keys_and_derivation() {
 }
 
 #[test]
+fn web_crypto_rsa_does_not_round_modulus_length() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        await assert.rejects(crypto.subtle.generateKey({
+          name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 1025,
+          publicExponent: Uint8Array.of(1, 0, 1),
+        }, false, ['sign']), { name: 'OperationError' });
+        console.log('RSA modulus length preserved');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "RSA modulus length preserved\n");
+}
+
+#[test]
 fn web_crypto_asymmetric_formats_signatures_and_agreement() {
     let output = Fixture::new().check(
         r#"
