@@ -1030,6 +1030,9 @@ pub fn dispatch<'s>(
             if let Some(exchange) = servers.exchanges.get_mut(&id)
                 && let Some(upload) = exchange.upload.take()
             {
+                if !upload.is_complete() {
+                    exchange.unconsumed = true;
+                }
                 upload.discard();
             }
             return Some(v8::undefined(scope).into());
