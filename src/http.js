@@ -781,7 +781,8 @@
         return;
       }
       const canPool = !options.lookup && (!secure ||
-        (!createConnection && !tlsOptions.lookup && agent.createConnection === HttpsAgent.prototype.createConnection));
+        (!createConnection && !tlsOptions.lookup && agent.createConnection === HttpsAgent.prototype.createConnection &&
+          tls._supportsClientOptions(tlsOptions)));
       const failed = (reason) => {
         agent.done(name);
         this.destroy(reason);

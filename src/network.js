@@ -1846,6 +1846,7 @@
       return new TLSServer(options, listener);
     },
     connect: tlsConnect,
+    _supportsClientOptions: (options) => !unsupportedClientOptions.some((name) => options[name] !== undefined),
   };
 
   // --- Fork IPC over localhost TCP ---
