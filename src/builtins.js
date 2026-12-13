@@ -289,20 +289,15 @@
       throw Object.assign(new RangeError('Buffer size must be a multiple of ' + (width * 8) + '-bits'),
         { code: 'ERR_INVALID_BUFFER_SIZE' });
     }
-    for (let start = 0; start < buffer.length; start += width) {
-      for (let i = 0; i < width / 2; i++) {
-        const a = start + i;
-        const b = start + width - i - 1;
-        const byte = buffer[a];
-        buffer[a] = buffer[b];
-        buffer[b] = byte;
-      }
-    }
+    host('buffer', 'swap', buffer, width);
     return buffer;
   }
   function writeBuffer(buffer, value, offset, length, encoding) {
     if (typeof value !== 'string') throw invalidArgumentValue('string', 'of type string', value);
     const kind = encodingName(encoding || 'utf8');
+    if (kind === 'utf8' || kind === 'latin1' || kind === 'ascii') {
+      return host('buffer', 'write', buffer, value, offset, length, kind === 'utf8' ? kind : 'latin1');
+    }
     const bytes = Buffer.from(value, kind);
     let count = Math.min(length, bytes.length);
     if (kind === 'utf16le') count -= count % 2;
@@ -376,7 +371,7 @@
       if (typeof fill === 'string' || fill instanceof Uint8Array) {
         const pattern = typeof fill === 'string' ? Buffer.from(fill, encoding) : fill;
         if (!pattern.length && fill !== '' && size) throw new TypeError('Invalid empty fill');
-        for (let i = 0; i < size; ++i) buffer[i] = pattern[i % pattern.length];
+        if (pattern.length) host('buffer', 'fill', buffer, pattern, 0, size);
       } else buffer.fill(fill);
       return buffer;
     }
@@ -389,7 +384,9 @@
     static byteLength(value, encoding) {
       if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return value.byteLength;
       if (typeof value !== 'string') throw new TypeError('Expected a string or buffer');
-      return Buffer.from(value, encodingName(encoding, false) ?? 'utf8').length;
+      const kind = encodingName(encoding, false) ?? 'utf8';
+      if (kind === 'utf8') return host('buffer', 'byteLength', value);
+      return Buffer.from(value, kind).length;
     }
     static concat(list, length) {
       if (!Array.isArray(list)) throw invalidArgumentValue('list', 'an instance of Array', list);
@@ -457,7 +454,7 @@
         throw Object.assign(new TypeError("The argument 'value' is invalid. Received " + inspect(value)),
           { code: 'ERR_INVALID_ARG_VALUE' });
       }
-      for (let i = offset; i < end; i++) this[i] = pattern[(i - offset) % pattern.length];
+      host('buffer', 'fill', this, pattern, offset, end);
       return this;
     }
     copy(target, targetStart = 0, sourceStart = 0, sourceEnd = this.length) {
