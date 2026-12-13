@@ -1000,7 +1000,7 @@
     if (s.state === 'errored') sourceError(s.error);
     else if (d.state === 'errored') destinationError(d.error);
     else if (s.state === 'closed') sourceClosed();
-    else if ((d.state === 'writable' && d.closing) || d.state === 'closed') destinationError(new TypeError('Destination stream is closed'));
+    else if (d.closing || d.state === 'closed') destinationError(new TypeError('Destination stream is closed'));
     else {
       let reading = false;
       then(reader.closed, () => { if (!reading) sourceClosed(); }, sourceError);

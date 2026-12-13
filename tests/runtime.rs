@@ -8234,6 +8234,36 @@ fn web_stream_pipe_abort_waits_for_the_write_that_aborted_it() {
 }
 
 #[test]
+fn web_stream_pipe_rejects_a_destination_with_an_erroring_close_in_flight() {
+    let output = Fixture::new().check(r#"
+      const assert = require('node:assert/strict');
+      (async () => {
+        const entered = Promise.withResolvers();
+        const gate = Promise.withResolvers();
+        let controller;
+        let canceled;
+        const sink = new WritableStream({
+          start(value) { controller = value; },
+          close() { entered.resolve(); return gate.promise; },
+        });
+        const writer = sink.getWriter();
+        const closing = writer.close();
+        await entered.promise;
+        writer.releaseLock();
+        controller.error(new Error('error during close'));
+        const source = new ReadableStream({ cancel(error) { canceled = error; } });
+        const piping = assert.rejects(source.pipeTo(sink), error => error instanceof TypeError && error === canceled);
+        gate.resolve();
+        await closing;
+        await piping;
+        assert.ok(!source.locked && !sink.locked);
+        console.log('pipe rejected the closing destination');
+      })().catch(error => { console.error(error); process.exitCode = 1; });
+    "#);
+    assert_eq!(stdout(&output), "pipe rejected the closing destination\n");
+}
+
+#[test]
 fn web_streams_handle_byob_backpressure_and_cancellation() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
