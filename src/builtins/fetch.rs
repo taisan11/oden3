@@ -327,7 +327,9 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         let response = request.send().await.map_err(failed)?;
         let status = response.status().as_u16();
         if !matches!(status, 301 | 302 | 303 | 307 | 308) {
-            wait_for_upload(upload_complete).await?;
+            if status < 400 {
+                wait_for_upload(upload_complete).await?;
+            }
             return Ok(Head::Response(response, redirects != 0));
         }
         match input.redirect.as_str() {

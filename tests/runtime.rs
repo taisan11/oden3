@@ -2823,9 +2823,14 @@ const server = createServer(socket => {
     request += chunk.toString();
     if (!replied && request.includes('\r\n\r\n')) {
       replied = true;
-      socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+      if (request.startsWith('POST /reject ')) {
+        socket.end('HTTP/1.1 413 Content Too Large\r\nContent-Length: 7\r\nConnection: close\r\n\r\ntoo big');
+      } else socket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
     }
-    if (request.endsWith('0\r\n\r\n')) finishUpload(request);
+    if (request.endsWith('0\r\n\r\n')) {
+      finishUpload(request);
+      socket.end();
+    }
   });
 });
 (async () => {
@@ -2853,6 +2858,17 @@ const server = createServer(socket => {
     assert.equal(cancelled, false);
     assert.equal(await response.text(), 'ok');
     assert.match(await received, /4\r\nlast\r\n0\r\n\r\n$/);
+    let rejectedUploadCancelled = false;
+    const rejectedUpload = new ReadableStream({
+      start(controller) { controller.enqueue(encoder.encode('first')); },
+      cancel() { rejectedUploadCancelled = true; },
+    });
+    const rejected = await fetch('http://127.0.0.1:' + server.address().port + '/reject', {
+      method: 'POST', duplex: 'half', body: rejectedUpload, signal: AbortSignal.timeout(2500),
+    });
+    assert.equal(rejected.status, 413);
+    assert.equal(await rejected.text(), 'too big');
+    assert.equal(rejectedUploadCancelled, true);
     console.log('fetch waited for upload');
   } finally {
     clearTimeout(watchdog);
