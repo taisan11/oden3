@@ -1111,6 +1111,11 @@
   }
 
   class ServerHttp2Stream extends Http2Stream {
+    constructor(session, id, end) {
+      super(session, id, end);
+      this.on('error', () => {});
+    }
+
     respond(headers = {}, options = {}) {
       if (this.headersSent) throw error('ERR_HTTP2_HEADERS_SENT', 'HTTP/2 headers already sent');
       const fields = h2fields({ ':status': 200, ...headers });
@@ -1329,7 +1334,6 @@
       stream.on('end', () => { this.complete = true; this.push(null); });
       stream.on('trailers', (trailers, _, raw) => { this.trailers = trailers; this.rawTrailers = raw; });
       stream.on('aborted', () => { this.aborted = true; this.emit('aborted'); this.destroy(); });
-      stream.on('error', err => this.destroy(err));
     }
 
     _pull() {
@@ -1350,7 +1354,7 @@
       this.socket = stream.session.socket;
       this.statusCode = 200;
       this._headers = Object.create(null);
-      stream.on('error', err => this.destroy(err));
+      this.on('error', () => {});
       stream.on('close', () => { if (!this.writableFinished) this.destroy(); });
     }
 
