@@ -1256,6 +1256,7 @@
     this.emitClose = options.emitClose !== false;
     this.buffered = [];
     this.finishCallbacks = [];
+    this.idleCallbacks = [];
     this.pendingcb = 0;
   }
 
@@ -1311,6 +1312,10 @@
           state.needDrain = false;
           stream.emit('drain');
         }
+      }
+      if (!state.writing && state.buffered.length === 0 && state.idleCallbacks.length > 0 && !state.destroyed) {
+        const cbs = state.idleCallbacks.splice(0);
+        for (const cb of cbs) cb();
       }
       maybeFinish(stream, state);
     }
@@ -1922,6 +1927,14 @@
         if (!isLastUnended) {
           finishedCount++;
           if (finishedCount === expectedFinished) {
+            if (options.end === false) {
+              const dest = streams[total - 1];
+              const w = dest && dest._writableState;
+              if (w && (w.writing || w.buffered.length > 0) && !w.destroyed) {
+                w.idleCallbacks.push(() => done(error));
+                return;
+              }
+            }
             done(error);
           }
         }
