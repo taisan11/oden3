@@ -58,6 +58,14 @@ const { once } = require('node:events');
     const req = https.get(url, { agent: new https.Agent({ ...trust, crl }) });
     const [err] = await once(req, 'error');
     assert.equal(err.code, 'CERT_REVOKED');
+    let lookedUp = false;
+    const withLookup = new https.Agent({ ...trust, lookup(name, _options, callback) {
+      assert.equal(name, 'https-agent.test');
+      lookedUp = true;
+      callback(null, '127.0.0.1', 4);
+    } });
+    await checkResponse(https.get({ host: 'https-agent.test', port: +url.port, agent: withLookup }));
+    assert(lookedUp);
   } else if (mode === 'factory') {
     let calls = 0;
     await checkResponse(https.get(url, { ...trust, createConnection(options) {

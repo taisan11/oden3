@@ -756,8 +756,10 @@
       let tlsOptions, name;
       try {
         if (secure) {
+          const agentOptions = createConnection ? undefined : agent.options;
           tlsOptions = {
-            ...options, ...(createConnection ? undefined : agent.options), ...connectOptions, socket: undefined,
+            ...options, ...agentOptions, ...connectOptions,
+            lookup: agentOptions?.lookup ?? connectOptions.lookup, socket: undefined,
           };
           tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
           tlsOptions.ALPNProtocols = ['http/1.1'];

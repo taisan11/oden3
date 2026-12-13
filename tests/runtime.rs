@@ -79,7 +79,10 @@ fn tls_fixture() -> Fixture {
         ("cert.pem", include_str!("fixtures/tls/server-cert.pem")),
         ("crl.pem", include_str!("fixtures/tls/server-crl.pem")),
         ("empty-crl.pem", include_str!("fixtures/tls/empty-crl.pem")),
-        ("expired-crl.pem", include_str!("fixtures/tls/expired-crl.pem")),
+        (
+            "expired-crl.pem",
+            include_str!("fixtures/tls/expired-crl.pem"),
+        ),
         ("key.pem", include_str!("fixtures/tls/server-key.pem")),
     ] {
         fixture.write(name, pem);
