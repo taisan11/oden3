@@ -680,6 +680,11 @@ fn invoke<'s>(
                 Err(error) => throw_error(scope, &error.to_string()),
             }
         }
+        "setAbortOnUncaught" => {
+            let enabled = value.boolean_value(scope);
+            scope.get_slot_mut::<Runtime>()?.abort_on_uncaught_exception = enabled;
+            v8::undefined(scope).into()
+        }
         "decode" => {
             let data = bytes(scope, value)?;
             js_string(scope, &String::from_utf8_lossy(&data))

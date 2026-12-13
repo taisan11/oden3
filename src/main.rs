@@ -89,7 +89,12 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         } else if text == "--expose-internals" {
             opts.expose_internals = true;
             opts.exec_argv.push(text.into_owned());
-        } else if matches!(text.as_ref(), "--use-env-proxy" | "--no-use-env-proxy") {
+        } else if matches!(
+            text.as_ref(),
+            "--use-env-proxy" | "--no-use-env-proxy" | "--pending-deprecation"
+        ) || text.starts_with("--title=")
+            || text.starts_with("--redirect-warnings=")
+        {
             opts.exec_argv.push(text.into_owned());
         } else if text == "-e" || text == "--eval" {
             let Some(code) = args.next() else {
@@ -295,7 +300,10 @@ pub(crate) fn run_isolate(
                 eprintln!("{text}");
                 text
             });
-            if abort_on_uncaught {
+            if scope
+                .get_slot::<Runtime>()
+                .is_some_and(|runtime| runtime.abort_on_uncaught_exception)
+            {
                 abort_uncaught();
             }
             (1, err_msg)
@@ -384,7 +392,11 @@ fn run(
         runtime_js!("test_builtin.js"),
         "node:internal/test_runner/oden3",
     )?;
-    let child_process = run_script(scope, runtime_js!("child_process.js"), "oden3:child_process")?;
+    let child_process = run_script(
+        scope,
+        runtime_js!("child_process.js"),
+        "oden3:child_process",
+    )?;
     let web = run_script(scope, runtime_js!("web.js"), "oden3:web")?;
     let streams = run_script(scope, runtime_js!("web_streams.js"), "oden3:streams")?;
     let fetch = run_script(scope, runtime_js!("fetch.js"), "oden3:fetch")?;
@@ -443,7 +455,9 @@ fn run(
     let entry_promise = if let Some(code) = eval_code {
         let operation = js_string(scope, "eval");
         let code = js_string(scope, code);
-        step.call(scope, nil, &[operation, code])?;
+        if let Some(status) = run_commonjs_entry(scope, step, nil, &[operation, code]) {
+            return status;
+        }
         None
     } else if scope.get_slot::<Runtime>()?.is_main_thread && is_test_cli(entry) {
         let op = js_string(scope, "testCLI");
@@ -452,7 +466,9 @@ fn run(
         Some(esm::run_entry(scope, entry)?)
     } else {
         let entry = js_string(scope, "entry");
-        step.call(scope, nil, &[entry])?;
+        if let Some(status) = run_commonjs_entry(scope, step, nil, &[entry]) {
+            return status;
+        }
         None
     };
     let ticks = js_string(scope, "ticks");
@@ -604,7 +620,7 @@ fn run(
                     }
                 };
                 if failed {
-                    let fatal = js_string(scope, "fatalBeforeExit");
+                    let fatal = js_string(scope, "fatalExit");
                     return Some(step.call(scope, nil, &[fatal])?.uint32_value(scope)? as u8);
                 }
                 emitted_before_exit = true;
@@ -678,6 +694,43 @@ fn format_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> String {
 
 fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
     eprintln!("{}", format_error(scope, error));
+}
+
+fn run_commonjs_entry<'s>(
+    scope: &mut PinScope<'s, '_>,
+    step: Local<'s, v8::Function>,
+    receiver: Local<'s, Value>,
+    args: &[Local<'s, Value>],
+) -> Option<Option<u8>> {
+    let error = {
+        v8::tc_scope!(let scope, scope);
+        if step.call(scope, receiver, args).is_some() {
+            return None;
+        }
+        let runtime = scope.get_slot::<Runtime>()?;
+        if !runtime.is_main_thread
+            || runtime.abort_on_uncaught_exception
+            || scope.is_execution_terminating()
+        {
+            scope.rethrow();
+            return Some(None);
+        }
+        let error = scope.exception()?;
+        if let Some(message) = scope.message()
+            && let Some(line) = message.get_line_number(scope)
+            && let Some(file) = message.get_script_resource_name(scope)
+        {
+            eprintln!("{}:{line}", file.to_rust_string_lossy(scope));
+        }
+        format_error(scope, error)
+    };
+    eprintln!("{error}");
+    let fatal = js_string(scope, "fatalExit");
+    Some(
+        step.call(scope, receiver, &[fatal])
+            .and_then(|status| status.uint32_value(scope))
+            .map(|status| status as u8),
+    )
 }
 
 fn report_tick_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) -> Option<()> {

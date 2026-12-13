@@ -698,7 +698,13 @@
     if (typeof mode === 'string' && /^[0-7]+$/.test(mode)) mode = Number.parseInt(mode, 8);
     return fileNumber('mode', mode, 0, 0xffffffff);
   }
-  const fsCall = (op, async, ...args) => host('fs', op, async, ...args);
+  const activeFileRequests = new Set();
+  function fsCall(op, async, ...args) {
+    const result = host('fs', op, async, ...args);
+    if (!async) return result;
+    activeFileRequests.add(result);
+    return result.finally(() => activeFileRequests.delete(result));
+  }
   const mapFile = (async, value, map) => async ? value.then(map) : map(value);
   const fileKinds = new WeakMap();
   class Stats {
@@ -2089,9 +2095,17 @@
     clearScreenDown(stream, callback) { return stream.write('\x1b[0J', callback); },
   };
   const platform = host('platform');
+  const pendingDeprecation = execArgv.includes('--pending-deprecation');
+  let warnedEnvCoercion = false;
   function setEnvironmentValue(object, key, value) {
     if (typeof key === 'symbol' || typeof value === 'symbol') {
       throw new TypeError('Cannot convert a Symbol value to a string');
+    }
+    if (pendingDeprecation && !warnedEnvCoercion && !['boolean', 'number', 'string'].includes(typeof value)) {
+      warnedEnvCoercion = true;
+      process.emitWarning('Assigning any value other than a string, number, or boolean to a ' +
+        'process.env property is deprecated. Please make sure to convert the value ' +
+        'to a string before setting process.env with it.', 'DeprecationWarning', 'DEP0104');
     }
     value = String(value).split('\0', 1)[0];
     key = key.split('\0', 1)[0];
@@ -2197,9 +2211,17 @@
   }
   const nodeVersion = host('processVersion');
   const nodeRelease = 'https://nodejs.org/download/release/v' + nodeVersion + '/node-v' + nodeVersion;
+  let warnedProcessAssert = false;
+  const warningFileFlag = execArgv.find((arg) => arg.startsWith('--redirect-warnings='));
+  const utilBinding = Object.fromEntries([
+    'isAnyArrayBuffer', 'isArrayBuffer', 'isArrayBufferView', 'isAsyncFunction', 'isDataView',
+    'isDate', 'isExternal', 'isMap', 'isMapIterator', 'isNativeError', 'isPromise', 'isRegExp',
+    'isSet', 'isSetIterator', 'isTypedArray', 'isUint8Array',
+  ].map((name) => [name, types[name]]));
   const process = Object.assign(createProcess(), {
     argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
+    title: execArgv.find((arg) => arg.startsWith('--title='))?.slice('--title='.length) ?? host('argv0'),
     version: 'v' + nodeVersion, versions: { node: nodeVersion },
     release: {
       name: 'node', lts: 'Jod',
@@ -2210,6 +2232,20 @@
       cached_builtins: false, require_module: false, typescript: false },
     cpuUsage, availableMemory: () => host('memory', 'available'),
     constrainedMemory: () => host('memory', 'constrained'),
+    _getActiveRequests: () => [...activeFileRequests],
+    _rawDebug(...args) { host('stderr', format(...args) + os.EOL); },
+    assert(value, message) {
+      if (!warnedProcessAssert) {
+        warnedProcessAssert = true;
+        process.emitWarning('process.assert() is deprecated. Please use the `assert` module instead.',
+          'DeprecationWarning', 'DEP0100');
+      }
+      if (!value) throw Object.assign(new Error(message || 'assertion error'), { code: 'ERR_ASSERTION' });
+    },
+    binding(name) {
+      if (String(name) === 'util') return utilBinding;
+      throw new Error('No such module: ' + String(name));
+    },
     _kill(pid, signal) {
       return host('killProcess', pid, signal);
     },
@@ -2297,7 +2333,8 @@
         } else if (typeof type === 'function') {
           constructor = type;
           type = undefined;
-        } else if (typeof code === 'function') {
+        }
+        if (typeof code === 'function') {
           constructor = code;
           code = undefined;
         }
@@ -2310,10 +2347,19 @@
         Error.captureStackTrace(warning, constructor || process.emitWarning);
       }
       if (warning.name === 'DeprecationWarning' && process.noDeprecation) return;
+      if (warning.name === 'DeprecationWarning' && process.throwDeprecation) {
+        nextTick(() => { throw warning; });
+        return;
+      }
       nextTick(() => {
         if (!process.emit('warning', warning) && !execArgv.includes('--no-warnings')) {
-          process.stderr.write((warning.code ? '[' + warning.code + '] ' : '') +
-            warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n');
+          const text = '(node:' + process.pid + ') ' + (warning.code ? '[' + warning.code + '] ' : '') +
+            warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n';
+          const filename = warningFileFlag?.slice('--redirect-warnings='.length) ?? process.env.NODE_REDIRECT_WARNINGS;
+          if (filename) {
+            try { fs.appendFileSync(filename, text); return; } catch {}
+          }
+          process.stderr.write(text);
         }
       });
     },
@@ -2459,7 +2505,17 @@
   const builtins = {
     console, process, path, 'path/posix': posix, 'path/win32': win32, fs, 'fs/promises': promises, timers,
     querystring, url, tty, readline, perf_hooks: {},
-    v8: { startupSnapshot: { isBuildingSnapshot: () => false } },
+    v8: {
+      startupSnapshot: { isBuildingSnapshot: () => false },
+      setFlagsFromString(flags) {
+        if (typeof flags !== 'string') throw invalidArgumentValue('flags', 'of type string', flags);
+        for (const flag of flags.trim().split(/\s+/)) {
+          const normalized = flag.replaceAll('_', '-');
+          if (normalized === '--abort-on-uncaught-exception') host('setAbortOnUncaught', true);
+          else if (normalized === '--no-abort-on-uncaught-exception') host('setAbortOnUncaught', false);
+        }
+      },
+    },
     events: EventEmitter, util, 'util/types': types, os, buffer: {
       Buffer, SlowBuffer, kMaxLength, kStringMaxLength, constants: bufferConstants,
       isAscii: input => checkBufferEncoding('isAscii', input),

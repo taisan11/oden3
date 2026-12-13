@@ -240,11 +240,13 @@
       if (!Array.isArray(args)) [args, options] = [[], args ?? options];
       options ??= {};
       if (typeof file !== 'string' || !file) throw new TypeError('Expected a script path');
-      if (options.execArgv?.length || options.execPath || options.shell) {
+      if (options.execPath || options.shell) {
         throw new TypeError('fork only supports running an oden3 script directly');
       }
+      const execArgv = options.execArgv ?? process.execArgv;
+      if (!Array.isArray(execArgv)) throw new TypeError('Expected execArgv to be an array');
       const stdio = options.stdio ?? (options.silent ? 'pipe' : 'inherit');
-      return launch(normalize(process.execPath, [file, ...args], { ...options, stdio })).child;
+      return launch(normalize(process.execPath, [...execArgv, file, ...args], { ...options, stdio })).child;
     },
   };
 })

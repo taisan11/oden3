@@ -86,13 +86,38 @@ function verifyCalls() {
   }
 }
 
+let warningHandlers;
+function expectWarning(nameOrMap, expected, code) {
+  if (!warningHandlers) {
+    warningHandlers = new Map();
+    process.on('warning', (warning) => {
+      const handler = warningHandlers.get(warning.name);
+      assert.ok(handler, 'Unexpected warning: ' + inspect(warning));
+      handler(warning);
+    });
+  }
+  const entries = typeof nameOrMap === 'string' ? [[nameOrMap, expected]] : Object.entries(nameOrMap);
+  for (const [name, warnings] of entries) {
+    const pairs = Array.isArray(warnings)
+      ? warnings.length && !Array.isArray(warnings[0]) ? [warnings] : warnings.slice()
+      : warnings && typeof warnings === 'object' && !(warnings instanceof RegExp)
+        ? Object.entries(warnings).map(([code, message]) => [message, code]) : [[warnings, code]];
+    warningHandlers.set(name, mustCall((warning) => {
+      const [message, code] = pairs.shift() ?? [];
+      if (message instanceof RegExp) assert.match(warning.message, message);
+      else assert.strictEqual(warning.message, message);
+      assert.strictEqual(warning.code, code);
+    }, pairs.length));
+  }
+}
+
 function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
 
 function platformTimeout(ms) { return ms; }
 
 const tmpdir = path.resolve(process.cwd(), 'tmp', String(process.pid));
 module.exports = {
-  mustCall, mustNotCall, mustSucceed, expectsError, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
+  mustCall, mustNotCall, mustSucceed, expectsError, expectWarning, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
   mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout,
   skipIf32Bits() {
     if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');

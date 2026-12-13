@@ -71,6 +71,25 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(File::create(&stderr).unwrap());
+    if runner == "node" && fixture.starts_with("node/parallel/test-process-") {
+        let source = fs::read_to_string(root.join(fixture)).unwrap();
+        for flag in source
+            .lines()
+            .filter_map(|line| line.trim_start().strip_prefix("// Flags:"))
+            .flat_map(str::split_whitespace)
+        {
+            if matches!(
+                flag,
+                "--abort-on-uncaught-exception"
+                    | "--expose-internals"
+                    | "--no-warnings"
+                    | "--pending-deprecation"
+            ) || flag.starts_with("--title=")
+            {
+                command.arg(flag);
+            }
+        }
+    }
     match runner {
         "node" => command.arg("run-node.cjs"),
         "wpt" => command.arg("run-wpt.cjs"),
