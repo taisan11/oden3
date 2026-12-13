@@ -1684,7 +1684,7 @@
             }, socket._connectHost, prefix);
           }, failed);
         };
-        this.connecting = socket.connecting;
+        this.connecting = socket._id === null && !socket.destroyed;
         socket.once('error', failed);
         socket.once('close', closed);
         this.once('close', () => {
@@ -1693,7 +1693,7 @@
           socket.removeListener('close', closed);
           socket.destroy();
         });
-        if (socket.connecting) socket.once('connect', adopt);
+        if (this.connecting) socket.once('connect', adopt);
         else process.nextTick(adopt);
       }
     }
