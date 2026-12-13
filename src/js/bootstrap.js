@@ -1,4 +1,4 @@
-(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork, openAddon) {
+(function (host, argv, makeBuiltins, makeTestBuiltin, makeChildProcess, makeWeb, installStreams, makeFetch, installNodeStreams, installCompressionCrypto, makeAsyncHooks, installHttp, execArgv, makeServe, installNetwork, openAddon, makeDiagnosticsChannel) {
   'use strict';
 
   const ticks = [];
@@ -6,7 +6,6 @@
   const immediates = new Map();
   let immediateBatch = [];
   let immediateIndex = 0;
-  let nativeAddonLoaded = false;
   const legacyTimers = new WeakMap();
   const timerResources = new WeakMap();
   const refed = Symbol('refed');
@@ -197,25 +196,10 @@
   process.dlopen = (module, filename) => {
     if (module === null || typeof module !== 'object') throw invalidArgumentValue('module', 'of type object', module);
     if (typeof filename !== 'string') throw invalidArgumentValue('filename', 'of type string', filename);
-    const resources = new Map();
-    const active = [];
-    try {
-      module.exports = openAddon(path.resolve(filename), globalThis, (value) => Buffer.from(value),
-        dispatchUncaught,
-        (id, type, trigger, resource) => { resources.set(id, asyncHooks.init(type, resource, trigger || undefined)); },
-        (id) => { active.push(asyncHooks.enter(resources.get(id))); },
-        () => { active.pop()?.(); },
-        (id) => {
-          const record = resources.get(id);
-          if (record) asyncHooks.destroy(record);
-          resources.delete(id);
-        });
-      nativeAddonLoaded = true;
-    } catch (error) {
-      throw moduleError('ERR_DLOPEN_FAILED', error.message);
-    }
+    module.exports = openAddon(path.resolve(filename), module.exports, Buffer.prototype);
   };
   builtins.async_hooks = asyncHooks.builtin;
+  builtins.diagnostics_channel = makeDiagnosticsChannel(invalidArgumentValue, reportException, nextTick);
   Object.assign(builtins.timers, { enroll, unenroll, active: (timer) => activate(timer, true),
     _unrefActive: (timer) => activate(timer, false) });
   process.getActiveResourcesInfo = () => [
@@ -515,7 +499,30 @@
   };
   installNetwork(host, builtins, invalidArgumentValue);
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
-  const { makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming, ...fetchGlobals } = makeFetch(host, web, getProxyConfig, isDisturbed);
+  const objectURLs = new Map();
+  const { URL } = builtins.url;
+  const blobType = Object.getOwnPropertyDescriptor(Blob.prototype, 'type').get;
+  const resolveObjectURL = (url) => {
+    const blob = objectURLs.get(String(url).split('#', 1)[0]);
+    if (blob) return new Blob([blob], { type: blobType.call(blob) });
+  };
+  Object.defineProperties(URL, {
+    createObjectURL: { configurable: true, writable: true, enumerable: true, value: function createObjectURL(blob) {
+      let type;
+      try { type = blobType.call(blob); }
+      catch { throw invalidArgumentValue('obj', 'an instance of Blob', blob); }
+      const id = 'blob:nodedata:' + web.globals.crypto.randomUUID();
+      objectURLs.set(id, new Blob([blob], { type }));
+      return id;
+    } },
+    revokeObjectURL: { configurable: true, writable: true, enumerable: true, value: function revokeObjectURL(url) {
+      if (!arguments.length) throw moduleError('ERR_MISSING_ARGS', 'The "url" argument must be specified', TypeError);
+      objectURLs.delete(String(url).split('#', 1)[0]);
+    } },
+  });
+  builtins.buffer.resolveObjectURL = resolveObjectURL;
+  const { makeServerRequest, takeServerBody, serverResponseHeaders, installWasmStreaming, ...fetchGlobals } =
+    makeFetch(host, web, getProxyConfig, resolveObjectURL, isDisturbed);
   Object.assign(globalThis, fetchGlobals);
   installWasmStreaming(globalThis);
   Object.defineProperty(globalThis, 'Oden', {
@@ -1027,7 +1034,6 @@
       testBuiltin.check();
       return finishExit();
     }
-    if (operation === 'nativeAddonLoaded') return nativeAddonLoaded;
     if (operation === 'ticks') {
       for (let i = 0; i < ticks.length; ++i) {
         const { resource, callback, args } = ticks[i];

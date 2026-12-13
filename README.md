@@ -7,7 +7,7 @@ A small experimental Node.js-compatible runtime in Rust, using V8 directly. The 
 
 Use a current stable Rust toolchain with Cargo and a system linker (verified on Linux x86-64 and Windows x86-64).
 The first build downloads the prebuilt rusty_v8 static library from GitHub Releases.
-Building the Node-API dependencies also requires C/C++ build tools, CMake, and libclang with its matching headers.
+C/C++ build tools, CMake, and libclang with its matching headers are also required.
 The URL parser requires a C++20 standard library; on Ubuntu 22.04 use GCC 12 or newer (for example, `CXX=g++-12 cargo build --release --locked`).
 Node.js 22.12 or later and npm are required at build time: Cargo runs Rolldown to minify and embed the runtime JavaScript.
 
@@ -109,7 +109,7 @@ Excluded whole groups (counts are upstream tracked file entries, not test script
 - ES modules: `.mjs` and `.js` in a package with `"type": "module"` support static `import`/`export`, re-exports, and top-level `await`. Import file paths with their extensions (for example, `./lib.mjs`). Builtins accept bare and `node:` names with default and named exports. CommonJS files expose `module.exports` as their default export. Dynamic `import()` also works from CommonJS. An entry point stuck in top-level `await` with no work left exits with code 13.
   - [`import.meta`](https://html.spec.whatwg.org/multipage/webappapis.html#hostgetimportmetaproperties) provides the module's `url` and a synchronous `resolve(specifier)`. Resolution returns URLs without loading modules and also recognizes supported Node-style builtins and packages. File modules expose `filename`, `dirname`, and `main` (whether the module is the entry point). Local `file:` URLs without a query or fragment can be imported; resolving other URLs does not enable loading them.
 - Packages: CommonJS and ESM honor `package.json` `exports` for package names, including exact and wildcard subpaths, package self-reference, and the `node`, `require`, `import`, and `default` conditions. Package-local `imports` support exact and wildcard aliases to files in the package. Without `exports`, package roots use `main` or an index file. `.cjs` always loads as CommonJS.
-- CommonJS `require()` and `process.dlopen()` load native Node-API `.node` addons. Addons execute native code with the runtime's privileges. Verified with Rolldown on Linux x86-64; legacy Node/V8 C++ addons and direct ESM addon imports are not supported.
+- CommonJS `require()` and `process.dlopen()` load native `.node` addons that use Oden's in-house subset of Node-API, verified on Linux x86-64. Addons execute native code with the runtime's privileges. Native async work, thread-safe functions, libuv APIs, legacy Node/V8 C++ addons, and direct ESM addon imports are not supported.
 - Builtins accept bare and `node:` names:
   - `console`: `log`, `info`, `warn`, `error`.
   - `perf_hooks`: monotonic `performance.now()` and epoch-based `performance.timeOrigin`, also available on the global `performance`.

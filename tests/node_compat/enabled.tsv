@@ -1,4 +1,11 @@
 # runner	path
+node	node/parallel/test-os-process-priority.js
+node	node/parallel/test-process-available-memory.js
+node	node/parallel/test-process-constrained-memory.js
+node	node/parallel/test-process-cpuUsage.js
+node	node/parallel/test-process-features.js
+node	node/parallel/test-process-release.js
+node	node/parallel/test-url-revokeobjecturl.js
 bun	bun/async_hooks/async-context/async-context-zlib-brotliCompress.cjs
 bun	bun/async_hooks/async-context/async-context-zlib-brotliDecompress.cjs
 node	node/parallel/test-zlib-brotli.js

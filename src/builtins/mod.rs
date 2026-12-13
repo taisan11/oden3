@@ -4,6 +4,7 @@ pub mod fetch;
 pub mod fs;
 pub mod http;
 pub mod http2;
+pub mod napi;
 pub mod net;
 pub mod path;
 pub mod querystring;

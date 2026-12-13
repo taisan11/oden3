@@ -31,6 +31,7 @@ for (const name of [
   'builtins.js',
   'child_process.js',
   'compression_crypto.js',
+  'diagnostics_channel.js',
   'fetch.js',
   'http.js',
   'network.js',

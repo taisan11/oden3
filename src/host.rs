@@ -5,6 +5,61 @@ use std::{
 };
 use v8::{Local, PinScope, Value};
 
+pub(crate) const NODE_VERSION: &str = "22.14.0";
+
+fn is_util_type(name: &str, value: Local<Value>) -> bool {
+    match name {
+        "isAnyArrayBuffer" => value.is_array_buffer() || value.is_shared_array_buffer(),
+        "isArrayBuffer" => value.is_array_buffer(),
+        "isArrayBufferView" => value.is_array_buffer_view(),
+        "isArgumentsObject" => value.is_arguments_object(),
+        "isAsyncFunction" => value.is_async_function(),
+        "isBigInt64Array" => value.is_big_int64_array(),
+        "isBigIntObject" => value.is_big_int_object(),
+        "isBigUint64Array" => value.is_big_uint64_array(),
+        "isBooleanObject" => value.is_boolean_object(),
+        "isBoxedPrimitive" => {
+            value.is_big_int_object()
+                || value.is_boolean_object()
+                || value.is_number_object()
+                || value.is_string_object()
+                || value.is_symbol_object()
+        }
+        "isDataView" => value.is_data_view(),
+        "isDate" => value.is_date(),
+        "isFloat16Array" => value.is_float16_array(),
+        "isFloat32Array" => value.is_float32_array(),
+        "isFloat64Array" => value.is_float64_array(),
+        "isGeneratorFunction" => value.is_generator_function(),
+        "isGeneratorObject" => value.is_generator_object(),
+        "isInt8Array" => value.is_int8_array(),
+        "isInt16Array" => value.is_int16_array(),
+        "isInt32Array" => value.is_int32_array(),
+        "isMap" => value.is_map(),
+        "isMapIterator" => value.is_map_iterator(),
+        "isModuleNamespaceObject" => value.is_module_namespace_object(),
+        "isNativeError" => value.is_native_error(),
+        "isNumberObject" => value.is_number_object(),
+        "isPromise" => value.is_promise(),
+        "isProxy" => value.is_proxy(),
+        "isRegExp" => value.is_reg_exp(),
+        "isSet" => value.is_set(),
+        "isSetIterator" => value.is_set_iterator(),
+        "isSharedArrayBuffer" => value.is_shared_array_buffer(),
+        "isStringObject" => value.is_string_object(),
+        "isSymbolObject" => value.is_symbol_object(),
+        "isTypedArray" => value.is_typed_array(),
+        "isUint8Array" => value.is_uint8_array(),
+        "isUint8ClampedArray" => value.is_uint8_clamped_array(),
+        "isUint16Array" => value.is_uint16_array(),
+        "isUint32Array" => value.is_uint32_array(),
+        "isWeakMap" => value.is_weak_map(),
+        "isWeakSet" => value.is_weak_set(),
+        "isExternal" => value.is_external(),
+        _ => false,
+    }
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -86,12 +141,46 @@ fn invoke<'s>(
             scope.enqueue_microtask(value.try_into().ok()?);
             return None;
         }
-        "processVersion" => js_string(scope, deno_node::NODE_VERSION),
-        "isAnyArrayBuffer" => v8::Boolean::new(
-            scope,
-            value.is_array_buffer() || value.is_shared_array_buffer(),
-        )
-        .into(),
+        "processVersion" => js_string(scope, NODE_VERSION),
+        "cpuUsage" => match crate::host_resources::cpu_usage() {
+            Ok((user, system)) => {
+                let user = v8::Number::new(scope, user).into();
+                let system = v8::Number::new(scope, system).into();
+                v8::Array::new_with_elements(scope, &[user, system]).into()
+            }
+            Err(error) => return resource_error(scope, "cpuUsage", error),
+        },
+        "memory" => {
+            let kind = string(scope, value)?;
+            v8::Number::new(scope, crate::host_resources::memory(&kind) as f64).into()
+        }
+        "priority" => {
+            let pid = value.int32_value(scope)?;
+            let requested = args.get(2);
+            let priority = if requested.is_undefined() {
+                None
+            } else {
+                Some(requested.int32_value(scope)?)
+            };
+            match crate::host_resources::priority(pid, priority) {
+                Ok(value) => v8::Integer::new(scope, value).into(),
+                Err(error) => {
+                    return resource_error(
+                        scope,
+                        if priority.is_some() {
+                            "uv_os_setpriority"
+                        } else {
+                            "uv_os_getpriority"
+                        },
+                        error,
+                    );
+                }
+            }
+        }
+        "utilType" => {
+            let name = string(scope, value)?;
+            v8::Boolean::new(scope, is_util_type(&name, args.get(2))).into()
+        }
         "parseEnv" => {
             let source = string(scope, value)?;
             let result = v8::Object::new(scope);
@@ -651,6 +740,59 @@ pub(crate) fn coded_error<'s>(
         object.set(scope, key, value)?;
     }
     Some(error)
+}
+
+fn resource_error<'s>(
+    scope: &mut PinScope<'s, '_>,
+    syscall: &str,
+    error: io::Error,
+) -> Option<Local<'s, Value>> {
+    let code = match error.raw_os_error() {
+        #[cfg(unix)]
+        Some(libc::ESRCH) => "ESRCH",
+        #[cfg(unix)]
+        Some(libc::EPERM) => "EPERM",
+        #[cfg(unix)]
+        Some(libc::EACCES) => "EACCES",
+        _ if error.kind() == io::ErrorKind::Unsupported => "ENOSYS",
+        _ => crate::builtins::net::io_error_code(&error),
+    };
+    let message = match code {
+        "ESRCH" => "no such process",
+        "EPERM" => "operation not permitted",
+        "EACCES" => "permission denied",
+        "ENOSYS" => "function not implemented",
+        _ => "I/O error",
+    };
+    let errno = v8::Integer::new(scope, -error.raw_os_error().unwrap_or(1));
+    let text = format!("A system error occurred: {syscall} returned {code} ({message})");
+    let error = coded_error(
+        scope,
+        &text,
+        &[("code", "ERR_SYSTEM_ERROR"), ("syscall", syscall)],
+    )?;
+    let info = v8::Object::new(scope);
+    for (key, value) in [("code", code), ("message", message), ("syscall", syscall)] {
+        let key = js_string(scope, key);
+        let value = js_string(scope, value);
+        info.set(scope, key, value)?;
+    }
+    let object = Local::<v8::Object>::try_from(error).ok()?;
+    let errno_key = js_string(scope, "errno");
+    let info_key = js_string(scope, "info");
+    let name_key = js_string(scope, "name");
+    let name = js_string(scope, "SystemError");
+    info.set(scope, errno_key, errno.into())?;
+    object.set(scope, errno_key, errno.into())?;
+    object.set(scope, info_key, info.into())?;
+    object.define_own_property(
+        scope,
+        name_key.try_into().ok()?,
+        name,
+        v8::PropertyAttribute::DONT_ENUM,
+    )?;
+    scope.throw_exception(error);
+    None
 }
 
 pub(crate) fn file_error<'s>(
