@@ -8551,6 +8551,9 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.strictEqual(inspect(proxy), '{ answer: 42 }');
         assert.strictEqual(inspect(proxy, { showProxy: true }), 'Proxy [ { answer: 42 }, { get: [Function: get] } ]');
         assert.strictEqual(inspect(1234567.1234567, { numericSeparator: true }), '1_234_567.123_456_7');
+        const detached = new ArrayBuffer(4);
+        detached.transfer();
+        assert.strictEqual(inspect(detached), 'ArrayBuffer { (detached), byteLength: 0 }');
         assert.strictEqual(inspect({ [inspect.custom](depth, options, render) {
           assert.strictEqual(depth, 0);
           assert.strictEqual(render, inspect);

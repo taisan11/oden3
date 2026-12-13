@@ -1597,6 +1597,7 @@
   };
 
   const omitInspectStack = Symbol('omitInspectStack');
+  const arrayBufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
   function inspectConstructor(item, nativeName) {
     const prototype = Object.getPrototypeOf(item);
     if (prototype === null) return '[' + (nativeName || 'Object') + ': null prototype]';
@@ -1664,6 +1665,7 @@
       return constructor && constructor !== '[Object: null prototype]' ? '[' + constructor + ']' : '[Object]';
     }
     if (op === 5) {
+      if (types.isArrayBuffer(item) && arrayBufferDetached.call(item)) return 'ArrayBuffer { (detached), byteLength: 0 }';
       if (types.isAnyArrayBuffer(item) && !showHidden) {
         const bytes = new Uint8Array(item);
         const contents = Array.from(bytes.subarray(0, limit), (b) => b.toString(16).padStart(2, '0')).join(' ');
