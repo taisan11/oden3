@@ -6481,6 +6481,46 @@ fn async_rejections_reach_process_listeners() {
 }
 
 #[test]
+fn wintertc_global_scope_reports_errors_and_rejections() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+      check(self === globalThis && globalThis instanceof EventTarget, 'global scope');
+      check(navigator instanceof Navigator && navigator.userAgent === 'oden3', 'navigator');
+      check(onerror === null && onunhandledrejection === null && onrejectionhandled === null, 'handlers');
+      const events = [];
+      addEventListener('error', (event) => {
+        check(event instanceof ErrorEvent && event.isTrusted && event.filename.endsWith('main.js'), 'error event');
+        events.push(event.error.message);
+        event.preventDefault();
+      });
+      onerror = (message, filename, lineno, colno, error) => { events.push(message); };
+      reportError(new Error('reported'));
+      setTimeout(() => { throw new Error('timer'); });
+      queueMicrotask(() => { throw new Error('microtask'); });
+      onunhandledrejection = (event) => {
+        check(event instanceof PromiseRejectionEvent && event.promise === promise, 'rejection event');
+        events.push('unhandled ' + event.reason);
+        return false;
+      };
+      addEventListener('rejectionhandled', (event) => events.push('handled ' + event.reason));
+      process.on('rejectionHandled', (rejected) => events.push('process ' + (rejected === promise)));
+      const promise = Promise.reject('R');
+      setTimeout(() => promise.catch(() => {}), 20);
+      setTimeout(() => console.log(events.join('|')), 50);
+    "#,
+    );
+    assert_eq!(
+        stdout(&output),
+        "reported|Uncaught Error: reported|microtask|Uncaught Error: microtask|unhandled R|timer|Uncaught Error: timer|handled R|process true\n"
+    );
+    f.write("fatal.js", "addEventListener('error', () => {}); reportError(new Error('fatal')); console.log('continued');");
+    let output = f.run(&["fatal.js"]);
+    assert!(!output.status.success());
+    assert_eq!(stdout(&output), "continued\n");
+}
+
+#[test]
 fn package_exports_and_scoped_module_types() {
     let f = Fixture::new();
     f.write("node_modules/pkg/package.json", r#"{

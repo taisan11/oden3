@@ -1,4 +1,4 @@
-(function (host, timers, Buffer) {
+(function (host, timers, Buffer, reportException) {
   'use strict';
 
   const usv = (value) => String(value).toWellFormed();
@@ -112,10 +112,13 @@
         event.#trusted = trusted;
         event.#target = target;
         try {
-          for (const capture of [true, false]) {
+          for (let phase = 0; phase < 2; phase++) {
+            const capture = phase === 0;
             const stopped = event.#stopped;
             event.#currentTarget = target;
-            for (const record of (listeners.get(event.#type) ?? []).slice()) {
+            const records = (listeners.get(event.#type) ?? []).slice();
+            for (let index = 0; index < records.length; index++) {
+              const record = records[index];
               if (record.capture !== capture || record.removed) continue;
               if ((stopped || event.#immediateStopped) && !record.resistStop) continue;
               if (record.once) removeListener(listeners, event.#type, record.callback, capture);
@@ -124,7 +127,7 @@
                 if (typeof record.callback === 'function') Reflect.apply(record.callback, target, [event]);
                 else record.callback.handleEvent(event);
               } catch (error) {
-                timers.setTimeout(() => { throw error; }, 0);
+                reportException(error);
               } finally {
                 event.#passive = false;
               }
@@ -155,6 +158,33 @@
       if (initEvent(this, String(type), Boolean(bubbles), Boolean(cancelable))) this.#detail = detail;
     }
   }
+  class ErrorEvent extends Event {
+    #init;
+    constructor(type, init = {}) {
+      super(type, init ?? {});
+      this.#init = { message: String(init?.message ?? ''), filename: String(init?.filename ?? ''),
+        lineno: init?.lineno >>> 0, colno: init?.colno >>> 0, error: init?.error };
+    }
+    get message() { return this.#init.message; }
+    get filename() { return this.#init.filename; }
+    get lineno() { return this.#init.lineno; }
+    get colno() { return this.#init.colno; }
+    get error() { return this.#init.error; }
+  }
+  class PromiseRejectionEvent extends Event {
+    #promise;
+    #reason;
+    constructor(type, init) {
+      if (init?.promise === undefined) {
+        throw new TypeError("PromiseRejectionEvent requires an init dictionary with a 'promise' member");
+      }
+      super(type, init);
+      this.#promise = init.promise;
+      this.#reason = init.reason;
+    }
+    get promise() { return this.#promise; }
+    get reason() { return this.#reason; }
+  }
   function performanceNow() { return host('uptime') * 1000; }
   function listenerCallback(callback) {
     if (callback == null) return null;
@@ -170,11 +200,18 @@
     record.off?.();
     if (records.length === 0) listeners.delete(type);
   }
+  const globalListeners = new Map();
   class EventTarget {
     #listeners = new Map();
     static {
       eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
-      dispatchTrustedEvent = (target, event) => dispatchEvent(event, target, target.#listeners, true);
+      dispatchTrustedEvent = (target, event) => dispatchEvent(event, target, EventTarget.#of(target), true);
+    }
+    static #of(target) {
+      target ??= globalThis;
+      if (#listeners in target) return target.#listeners;
+      if (target === globalThis) return globalListeners;
+      throw new TypeError('Illegal invocation');
     }
     addEventListener(type, callback, options = {}) {
       if (arguments.length < 2) throw new TypeError('Event type and callback are required');
@@ -187,10 +224,11 @@
       if (signal != null && !(signal instanceof AbortSignal)) throw new TypeError('Expected an AbortSignal');
       const resistStop = Boolean(options?.[kResistStopPropagation]);
       if (signal?.aborted || callback === null) return;
-      let records = this.#listeners.get(type);
-      if (!records) this.#listeners.set(type, records = []);
+      const listeners = EventTarget.#of(this);
+      let records = listeners.get(type);
+      if (!records) listeners.set(type, records = []);
       if (records.some((record) => record.callback === callback && record.capture === capture)) return;
-      const remove = () => removeListener(this.#listeners, type, callback, capture);
+      const remove = () => removeListener(listeners, type, callback, capture);
       records.push({ callback, capture, once, passive, resistStop, off: signal ? onAbort(signal, remove) : null });
     }
     removeEventListener(type, callback, options = {}) {
@@ -198,11 +236,11 @@
       type = String(type);
       callback = listenerCallback(callback);
       const capture = typeof options === 'boolean' ? options : Boolean(options?.capture);
-      removeListener(this.#listeners, type, callback, capture);
+      removeListener(EventTarget.#of(this), type, callback, capture);
     }
     dispatchEvent(event) {
       if (!(event instanceof Event)) throw new TypeError('Expected an Event');
-      return dispatchEvent(event, this, this.#listeners, false);
+      return dispatchEvent(event, this ?? globalThis, EventTarget.#of(this), false);
     }
   }
   const performanceToken = Symbol();
@@ -658,10 +696,10 @@
   }
 
   return {
-    globals: { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, Performance, performance, atob, btoa,
+    globals: { DOMException, Event, CustomEvent, ErrorEvent, PromiseRejectionEvent, EventTarget, AbortSignal, AbortController, Performance, performance, atob, btoa,
       TextEncoder, TextDecoder, TextEncoderStream, TextDecoderStream, CompressionStream, DecompressionStream,
       structuredClone, crypto, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
-    onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
+    onAbort, eventListeners, dispatchTrustedEvent, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })

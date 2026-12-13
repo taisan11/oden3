@@ -242,11 +242,54 @@
   Object.assign(globalThis, timers, webTimers, {
     process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
   globalThis.URL = builtins.url.URL;
-  const web = makeWeb(host, timers, Buffer);
+  const web = makeWeb(host, timers, Buffer, reportException);
   Object.assign(globalThis, web.globals);
   builtins.perf_hooks.performance = web.globals.performance;
+  const { EventTarget, ErrorEvent, PromiseRejectionEvent } = web.globals;
+  Object.setPrototypeOf(globalThis, EventTarget.prototype);
+  const navigatorToken = Symbol();
+  class Navigator {
+    constructor(token) { if (token !== navigatorToken) throw new TypeError('Illegal constructor'); }
+    get hardwareConcurrency() { return host('parallelism'); }
+    get language() { return Intl.DateTimeFormat().resolvedOptions().locale; }
+    get languages() { return [this.language]; }
+    get platform() {
+      const { platform, arch } = process;
+      if (platform === 'darwin') return 'MacIntel';
+      if (platform === 'win32') return 'Win32';
+      return platform[0].toUpperCase() + platform.slice(1) + ' ' + ({ x64: 'x86_64', ia32: 'i686' }[arch] ?? arch);
+    }
+    get userAgent() { return 'oden3'; }
+  }
+  Object.defineProperty(globalThis, 'Navigator', { value: Navigator, writable: true, configurable: true });
+  Object.assign(globalThis, { self: globalThis, navigator: new Navigator(navigatorToken) });
+  for (const [name, value] of Object.entries({ ErrorEvent, PromiseRejectionEvent,
+    reportError(error) {
+      if (arguments.length === 0) throw new TypeError("reportError requires 1 argument");
+      reportException(error);
+    } })) Object.defineProperty(globalThis, name, { value, writable: true, enumerable: false, configurable: true });
+  for (const type of ['error', 'unhandledrejection', 'rejectionhandled']) {
+    let handler = null;
+    const listener = (event) => {
+      if (handler === null) return;
+      const legacy = type === 'error' && event instanceof ErrorEvent;
+      const result = legacy ? handler.call(globalThis, event.message, event.filename, event.lineno, event.colno, event.error) :
+        handler.call(globalThis, event);
+      if (legacy ? result === true : result === false) event.preventDefault();
+    };
+    Object.defineProperty(globalThis, 'on' + type, {
+      configurable: true,
+      get: () => handler,
+      set(value) {
+        value = typeof value === 'function' ? value : null;
+        if (!handler && value) globalThis.addEventListener(type, listener);
+        if (handler && !value) globalThis.removeEventListener(type, listener);
+        handler = value;
+      },
+    });
+  }
   for (const [name, value] of Object.entries(web.cryptoClasses)) {
-    Object.defineProperty(globalThis, name, { value, writable: true, configurable: true });
+    Object.defineProperty(globalThis, name, { value, writable: true, enumerable: false, configurable: true });
   }
   const { TextEncoder, TextDecoder, Blob, File } = web.globals;
   Object.assign(builtins.util, { TextEncoder, TextDecoder });
@@ -944,7 +987,25 @@
     return resolveFile('import', request, referrer, undefined, ErrorType, conditions);
   }
 
+  let reporting = false;
+  function fireGlobal(event) {
+    if (reporting) return false;
+    reporting = true;
+    try { return !web.dispatchTrustedEvent(globalThis, event); } finally { reporting = false; }
+  }
+  function errorEvent(error) {
+    const name = error instanceof Error ? error.name + ': ' + error.message : (() => { try { return String(error); } catch { return 'exception'; } })();
+    const [, filename = '', lineno = 0, colno = 0] = (error instanceof Error && /\(?([^\s()]+):(\d+):(\d+)\)?$/m.exec(error.stack ?? '')) || [];
+    return new ErrorEvent('error', { cancelable: true, message: 'Uncaught ' + name, filename, lineno, colno, error });
+  }
+  function reportException(error) {
+    try { dispatchUncaught(error); } catch (fatal) {
+      microtaskError ??= fatal;
+      microtaskFailed = true;
+    }
+  }
   function dispatchUncaught(error) {
+    if (fireGlobal(errorEvent(error))) return;
     const origin = 'uncaughtException';
     process.emit('uncaughtExceptionMonitor', error, origin);
     if (captureCallback) captureCallback(error);
@@ -962,7 +1023,12 @@
   return function step(operation, name, referrer, context) {
     if (operation === 'rejection') {
       return asyncHooks.runRejection(referrer, context, () =>
+        fireGlobal(new PromiseRejectionEvent('unhandledrejection', { cancelable: true, promise: referrer, reason: name })) ||
         process.listenerCount('unhandledRejection') > 0 && process.emit('unhandledRejection', name, referrer));
+    }
+    if (operation === 'rejectionHandled') {
+      fireGlobal(new PromiseRejectionEvent('rejectionhandled', { promise: referrer, reason: name }));
+      return invoke(process.emit, process, ['rejectionHandled', referrer]);
     }
     switch (operation) {
       case 'preload': {
