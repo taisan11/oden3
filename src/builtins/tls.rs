@@ -183,8 +183,9 @@ pub(super) fn server_config<'s>(
 #[derive(Debug)]
 pub(super) struct VerifyServer {
     roots: Arc<RootCertStore>,
-    with_crls: Option<Arc<WebPkiServerVerifier>>,
+    crl_verifiers: Vec<Arc<WebPkiServerVerifier>>,
     algorithms: WebPkiSupportedAlgorithms,
+    reject: bool,
     failure: std::sync::Mutex<Option<&'static str>>,
 }
 
@@ -197,11 +198,7 @@ impl ServerCertVerifier for VerifyServer {
         ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let result = if let Some(verifier) = &self.with_crls {
-            verifier
-                .verify_server_cert(cert, chain, name, ocsp, now)
-                .map(|_| ())
-        } else {
+        let result = if self.crl_verifiers.is_empty() {
             ParsedCertificate::try_from(cert).and_then(|cert| {
                 verify_server_cert_signed_by_trust_anchor(
                     &cert,
@@ -212,9 +209,16 @@ impl ServerCertVerifier for VerifyServer {
                 )?;
                 verify_server_name(&cert, name)
             })
+        } else {
+            self.crl_verifiers.iter().try_for_each(|verifier| {
+                verifier
+                    .verify_server_cert(cert, chain, name, ocsp, now)
+                    .map(|_| ())
+            })
         };
         match result {
             Ok(()) => Ok(ServerCertVerified::assertion()),
+            Err(err) if self.reject => Err(err),
             Err(err) => {
                 *self.failure.lock().unwrap() = Some(tls_code(&err));
                 Ok(ServerCertVerified::assertion())
@@ -299,50 +303,56 @@ impl Handshake {
         let name = ServerName::try_from(servername).map_err(|err| err.to_string())?;
         let provider = provider();
         let crl = property(scope, options, "crl").ok_or("Invalid TLS CRL")?;
-        let with_crls = if crl.is_undefined() {
-            None
-        } else {
+        let mut crl_verifiers = Vec::new();
+        if !crl.is_undefined() {
             let crls: Vec<CertificateRevocationListDer<'static>> =
                 pem_items(list(scope, crl)?, "certificate revocation list")?;
-            if crls.is_empty() {
-                None
-            } else {
-                Some(
+            if !crls.is_empty() {
+                crl_verifiers.push(
                     WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
-                        .with_crls(crls)
+                        .with_crls(crls.iter().cloned())
                         .enforce_revocation_expiration()
                         .build()
                         .map_err(|err| err.to_string())?,
-                )
+                );
+                // The combined verifier requires coverage for the whole chain but
+                // checks only the first CRL per issuer. Check the rest independently.
+                for crl in crls.into_iter().skip(1) {
+                    crl_verifiers.push(
+                        WebPkiServerVerifier::builder_with_provider(
+                            roots.clone(),
+                            provider.clone(),
+                        )
+                        .with_crls([crl])
+                        .allow_unknown_revocation_status()
+                        .enforce_revocation_expiration()
+                        .build()
+                        .map_err(|err| err.to_string())?,
+                    );
+                }
             }
-        };
+        }
         let builder = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|err| err.to_string())?;
-        let (builder, verifier) =
-            if property(scope, options, "rejectUnauthorized").is_some_and(|v| v.is_false()) {
-                let verifier = Arc::new(VerifyServer {
-                    roots,
-                    with_crls,
-                    algorithms: provider.signature_verification_algorithms,
-                    failure: Default::default(),
-                });
-                (
-                    builder
-                        .dangerous()
-                        .with_custom_certificate_verifier(verifier.clone()),
-                    Some(verifier),
-                )
-            } else if let Some(verifier) = with_crls {
-                (
-                    builder
-                        .dangerous()
-                        .with_custom_certificate_verifier(verifier),
-                    None,
-                )
-            } else {
-                (builder.with_root_certificates(roots), None)
-            };
+        let reject = !property(scope, options, "rejectUnauthorized").is_some_and(|v| v.is_false());
+        let (builder, verifier) = if !reject || !crl_verifiers.is_empty() {
+            let verifier = Arc::new(VerifyServer {
+                roots,
+                crl_verifiers,
+                algorithms: provider.signature_verification_algorithms,
+                reject,
+                failure: Default::default(),
+            });
+            (
+                builder
+                    .dangerous()
+                    .with_custom_certificate_verifier(verifier.clone()),
+                Some(verifier),
+            )
+        } else {
+            (builder.with_root_certificates(roots), None)
+        };
         let mut config = builder.with_no_client_auth();
         config.enable_sni = !property(scope, options, "sni").is_some_and(|v| v.is_false());
         config.alpn_protocols = alpn(scope, options)?;

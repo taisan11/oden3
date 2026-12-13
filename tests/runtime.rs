@@ -78,6 +78,7 @@ fn tls_fixture() -> Fixture {
         ("ca.pem", include_str!("fixtures/tls/ca.pem")),
         ("cert.pem", include_str!("fixtures/tls/server-cert.pem")),
         ("crl.pem", include_str!("fixtures/tls/server-crl.pem")),
+        ("empty-crl.pem", include_str!("fixtures/tls/empty-crl.pem")),
         ("key.pem", include_str!("fixtures/tls/server-key.pem")),
     ] {
         fixture.write(name, pem);
@@ -110,7 +111,8 @@ fn tls_checks_client_revocation_list() {
           await once(server, 'listening');
           const options = {
             port: server.address().port, host: '127.0.0.1', servername: 'localhost',
-            ca: fs.readFileSync('ca.pem'), crl: fs.readFileSync('crl.pem'),
+            ca: fs.readFileSync('ca.pem'),
+            crl: fs.readFileSync('empty-crl.pem', 'utf8') + fs.readFileSync('crl.pem', 'utf8'),
           };
           const strict = tls.connect(options);
           const result = await new Promise((resolve) => {
