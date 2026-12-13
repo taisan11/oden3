@@ -3882,6 +3882,7 @@ fn web_crypto_asymmetric_formats_signatures_and_agreement() {
       (async () => {
         for (const alg of [
           { name: 'Ed25519' },
+          { name: 'Ed448', context: Uint8Array.of(1, 2, 3) },
           { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' },
           { name: 'ECDSA', namedCurve: 'P-384', hash: 'SHA-384' },
           { name: 'ECDSA', namedCurve: 'P-521', hash: 'SHA-512' },
@@ -3898,6 +3899,14 @@ fn web_crypto_asymmetric_formats_signatures_and_agreement() {
           const verifier = await subtle.importKey('spki', spki, alg, true, ['verify']);
           const sig = await subtle.sign(alg, structuredClone(signer), msg);
           assert.strictEqual(await subtle.verify(alg, verifier, sig, msg), true);
+          if (alg.name === 'Ed448') {
+            const raw = await subtle.exportKey('raw', publicKey);
+            const imported = await subtle.importKey('raw', raw, alg, true, ['verify']);
+            assert.strictEqual(await subtle.verify(alg, imported, sig, msg), true);
+            assert.strictEqual(await subtle.verify('Ed448', imported, sig, msg), false);
+            await assert.rejects(subtle.sign({ name: 'Ed448', context: new Uint8Array(256) }, signer, msg),
+              { name: 'OperationError' });
+          }
           assert.strictEqual(await subtle.verify(alg, publicKey, sig, Uint8Array.of(0)), false);
           await assert.rejects(subtle.sign(alg, verifier, msg), { name: 'InvalidAccessError' });
           assert.deepStrictEqual(await subtle.exportKey('jwk', await subtle.importKey('pkcs8', pkcs8, alg, true, ['sign'])), jwk);
@@ -3911,13 +3920,18 @@ fn web_crypto_asymmetric_formats_signatures_and_agreement() {
         const smallOrderSignature = new Uint8Array(64);
         smallOrderSignature.set(identity);
         assert.strictEqual(await subtle.verify('Ed25519', smallOrderKey, smallOrderSignature, msg), false);
-        for (const alg of [{ name: 'X25519' }, ...['P-256', 'P-384', 'P-521'].map(namedCurve => ({ name: 'ECDH', namedCurve }))]) {
+        for (const alg of [{ name: 'X25519' }, { name: 'X448' }, ...['P-256', 'P-384', 'P-521'].map(namedCurve => ({ name: 'ECDH', namedCurve }))]) {
           const a = await subtle.generateKey(alg, false, ['deriveBits']);
           const b = await subtle.generateKey(alg, false, ['deriveBits']);
           const publicRaw = await subtle.exportKey('raw', b.publicKey);
           const publicB = await subtle.importKey('raw', publicRaw, alg, true, []);
           assert.deepStrictEqual(await subtle.deriveBits({ ...alg, public: publicB }, a.privateKey),
             await subtle.deriveBits({ ...alg, public: a.publicKey }, b.privateKey));
+          if (alg.name === 'X448') {
+            const lowOrder = await subtle.importKey('raw', new Uint8Array(56), alg, false, []);
+            await assert.rejects(subtle.deriveBits({ ...alg, public: lowOrder }, a.privateKey),
+              { name: 'OperationError' });
+          }
         }
         const oaep = { name: 'RSA-OAEP', hash: 'SHA-256', modulusLength: 1024, publicExponent: Uint8Array.of(1, 0, 1) };
         const keys = await subtle.generateKey(oaep, false, ['encrypt', 'decrypt']);

@@ -14,6 +14,7 @@ deno_dotenv = "0.30.0"
 deno_napi = "0.192.0"
 deno_node = "0.199.0"
 deno_permissions = "0.120.0"
+ed448-goldilocks-plus = { version = "0.18.2", default-features = false, features = ["signing", "kex"] }
 encoding_rs = "0.8"
 flate2 = "1.1"
 globset = "0.4.21"
@@ -25,6 +26,7 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 idna = "1.1.0"
 md-5 = "0.10"
 pbkdf2 = "0.12"
+pkcs8 = { version = "0.11", features = ["alloc"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip", "brotli", "deflate"] }
 scrypt = { version = "0.11", default-features = false }
 sha1 = "0.10"
@@ -36,6 +38,7 @@ tokio = { version = "1.54.1", features = ["rt", "net", "sync", "time", "macros"]
 tokio-util = "0.7"
 url = "2.5.9"
 v8 = "158.1.0"
+zeroize = "1"
 
 [dev-dependencies]
 socket2 = "0.6"

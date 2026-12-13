@@ -40,13 +40,15 @@
   const kdfs = ['HKDF', 'PBKDF2'];
   const rsa = ['RSA-OAEP', 'RSA-PSS', 'RSASSA-PKCS1-V1_5'];
   const ec = ['ECDSA', 'ECDH'];
-  const asymmetric = [...rsa, ...ec, 'ED25519', 'X25519'];
+  const ed = ['ED25519', 'ED448'];
+  const agreement = ['ECDH', 'X25519', 'X448'];
+  const asymmetric = [...rsa, ...ec, ...ed, 'X25519', 'X448'];
   const generateAlgs = [...secret, ...asymmetric];
   const importable = [...generateAlgs, ...kdfs];
   const cipherAlgs = [...ciphers, 'RSA-OAEP'];
   const wrapAlgs = [...aes, 'RSA-OAEP'];
-  const signAlgs = ['HMAC', 'RSA-PSS', 'RSASSA-PKCS1-V1_5', 'ECDSA', 'ED25519'];
-  const deriveAlgs = [...kdfs, 'ECDH', 'X25519'];
+  const signAlgs = ['HMAC', 'RSA-PSS', 'RSASSA-PKCS1-V1_5', 'ECDSA', ...ed];
+  const deriveAlgs = [...kdfs, ...agreement];
   const formats = ['raw', 'pkcs8', 'spki', 'jwk'];
   const allUsages = ['encrypt', 'decrypt', 'wrapKey', 'unwrapKey', 'sign', 'verify', 'deriveKey', 'deriveBits',
     'encapsulateKey', 'encapsulateBits', 'decapsulateKey', 'decapsulateBits'];
@@ -168,6 +170,7 @@
   let recordOf;
   function canonicalName(name) {
     if (name === 'ED25519') return 'Ed25519';
+    if (name === 'ED448') return 'Ed448';
     if (name === 'RSASSA-PKCS1-V1_5') return 'RSASSA-PKCS1-v1_5';
     return name;
   }
@@ -227,8 +230,8 @@
     if (name === 'RSA-PSS') return digest === 'SHA-1' ? undefined : `PS${hashBits}`;
     if (name === 'RSASSA-PKCS1-V1_5') return digest === 'SHA-1' ? 'RS1' : `RS${hashBits}`;
     if (name === 'ECDSA') return curve === 'P-256' ? 'ES256' : curve === 'P-384' ? 'ES384' : 'ES512';
-    if (name === 'ED25519') return 'Ed25519';
-    if (name === 'ECDH' || name === 'X25519') return undefined;
+    if (includes(ed, name)) return canonicalName(name);
+    if (includes(agreement, name)) return undefined;
     return `A${length}${name === 'AES-GCM' ? 'GCM' : name === 'AES-KW' ? 'KW' : name === 'AES-CBC' ? 'CBC' : 'CTR'}`;
   }
   function readJwk(value, parsed = false) {
@@ -250,7 +253,7 @@
     if (jwk.ext === false && extractable) fail('DataError', 'JWK is not extractable');
     if (requested.length !== 0 && jwk.use !== undefined && jwk.use !== use) fail('DataError', 'Inconsistent JWK use');
     if (jwk.alg !== undefined && alg !== undefined && jwk.alg !== alg &&
-        !(alg === 'Ed25519' && jwk.alg === 'EdDSA')) fail('DataError', 'Inconsistent JWK algorithm');
+        !((alg === 'Ed25519' || alg === 'Ed448') && jwk.alg === 'EdDSA')) fail('DataError', 'Inconsistent JWK algorithm');
     const ops = jwk.key_ops;
     if (ops !== undefined) {
       for (let i = 0; i < ops.length; i++) {
@@ -308,7 +311,7 @@
   const okpPrivateFields = ['x', 'd'];
   function pairUsages(name, type) {
     if (name === 'RSA-OAEP') return type === 'public' ? oaepPublic : oaepPrivate;
-    if (name === 'ECDH' || name === 'X25519') return type === 'public' ? empty : deriving;
+    if (includes(agreement, name)) return type === 'public' ? empty : deriving;
     return type === 'public' ? ['verify'] : ['sign'];
   }
   function validatePairAlgorithm(alg) {
@@ -349,7 +352,7 @@
       if (input.kty !== (rsaKey ? 'RSA' : ecKey ? 'EC' : 'OKP')) fail('DataError', 'Invalid JWK kty');
       if (!rsaKey && input.crv !== (ecKey ? curve : canonicalName(name))) fail('DataError', 'Invalid JWK curve');
       if (rsaKey && input.oth !== undefined) fail('DataError', 'Multi-prime RSA is not supported');
-      validateJwk(input, extractable, requested, name === 'RSA-OAEP' || name === 'ECDH' || name === 'X25519' ? 'enc' : 'sig', jwkAlgorithm(alg));
+      validateJwk(input, extractable, requested, name === 'RSA-OAEP' || includes(agreement, name) ? 'enc' : 'sig', jwkAlgorithm(alg));
       const fields = jwkFields(name, type);
       const parts = [];
       for (let i = 0; i < fields.length; i++) {
@@ -465,7 +468,7 @@
   }
   function kdfAlgorithm(input) {
     const { name, dict } = algorithm(input, deriveAlgs);
-    if (name === 'ECDH' || name === 'X25519') return { name, peer: recordOf(member(dict, 'public')) };
+    if (includes(agreement, name)) return { name, peer: recordOf(member(dict, 'public')) };
     const digest = hash(dict);
     const iterations = name === 'PBKDF2' ? uint(member(dict, 'iterations'), 0xffffffff) : 0;
     const info = name === 'HKDF' ? bytes(member(dict, 'info')) : empty;
@@ -479,7 +482,7 @@
         fail('InvalidAccessError', 'Invalid agreement public key');
       }
       let data;
-      try { data = await host('crypto', 'subtleAgree', record.bytes, peer.bytes); }
+      try { data = await host('crypto', 'subtleAgree', record.name, record.bytes, peer.bytes); }
       catch { fail('OperationError', 'Key agreement failed'); }
       const size = call(typedLength, data);
       if (length === null) return data;
@@ -499,15 +502,17 @@
   }
   function signatureAlgorithm(input) {
     const { name, dict } = algorithm(input, signAlgs);
+    const context = name === 'ED448' ? dict?.context : undefined;
     return { name, digest: name === 'ECDSA' ? hash(dict) : '',
-      saltLength: name === 'RSA-PSS' ? uint(member(dict, 'saltLength'), 0xffffffff) : 0 };
+      saltLength: name === 'RSA-PSS' ? uint(member(dict, 'saltLength'), 0xffffffff) : 0,
+      context: context === undefined ? empty : bytes(context) };
   }
   async function runSignature(params, record, data, sig) {
     try {
       return params.name === 'HMAC'
         ? await host('crypto', 'subtleHmac', record.digest, record.bytes, data, sig)
         : await host('crypto', 'subtleAsymmetricSign', params.name, record.curve ?? '',
-          record.digest ?? params.digest, params.saltLength, record.bytes, data, sig);
+          record.digest ?? params.digest, params.saltLength, record.bytes, data, sig, params.context);
     } catch { fail('OperationError', 'Signature operation failed'); }
   }
 

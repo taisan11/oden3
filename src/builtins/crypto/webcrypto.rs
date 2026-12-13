@@ -11,6 +11,7 @@ use std::{
 use v8::{Local, PinScope, Value};
 
 mod asymmetric;
+mod curve448;
 
 struct CipherContext(NonNull<lc::EVP_CIPHER_CTX>);
 
@@ -347,7 +348,16 @@ pub(super) fn dispatch<'s>(
             } else {
                 Some(bytes(scope, args.get(8))?)
             };
+            let context = bytes(scope, args.get(9))?;
             byte_job(scope, true, move || {
+                if name == "ED448" {
+                    return result(curve448::sign(
+                        &material,
+                        &input,
+                        &context,
+                        signature.as_deref(),
+                    ));
+                }
                 result(asymmetric::sign(
                     &name,
                     &curve,
@@ -372,10 +382,15 @@ pub(super) fn dispatch<'s>(
             })
         }
         "subtleAgree" => {
-            let material = bytes(scope, args.get(2))?;
-            let peer = bytes(scope, args.get(3))?;
+            let name = string(scope, args.get(2))?;
+            let material = bytes(scope, args.get(3))?;
+            let peer = bytes(scope, args.get(4))?;
             byte_job(scope, true, move || {
-                result(asymmetric::derive(&material, &peer))
+                result(if name == "X448" {
+                    curve448::derive(&material, &peer)
+                } else {
+                    asymmetric::derive(&material, &peer)
+                })
             })
         }
         "subtleDigest" => {

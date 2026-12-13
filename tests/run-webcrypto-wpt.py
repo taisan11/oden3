@@ -17,6 +17,7 @@ GROUPS = (
     "wrapKey_unwrapKey", "digest", "getRandomValues", "randomUUID", "idlharness",
     "normalize-algorithm-name", "crypto_key_cached_slots", "export-key-error-order",
     "sharedarraybuffer",
+    "secure-curves",
 )
 SCRIPTS = re.compile(r"^// META: script=(.+)$", re.MULTILINE)
 
@@ -45,7 +46,7 @@ globalThis.addEventListener ??= () => {};
 """
     if path.name.startswith("idlharness"):
         idls = {f"/interfaces/{name}.idl": (WPT / "interfaces" / f"{name}.idl").read_text(encoding="utf-8")
-                for name in ("webcrypto", "html", "dom")}
+                for name in ("webcrypto", "webcrypto-secure-curves", "html", "dom")}
         setup += f"globalThis.fetch = async path => new Response(({json.dumps(idls)})[path]);\n"
     setup += (WPT / "resources/testharness.js").read_text(encoding="utf-8")
     setup += """
@@ -81,7 +82,9 @@ def main():
     args = parser.parse_args()
     root = WPT / "WebCryptoAPI"
     cases = [(group, path) for group in args.groups for path in sorted(
-        (root / group).glob("*.any.js") if (root / group).is_dir() else root.glob(f"{group}*.any.js"))]
+        (root / group).rglob("*.any.js") if (root / group).is_dir() else root.glob(f"{group}*.any.js"))]
+    cases = [(f"{group}/{path.parent.name}" if group == "secure-curves" and path.parent.name != group else group, path)
+             for group, path in cases]
     if not cases:
         parser.error("no matching WPT files")
     counts = defaultdict(Counter)

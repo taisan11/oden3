@@ -1,3 +1,4 @@
+use super::curve448::Curve448;
 use aws_lc_sys as lc;
 use std::{
     mem::{MaybeUninit, forget},
@@ -151,6 +152,9 @@ impl BigNum {
 }
 
 pub(super) fn generate(name: &str, parameter: &str, bits: u32, exponent: &[u8]) -> Option<Vec<u8>> {
+    if let Some(curve) = Curve448::from_name(name) {
+        return curve.generate();
+    }
     let kind = id(name)?;
     // SAFETY: The keygen context is owned throughout. For RSA, the context
     // takes ownership of the exponent only when the setter succeeds.
@@ -264,6 +268,9 @@ pub(super) fn transform(
     format: &str,
     data: &[u8],
 ) -> Option<Vec<u8>> {
+    if let Some(curve) = Curve448::from_name(name) {
+        return curve.transform(format, data);
+    }
     let kind = id(name)?;
     let key = match format {
         "import-raw" => raw_key(kind, named_curve, data, false)?,
@@ -285,6 +292,9 @@ pub(super) fn import_jwk(
     parts: &[Vec<u8>],
     private: bool,
 ) -> Option<Vec<u8>> {
+    if let Some(curve) = Curve448::from_name(name) {
+        return curve.import_jwk(parts, private);
+    }
     let kind = id(name)?;
     // SAFETY: The borrowed RSA/EC input values remain valid across the
     // copying constructors. Embedded key references are incremented by set1.
@@ -366,6 +376,9 @@ pub(super) fn components(
     data: &[u8],
     private: bool,
 ) -> Option<Vec<Vec<u8>>> {
+    if let Some(curve) = Curve448::from_name(name) {
+        return curve.components(data, private);
+    }
     let kind = id(name)?;
     let key = Key::parse(data, private)?;
     key.matches(kind, named_curve)?;
