@@ -3942,12 +3942,18 @@ fn web_crypto_asymmetric_formats_signatures_and_agreement() {
           { name: 'ECDSA', namedCurve: 'P-384', hash: 'SHA-384' },
           { name: 'ECDSA', namedCurve: 'P-521', hash: 'SHA-512' },
           { name: 'RSA-PSS', hash: 'SHA-256', modulusLength: 1024, publicExponent: Uint8Array.of(1, 0, 1), saltLength: 24 },
+          { name: 'RSA-PSS', hash: 'SHA-1', modulusLength: 1024, publicExponent: Uint8Array.of(1, 0, 1), saltLength: 20 },
           { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256', modulusLength: 1024, publicExponent: Uint8Array.of(3) },
         ]) {
           const { privateKey, publicKey } = await subtle.generateKey(alg, true, ['sign', 'verify']);
           const spki = await subtle.exportKey('spki', publicKey);
           const pkcs8 = await subtle.exportKey('pkcs8', privateKey);
           const jwk = await subtle.exportKey('jwk', privateKey);
+          if (alg.name === 'RSA-PSS' && alg.hash === 'SHA-1') {
+            assert.equal(jwk.alg, 'PS1');
+            await assert.rejects(subtle.importKey('jwk', { ...jwk, alg: 'PS256' }, alg, false, ['sign']),
+              { name: 'DataError' });
+          }
           assert.equal(publicKey.type, 'public');
           assert.equal(privateKey.type, 'private');
           const signer = await subtle.importKey('jwk', jwk, alg, false, ['sign']);

@@ -227,7 +227,7 @@
     const hashBits = digest === 'SHA-256' ? '256' : digest === 'SHA-384' ? '384' : '512';
     if (name === 'HMAC') return digest === 'SHA-1' ? 'HS1' : digest === 'SHA-256' ? 'HS256' : digest === 'SHA-384' ? 'HS384' : 'HS512';
     if (name === 'RSA-OAEP') return digest === 'SHA-1' ? 'RSA-OAEP' : `RSA-OAEP-${hashBits}`;
-    if (name === 'RSA-PSS') return digest === 'SHA-1' ? undefined : `PS${hashBits}`;
+    if (name === 'RSA-PSS') return digest === 'SHA-1' ? 'PS1' : `PS${hashBits}`;
     if (name === 'RSASSA-PKCS1-V1_5') return digest === 'SHA-1' ? 'RS1' : `RS${hashBits}`;
     if (name === 'ECDSA') return curve === 'P-256' ? 'ES256' : curve === 'P-384' ? 'ES384' : 'ES512';
     if (includes(ed, name)) return canonicalName(name);
