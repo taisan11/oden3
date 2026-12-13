@@ -72,18 +72,24 @@
   }
 
   function send(exchange, response) {
-    if (exchange.closed) return;
+    if (exchange.closed) return true;
     if (!(response instanceof Response) || response.status < 200) throw new TypeError('Expected an HTTP Response');
     const { id, head } = exchange;
     const buffered = !head ? takeServerBody(response) : undefined;
     if (buffered === undefined && !head && response.body) exchange.reader = response.body.getReader();
     const pairs = serverResponseHeaders(response.headers);
-    exchange.sent = host('serve', 'respond', id, response.status, pairs, buffered ?? !!exchange.reader);
+    const status = host('serve', 'respond', id, response.status, pairs, buffered ?? !!exchange.reader);
+    exchange.sent = status !== 0;
     if (head) response.body?.cancel().catch(() => {});
+    if (status === 2) {
+      exchange.closed = true;
+      return true;
+    }
     if (exchange.reader) {
       if (exchange.sent) void stream(exchange);
       else release(exchange);
     }
+    return false;
   }
 
   function release(exchange) {
@@ -94,55 +100,73 @@
     }
   }
 
-  async function pending(exchange, result) {
-    try { send(exchange, await result); }
-    catch { await failed(exchange); }
+  async function pending(exchange, result, active) {
+    try {
+      if (send(exchange, await result)) active.delete(exchange.id);
+    } catch {
+      await failed(exchange, active);
+    }
   }
 
-  async function failed(exchange) {
+  async function failed(exchange, active) {
     try {
-      if (!exchange.sent) exchange.sent = host('serve', 'respond', exchange.id, 500, noHeaders, false);
-      else if (!exchange.closed) await host('serve', 'error', exchange.id);
+      if (!exchange.sent) {
+        const status = host('serve', 'respond', exchange.id, 500, noHeaders, false);
+        exchange.sent = status !== 0;
+        if (status === 2) {
+          exchange.closed = true;
+          active.delete(exchange.id);
+        }
+      } else if (!exchange.closed) {
+        await host('serve', 'error', exchange.id);
+      }
     } finally {
       release(exchange);
     }
   }
 
-  function respond(handler, [id, metadata, flags], active) {
+  function respond(handler, id, metadata, flags, active) {
     const exchange = new Exchange(id, (flags & 2) !== 0);
-    active.set(id, exchange);
     try {
       const request = makeServerRequest(metadata, flags & 1 ? upload(id) : null, exchange);
       const result = handler(request);
       if (result instanceof Response && !('then' in result)) {
-        send(exchange, result);
+        if (!send(exchange, result)) active.set(id, exchange);
         return;
       }
       if (result != null && Object.getPrototypeOf(result) === promisePrototype
           && !Object.hasOwn(result, 'constructor') && promisePrototype.constructor === Promise) {
         const fulfilled = host('serve', 'fulfilled', result);
         if (fulfilled !== result) {
-          send(exchange, fulfilled);
+          if (!send(exchange, fulfilled)) active.set(id, exchange);
           return;
         }
       }
-      void pending(exchange, result);
+      active.set(id, exchange);
+      void pending(exchange, result, active);
     } catch {
-      void failed(exchange);
+      active.set(id, exchange);
+      void failed(exchange, active);
     }
   }
 
   async function receive(id, handler) {
     const active = new Map();
     for (;;) {
-      const events = await host('serve', 'next', id);
+      const next = host('serve', 'next', id);
+      const events = Array.isArray(next) ? next : await next;
       if (!events) return;
       const [requests, closed] = events;
-      for (const request of requests) void respond(handler, request, active);
-      for (const [id, disconnected] of closed) {
-        const exchange = active.get(id);
-        active.delete(id);
-        try { exchange.close(disconnected); } catch (error) { void Promise.reject(error); }
+      for (let i = 0; i < requests.length; i += 3) {
+        respond(handler, requests[i], requests[i + 1], requests[i + 2], active);
+      }
+      if (closed) {
+        for (const [id, disconnected] of closed) {
+          const exchange = active.get(id);
+          if (!exchange) continue;
+          active.delete(id);
+          try { exchange.close(disconnected); } catch (error) { void Promise.reject(error); }
+        }
       }
     }
   }

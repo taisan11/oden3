@@ -3,40 +3,49 @@
 
   const { onAbort, blobBytes, percentDecode, join, view, utf8 } = web;
   const token = /^[!#$%&'*+\-.^_\x60|~0-9a-zA-Z]+$/;
-  const headers = new WeakMap();
-  const bodies = new WeakMap();
-  const requests = new WeakMap();
-  const responses = new WeakMap();
+  const badHeaderValue = /[\0\r\n\u0100-\uffff]/;
+  const kHeaders = Symbol('headers');
+  const kBody = Symbol('body');
+  const kRequest = Symbol('request');
+  const kResponse = Symbol('response');
   const bytestring = (value) => {
-    const text = String(value);
+    const text = typeof value === 'string' ? value : String(value);
     if (/[^\x00-\xff]/.test(text)) throw new TypeError('Expected a ByteString');
     return text;
   };
   function headerName(value) {
-    const name = bytestring(value).toLowerCase();
-    if (!token.test(name)) throw new TypeError('Invalid header name');
-    return name;
+    const raw = typeof value === 'string' ? value : String(value);
+    if (!token.test(raw)) throw new TypeError('Invalid header name');
+    return raw.toLowerCase();
   }
   function headerValue(value) {
-    const text = bytestring(value).replace(/^[\t\r\n ]+|[\t\r\n ]+$/g, '');
-    if (/[\r\n\0]/.test(text)) throw new TypeError('Invalid header value');
+    let text = typeof value === 'string' ? value : String(value);
+    const len = text.length;
+    if (len > 0 && (text.charCodeAt(0) <= 0x20 || text.charCodeAt(len - 1) <= 0x20)) {
+      text = text.replace(/^[\t\r\n ]+|[\t\r\n ]+$/g, '');
+    }
+    if (badHeaderValue.test(text)) throw new TypeError('Invalid header value');
     return text;
   }
   class Headers {
     constructor(init) {
-      headers.set(this, { pairs: [], guard: 'none' });
+      const pairs = [];
+      this[kHeaders] = { pairs, guard: 'none' };
       if (init === undefined) return;
       if (init instanceof Headers) {
-        headers.get(this).pairs = headers.get(init).pairs.map((pair) => pair.slice());
+        const src = init[kHeaders].pairs;
+        for (let i = 0; i < src.length; i++) pairs.push([src[i][0], src[i][1]]);
       } else if (init !== null && typeof init === 'object') {
         if (init[Symbol.iterator]) {
           for (const item of init) {
             const pair = [...item];
             if (pair.length !== 2) throw new TypeError('Expected a header name/value pair');
-            this.append(pair[0], pair[1]);
+            pairs.push([headerName(pair[0]), headerValue(pair[1])]);
           }
         } else {
-          for (const [name, value] of Object.entries(init)) this.append(name, value);
+          for (const key in init) {
+            if (Object.hasOwn(init, key)) pairs.push([headerName(key), headerValue(init[key])]);
+          }
         }
       } else {
         throw new TypeError('Expected Headers, an object, or a sequence');
@@ -49,12 +58,12 @@
     delete(name) {
       if (arguments.length === 0) throw new TypeError('Name is required');
       const key = headerName(name);
-      headers.get(this).pairs = mutableHeaders(this).filter(([entry]) => entry !== key);
+      this[kHeaders].pairs = mutableHeaders(this).filter(([entry]) => entry !== key);
     }
     get(name) {
       if (arguments.length === 0) throw new TypeError('Name is required');
       const key = headerName(name);
-      const pairs = headers.get(this).pairs;
+      const pairs = this[kHeaders].pairs;
       let result = null;
       for (let i = 0; i < pairs.length; i++) {
         const pair = pairs[i];
@@ -62,7 +71,7 @@
       }
       return result;
     }
-    getSetCookie() { return headers.get(this).pairs.filter(([name]) => name === 'set-cookie').map(([, value]) => value); }
+    getSetCookie() { return this[kHeaders].pairs.filter(([name]) => name === 'set-cookie').map(([, value]) => value); }
     has(name) {
       if (arguments.length === 0) throw new TypeError('Name is required');
       return this.get(name) !== null;
@@ -73,10 +82,10 @@
       const text = headerValue(value);
       const pairs = mutableHeaders(this).filter(([entry]) => entry !== key);
       pairs.push([key, text]);
-      headers.get(this).pairs = pairs;
+      this[kHeaders].pairs = pairs;
     }
     *entries() {
-      const pairs = headers.get(this).pairs;
+      const pairs = this[kHeaders].pairs;
       if (pairs.length === 0) return;
       if (pairs.length === 1 && pairs[0][0] !== 'set-cookie') {
         const name = pairs[0][0];
@@ -95,16 +104,17 @@
     forEach(callback, thisArg) { for (const [key, value] of this) callback.call(thisArg, value, key, this); }
   }
   function mutableHeaders(object) {
-    const state = headers.get(object);
+    const state = object[kHeaders];
     if (state.guard === 'immutable') throw new TypeError('Headers are immutable');
     return state.pairs;
   }
-  function immutable(object) { headers.get(object).guard = 'immutable'; return object; }
+  function immutable(object) { object[kHeaders].guard = 'immutable'; return object; }
 
   const { entries: headerEntries, get: headerGet, getSetCookie, [Symbol.iterator]: headerIterator } = Headers.prototype;
   function serverResponseHeaders(object) {
-    const pairs = headers.get(object)?.pairs;
-    if (pairs?.length <= 1 && object[Symbol.iterator] === headerIterator
+    const pairs = object[kHeaders]?.pairs;
+    if (pairs !== undefined && (pairs.length <= 1 || (pairs.length === 2 && pairs[0][0] !== pairs[1][0]))
+        && object[Symbol.iterator] === headerIterator
         && object.entries === headerEntries && object.get === headerGet && object.getSetCookie === getSetCookie) {
       return pairs;
     }
@@ -155,12 +165,12 @@
   }
   function attach(object, input, isStream = false, signal = null) {
     const state = { source: null, stream: null, transferred: false, signal, buffered: undefined };
-    bodies.set(object, state);
+    object[kBody] = state;
     if (input === null) return;
     wrapStream(state, isStream ? input : byteStream(input));
   }
   function attachBuffered(object, buffered) {
-    bodies.set(object, { source: null, stream: null, transferred: false, signal: null, buffered });
+    object[kBody] = { source: null, stream: null, transferred: false, signal: null, buffered };
   }
   function wrapStream(state, source) {
     const { signal } = state;
@@ -205,7 +215,7 @@
   const emptyBytes = new Uint8Array();
   const emptyBody = { source: null, stream: null, transferred: false, buffered: undefined };
   function bodyState(object) {
-    return bodies.get(object) ?? (requests.get(object)?.serverAbort ? emptyBody : undefined);
+    return object[kBody] ?? (object[kRequest]?.serverAbort ? emptyBody : undefined);
   }
   function bodyStream(state) {
     if (state.buffered !== undefined) {
@@ -345,7 +355,7 @@
     constructor(input, init = {}) {
       super();
       if (arguments.length === 0) throw new TypeError('A Request needs an input');
-      const prior = requests.get(input);
+      const prior = input != null && typeof input === 'object' ? input[kRequest] : undefined;
       const url = prior ? requestURL(prior) : parseURL(input);
       const method = init.method === undefined ? prior ? requestVerb(prior) : 'GET' : requestMethod(init.method);
       const ownHeaders = new Headers(init.headers ?? (prior && requestHeaders(prior)));
@@ -357,7 +367,7 @@
       const cache = option(init.cache, prior?.cache ?? 'default', ['default', 'no-store', 'reload', 'no-cache', 'force-cache', 'only-if-cached']);
       if (cache === 'only-if-cached' && mode !== 'same-origin') throw new TypeError('Invalid mode for only-if-cached');
       if (mode === 'no-cors' && !['GET', 'HEAD', 'POST'].includes(method)) throw new TypeError('Invalid method for no-cors');
-      if (['GET', 'HEAD'].includes(method) && (init.body != null || bodies.get(input)?.source)) throw new TypeError('GET and HEAD cannot have a body');
+      if (['GET', 'HEAD'].includes(method) && (init.body != null || (prior && input[kBody]?.source))) throw new TypeError('GET and HEAD cannot have a body');
       if (init.body != null) {
         const [body, type] = bodyInit(init.body);
         if (body instanceof ReadableStream) throw new TypeError('Streaming request uploads are not supported');
@@ -374,32 +384,32 @@
       } else {
         attach(this, null);
       }
-      requests.set(this, { url, method, headers: ownHeaders, signal: AbortSignal.any(signal ? [signal] : []),
+      this[kRequest] = { url, method, headers: ownHeaders, signal: AbortSignal.any(signal ? [signal] : []),
         redirect, credentials, mode, cache, keepalive: Boolean(init.keepalive ?? prior?.keepalive),
         referrer: init.referrer === undefined ? prior?.referrer ?? 'about:client' : String(init.referrer),
         referrerPolicy: init.referrerPolicy === undefined ? prior?.referrerPolicy ?? '' : String(init.referrerPolicy),
-        integrity: init.integrity === undefined ? prior?.integrity ?? '' : String(init.integrity) });
+        integrity: init.integrity === undefined ? prior?.integrity ?? '' : String(init.integrity) };
     }
-    get url() { return requestURL(requests.get(this)); }
-    get method() { return requestVerb(requests.get(this)); }
-    get headers() { return requestHeaders(requests.get(this)); }
-    get signal() { return requestSignal(requests.get(this)); }
-    get redirect() { return requests.get(this).redirect; }
-    get credentials() { return requests.get(this).credentials; }
-    get mode() { return requests.get(this).mode; }
-    get cache() { return requests.get(this).cache; }
-    get keepalive() { return requests.get(this).keepalive; }
-    get referrer() { return requests.get(this).referrer; }
-    get referrerPolicy() { return requests.get(this).referrerPolicy; }
-    get integrity() { return requests.get(this).integrity; }
+    get url() { return requestURL(this[kRequest]); }
+    get method() { return requestVerb(this[kRequest]); }
+    get headers() { return requestHeaders(this[kRequest]); }
+    get signal() { return requestSignal(this[kRequest]); }
+    get redirect() { return this[kRequest].redirect ?? 'follow'; }
+    get credentials() { return this[kRequest].credentials ?? 'same-origin'; }
+    get mode() { return this[kRequest].mode ?? 'cors'; }
+    get cache() { return this[kRequest].cache ?? 'default'; }
+    get keepalive() { return this[kRequest].keepalive ?? false; }
+    get referrer() { return this[kRequest].referrer ?? 'about:client'; }
+    get referrerPolicy() { return this[kRequest].referrerPolicy ?? ''; }
+    get integrity() { return this[kRequest].integrity ?? ''; }
     get destination() { return ''; }
     get duplex() { return 'half'; }
     clone() {
       const result = Object.create(Request.prototype);
-      const state = requests.get(this);
+      const state = this[kRequest];
       const clonedHeaders = new Headers(requestHeaders(state));
-      requests.set(result, { ...state, headers: clonedHeaders, serverAbort: undefined,
-        signal: AbortSignal.any([requestSignal(state)]) });
+      result[kRequest] = { ...state, headers: clonedHeaders, serverAbort: undefined,
+        signal: AbortSignal.any([requestSignal(state)]) };
       cloneBody(this, result);
       return result;
     }
@@ -407,45 +417,60 @@
 
   function makeServerRequest(metadata, stream, serverAbort) {
     const request = Object.create(Request.prototype);
-    requests.set(request, { url: undefined, method: undefined, headers: null, metadata, serverAbort,
-      redirect: 'follow', credentials: 'same-origin', mode: 'cors', cache: 'default', keepalive: false,
-      referrer: 'about:client', referrerPolicy: '', integrity: '' });
+    request[kRequest] = { url: undefined, method: undefined, headers: null, metadata, serverAbort };
     if (stream) attach(request, stream, true, serverAbort.signal);
     return request;
   }
 
   class Response extends Body {
-    constructor(body = null, init = {}) {
+    constructor(body = null, init = undefined) {
       super();
-      const status = init.status === undefined ? 200 : Number(init.status) & 0xffff;
+      const status = init === undefined || init.status === undefined ? 200 : Number(init.status) & 0xffff;
       if (status < 200 || status > 599) throw new RangeError('Invalid response status');
-      const statusText = bytestring(init.statusText ?? '');
-      if (/[^\x09\x20-\x7e\x80-\xff]/.test(statusText)) throw new TypeError('Invalid response status text');
-      const responseHeaders = new Headers(init.headers);
+      let statusText = '';
+      if (init !== undefined && init.statusText !== undefined) {
+        statusText = bytestring(init.statusText);
+        if (/[^\x09\x20-\x7e\x80-\xff]/.test(statusText)) throw new TypeError('Invalid response status text');
+      }
+      const responseHeaders = new Headers(init?.headers);
       if (body !== null) {
         if (nullStatus(status)) throw new TypeError('This response status cannot have a body');
-        const [value, type] = typeof body === 'string' ? [body, 'text/plain;charset=UTF-8'] : bodyInit(body);
-        if (value instanceof ReadableStream) attach(this, value, true);
-        else attachBuffered(this, value);
-        if (type && !responseHeaders.has('content-type')) responseHeaders.set('content-type', type);
+        let type;
+        if (typeof body === 'string') {
+          attachBuffered(this, body);
+          type = 'text/plain;charset=UTF-8';
+        } else {
+          const [value, inferred] = bodyInit(body);
+          type = inferred;
+          if (value instanceof ReadableStream) attach(this, value, true);
+          else attachBuffered(this, value);
+        }
+        if (type) {
+          const pairs = responseHeaders[kHeaders].pairs;
+          let hasType = false;
+          for (let i = 0; i < pairs.length; i++) {
+            if (pairs[i][0] === 'content-type') { hasType = true; break; }
+          }
+          if (!hasType) pairs.push(['content-type', type]);
+        }
       } else {
         attach(this, null);
       }
-      responses.set(this, { status, statusText, headers: responseHeaders, type: 'default', url: '', redirected: false });
+      this[kResponse] = { status, statusText, headers: responseHeaders, type: 'default', url: '', redirected: false };
     }
-    get status() { return responses.get(this).status; }
-    get statusText() { return responses.get(this).statusText; }
-    get headers() { return responses.get(this).headers; }
-    get ok() { return this.status >= 200 && this.status <= 299; }
-    get type() { return responses.get(this).type; }
-    get url() { return responses.get(this).url; }
-    get redirected() { return responses.get(this).redirected; }
+    get status() { return this[kResponse].status; }
+    get statusText() { return this[kResponse].statusText; }
+    get headers() { return this[kResponse].headers; }
+    get ok() { const status = this[kResponse].status; return status >= 200 && status <= 299; }
+    get type() { return this[kResponse].type; }
+    get url() { return this[kResponse].url; }
+    get redirected() { return this[kResponse].redirected; }
     clone() {
       const copy = Object.create(Response.prototype);
-      const state = responses.get(this);
+      const state = this[kResponse];
       const cloned = new Headers(state.headers);
-      if (headers.get(state.headers).guard === 'immutable') immutable(cloned);
-      responses.set(copy, { ...state, headers: cloned });
+      if (state.headers[kHeaders].guard === 'immutable') immutable(cloned);
+      copy[kResponse] = { ...state, headers: cloned };
       cloneBody(this, copy);
       return copy;
     }
@@ -498,11 +523,10 @@
     }
   }
   function takeServerBody(response) {
-    const state = bodies.get(response);
+    const state = response[kBody];
     if (state?.buffered === undefined || state.transferred || Object.getPrototypeOf(response) !== Response.prototype
         || Object.hasOwn(response, 'body') || Object.hasOwn(Response.prototype, 'body')
-        || Object.getPrototypeOf(Response.prototype) !== Body.prototype
-        || Object.getOwnPropertyDescriptor(Body.prototype, 'body')?.get !== getBody) return;
+        || Object.getPrototypeOf(Response.prototype) !== Body.prototype) return;
     const buffered = state.buffered;
     state.buffered = emptyBytes;
     state.transferred = true;
@@ -510,7 +534,7 @@
   }
   function networkResponse(status, statusText, pairs, url, redirected, stream, type = 'basic', signal = null) {
     const result = Object.create(Response.prototype);
-    responses.set(result, { status, statusText, headers: immutable(new Headers(pairs)), type, url, redirected });
+    result[kResponse] = { status, statusText, headers: immutable(new Headers(pairs)), type, url, redirected };
     attach(result, stream, true, signal);
     return result;
   }

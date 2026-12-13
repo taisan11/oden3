@@ -19,6 +19,15 @@ fn invoke<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
+    if let Ok(text) = Local::<v8::String>::try_from(args.get(0))
+        && text.is_onebyte()
+    {
+        let view = v8::ValueView::new(scope, text);
+        if let v8::ValueViewData::OneByte(b"serve") = view.data() {
+            drop(view);
+            return crate::builtins::serve::dispatch(scope, args);
+        }
+    }
     let op = string(scope, args.get(0))?;
     let value = args.get(1);
     let result = match op.as_str() {
