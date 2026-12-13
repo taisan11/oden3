@@ -1680,6 +1680,7 @@
     }
     const bound = AsyncResource.bind(callback, 'STREAM_END_OF_STREAM');
     let done = false;
+    let cleanup = () => {};
     const finish = (err) => {
       if (done) return;
       done = true;
@@ -1697,15 +1698,10 @@
 
     if (opts.signal) {
       validateAbortSignal(opts.signal, 'options.signal');
-    }
-
-    let abortDisp = null;
-    if (opts.signal) {
       if (opts.signal.aborted) {
         process.nextTick(finish, makeAbortError(opts.signal.reason));
         return () => {};
       }
-      abortDisp = addAbortListener(opts.signal, () => finish(makeAbortError(opts.signal.reason)));
     }
 
     const errored = (rState && rState.errored) || (wState && wState.errored);
@@ -1723,6 +1719,10 @@
       return () => {};
     }
 
+    const abortDisp = opts.signal
+      ? addAbortListener(opts.signal, () => finish(makeAbortError(opts.signal.reason)))
+      : null;
+
     const onend = () => {
       readableEnded = true;
       if (writableFinished) finish(null);
@@ -1739,7 +1739,7 @@
       else finish(codeError(Error, 'ERR_STREAM_PREMATURE_CLOSE', 'Premature close'));
     };
 
-    const cleanup = () => {
+    cleanup = () => {
       if (abortDisp) abortDisp[Symbol.dispose]();
       stream.removeListener('end', onend);
       stream.removeListener('finish', onfinish);
