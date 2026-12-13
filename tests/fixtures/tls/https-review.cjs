@@ -139,7 +139,9 @@ const { once } = require('node:events');
     await checkResponse(https.get(url, { agent }));
   } else if (mode === 'positional') {
     const agent = new https.Agent();
-    for (const args of [[+url.port, { ...trust, host: '127.0.0.1' }], [+url.port, '127.0.0.1', trust]]) {
+    const config = { ...trust, host: '127.0.0.1' };
+    for (const args of [[{ ...config, port: +url.port }], [+url.port, config],
+      [+url.port, '127.0.0.1', trust], [+url.port, undefined, config], [+url.port, null, config]]) {
       const socket = agent.createConnection(...args);
       await once(socket, 'secureConnect');
       assert.equal(socket.authorized, true);

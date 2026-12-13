@@ -604,12 +604,10 @@
     }
     createConnection(...args) {
       const [port, host, options] = args;
-      const config = typeof port === 'number'
-        ? {
-          ...(typeof host === 'string' ? options : typeof host === 'object' ? host : undefined),
-          port, ...(typeof host === 'string' ? { host } : undefined),
-        }
-        : port;
+      const isObject = (value) => value !== null && typeof value === 'object';
+      const config = { ...(isObject(port) ? port : isObject(host) ? host : options) };
+      if (typeof port === 'number') config.port = port;
+      if (typeof host === 'string') config.host = host;
       return tls.connect(config);
     }
     getName(options = {}) {
