@@ -7,20 +7,16 @@ use crate::{
     host::{byte_array, bytes, string},
     js_string, throw_error,
 };
-use http::{
-    HeaderMap, Method, Response, StatusCode,
-    header::{HeaderName, HeaderValue},
-};
-use http1::{BodyReader, ReadBuffer, RequestHead};
+use http::StatusCode;
+use http1::{BodyReader, ReadBuffer, RequestHead, ResponseFraming, ResponseHeadersMeta};
 use std::{
     collections::{HashMap, VecDeque},
-    io,
+    io::{self, Write},
     net::{SocketAddr, TcpListener},
     sync::{Arc, Mutex as SyncMutex},
 };
 use tokio::{
-    io::AsyncWriteExt,
-    net::tcp::OwnedWriteHalf,
+    net::TcpStream,
     sync::{Mutex, mpsc, oneshot},
     task::JoinSet,
 };
@@ -29,25 +25,44 @@ use v8::{Global, Local, PinScope, Value};
 
 type Settled<'s> = Option<Result<Local<'s, Value>, Local<'s, Value>>>;
 type Chunk = io::Result<Vec<u8>>;
-const REQUEST_BATCH_SIZE: usize = 32;
+const REQUEST_BATCH_SIZE: usize = 64;
+const CHANNEL_CAPACITY: usize = 128;
+const MAX_SAFE_ID: u64 = (1u64 << 53) - 1;
 
 #[derive(Default)]
 pub struct Servers {
     listeners: HashMap<u64, Listener>,
     exchanges: HashMap<u64, Exchange>,
     next: u64,
+    write_buf: Vec<u8>,
 }
 
 impl Servers {
     fn next_id(&mut self) -> u64 {
         loop {
             let id = self.next;
-            self.next = id.wrapping_add(1);
+            self.next = if id == MAX_SAFE_ID { 0 } else { id + 1 };
             if !self.listeners.contains_key(&id) && !self.exchanges.contains_key(&id) {
                 return id;
             }
         }
     }
+}
+
+fn id_value<'s>(scope: &mut PinScope<'s, '_>, id: u64) -> Local<'s, Value> {
+    if id <= u32::MAX as u64 {
+        v8::Integer::new_from_unsigned(scope, id as u32).into()
+    } else {
+        v8::Number::new(scope, id as f64).into()
+    }
+}
+
+fn parse_id(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<u64> {
+    let n = value.number_value(scope)?;
+    if !n.is_finite() || n < 0.0 || n > MAX_SAFE_ID as f64 || n.fract() != 0.0 {
+        return None;
+    }
+    Some(n as u64)
 }
 
 struct Listener {
@@ -73,14 +88,7 @@ struct EventBatch {
 }
 
 impl SocketEvents {
-    async fn recv(&mut self) -> EventBatch {
-        let mut batch = EventBatch::default();
-        tokio::select! {
-            biased;
-            Some(id) = self.closed.recv() => batch.closed.push(id),
-            Some(exchange) = self.incoming.recv() => batch.incoming.push(exchange),
-            else => return batch,
-        }
+    fn drain(&mut self, batch: &mut EventBatch) {
         while batch.closed.len() < REQUEST_BATCH_SIZE {
             let Ok(id) = self.closed.try_recv() else {
                 break;
@@ -93,16 +101,56 @@ impl SocketEvents {
             };
             batch.incoming.push(exchange);
         }
+    }
+
+    fn try_recv(&mut self) -> Option<EventBatch> {
+        let mut batch = EventBatch::default();
+        self.drain(&mut batch);
+        (!batch.incoming.is_empty() || !batch.closed.is_empty()).then_some(batch)
+    }
+
+    async fn recv(&mut self) -> EventBatch {
+        let mut batch = EventBatch::default();
+        tokio::select! {
+            biased;
+            Some(id) = self.closed.recv() => batch.closed.push(id),
+            Some(exchange) = self.incoming.recv() => batch.incoming.push(exchange),
+            else => return batch,
+        }
+        if self.incoming.is_empty() && self.closed.is_empty() {
+            tokio::task::yield_now().await;
+        }
+        self.drain(&mut batch);
         batch
     }
 }
 
+enum ResponseAction {
+    Written {
+        close: bool,
+    },
+    Flush {
+        bytes: Vec<u8>,
+        close: bool,
+    },
+    Stream {
+        head: Vec<u8>,
+        chunks: mpsc::Receiver<Chunk>,
+        framing: ResponseFraming,
+    },
+    Error,
+}
+
 struct Exchange {
-    url: String,
-    method: Method,
-    headers: HeaderMap,
+    metadata: Option<Box<[u8]>>,
+    is_head: bool,
+    http10: bool,
+    keep_alive: bool,
+    unconsumed: bool,
+    stream: Arc<TcpStream>,
+    stop: CancellationToken,
     upload: Option<Arc<Upload>>,
-    head: Option<oneshot::Sender<Response<Download>>>,
+    head: Option<oneshot::Sender<ResponseAction>>,
     download: Option<mpsc::Sender<Chunk>>,
     closed: Arc<SyncMutex<CloseState>>,
     disconnected: CancellationToken,
@@ -131,7 +179,7 @@ impl Drop for CloseGuard {
 struct Upload {
     body: Mutex<UploadBody>,
     input: Option<Arc<Mutex<ReadBuffer>>>,
-    expect: Mutex<Option<Arc<Mutex<OwnedWriteHalf>>>>,
+    expect: Mutex<Option<Arc<TcpStream>>>,
     discard: CancellationToken,
     disconnected: CancellationToken,
 }
@@ -172,12 +220,8 @@ impl Upload {
         }
         {
             let mut expect = self.expect.lock().await;
-            if let Some(writer) = expect.take() {
-                writer
-                    .lock()
-                    .await
-                    .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
-                    .await?;
+            if let Some(stream) = expect.take() {
+                write_all_stream(&stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
             }
         }
         match body.buffered.pop_front() {
@@ -207,108 +251,120 @@ impl Upload {
     }
 }
 
-#[derive(Default)]
-struct Download {
-    buffered: Option<Vec<u8>>,
-    chunks: Option<mpsc::Receiver<Chunk>>,
+async fn write_all_stream(stream: &TcpStream, mut data: &[u8]) -> io::Result<()> {
+    while !data.is_empty() {
+        match stream.try_write(data) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => data = &data[written..],
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                stream.writable().await?;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
-fn empty(status: StatusCode) -> Response<Download> {
-    let mut response = Response::new(Download::default());
-    *response.status_mut() = status;
-    response
-}
-
-async fn write_response(
-    writer: &mut OwnedWriteHalf,
+async fn write_empty(
+    stream: &TcpStream,
     output: &mut Vec<u8>,
-    mut response: Response<Download>,
+    status: StatusCode,
     head_only: bool,
     http10: bool,
     close: bool,
 ) -> io::Result<bool> {
-    let known_length = response.body().chunks.is_none().then(|| {
-        response
-            .body()
-            .buffered
-            .as_ref()
-            .map_or(0, |body| body.len() as u64)
-    });
-    let framing = http1::encode_head(output, &response, head_only, http10, close, known_length)?;
+    let framing = http1::write_empty_response(output, status, head_only, http10, close);
+    write_all_stream(stream, output).await?;
+    Ok(framing.close)
+}
+
+async fn write_stream(
+    stream: &TcpStream,
+    output: &mut Vec<u8>,
+    head: Vec<u8>,
+    mut chunks: mpsc::Receiver<Chunk>,
+    framing: ResponseFraming,
+) -> io::Result<bool> {
+    write_all_stream(stream, &head).await?;
     if !framing.body {
-        writer.write_all(output).await?;
         return Ok(framing.close);
     }
-    if let Some(mut chunks) = response.body_mut().chunks.take() {
-        writer.write_all(output).await?;
-        let mut remaining = framing.length;
-        while remaining != Some(0) {
-            let Some(chunk) = chunks.recv().await else {
-                break;
-            };
-            let chunk = chunk?;
-            if chunk.is_empty() {
-                continue;
-            }
-            if let Some(bytes) = &mut remaining {
-                *bytes = bytes
-                    .checked_sub(chunk.len() as u64)
-                    .ok_or_else(|| io::Error::other("Response exceeds content-length"))?;
-            }
-            output.clear();
-            http1::encode_chunk(output, framing.chunked, &chunk)?;
-            writer.write_all(output).await?;
+    let mut remaining = framing.length;
+    while remaining != Some(0) {
+        let Some(chunk) = chunks.recv().await else {
+            break;
+        };
+        let chunk = chunk?;
+        if chunk.is_empty() {
+            continue;
         }
-        if remaining.is_some_and(|bytes| bytes != 0) {
-            return Err(io::Error::other("Response did not reach content-length"));
+        if let Some(bytes) = &mut remaining {
+            *bytes = bytes
+                .checked_sub(chunk.len() as u64)
+                .ok_or_else(|| io::Error::other("Response exceeds content-length"))?;
         }
-        if framing.chunked {
-            writer.write_all(b"0\r\n\r\n").await?;
-        }
-    } else {
-        let body = response.body_mut().buffered.take().unwrap_or_default();
-        if framing
-            .length
-            .is_some_and(|length| length != body.len() as u64)
-        {
-            return Err(io::Error::other(
-                "Response body does not match content-length",
-            ));
-        }
-        if !body.is_empty() {
-            http1::encode_chunk(output, framing.chunked, &body)?;
-        }
-        if framing.chunked {
-            output.extend_from_slice(b"0\r\n\r\n");
-        }
-        writer.write_all(output).await?;
+        output.clear();
+        http1::encode_chunk(output, framing.chunked, &chunk)?;
+        write_all_stream(stream, output).await?;
+    }
+    if remaining.is_some_and(|bytes| bytes != 0) {
+        return Err(io::Error::other("Response did not reach content-length"));
+    }
+    if framing.chunked {
+        write_all_stream(stream, b"0\r\n\r\n").await?;
     }
     Ok(framing.close)
 }
 
+enum ConnectionInput {
+    Direct(ReadBuffer),
+    Shared(Arc<Mutex<ReadBuffer>>),
+}
+
+impl ConnectionInput {
+    fn try_head(&mut self, address: SocketAddr) -> io::Result<Option<Option<RequestHead>>> {
+        match self {
+            Self::Direct(buf) => buf.try_head(address),
+            Self::Shared(_) => Ok(None),
+        }
+    }
+
+    async fn head(&mut self, address: SocketAddr) -> io::Result<Option<RequestHead>> {
+        match self {
+            Self::Direct(buf) => buf.head(address).await,
+            Self::Shared(buf) => buf.lock().await.head(address).await,
+        }
+    }
+}
+
 async fn serve_http1(
-    read: tokio::net::tcp::OwnedReadHalf,
-    write: OwnedWriteHalf,
+    stream: Arc<TcpStream>,
     address: SocketAddr,
     stop: &CancellationToken,
     feed: &SocketFeed,
     disconnected: &CancellationToken,
     read_eof: &CancellationToken,
 ) -> io::Result<()> {
-    let input = Arc::new(Mutex::new(ReadBuffer::new(read)));
-    let writer = Arc::new(Mutex::new(write));
-    let mut output = Vec::with_capacity(1024);
+    let mut input = ConnectionInput::Direct(ReadBuffer::new(stream.clone()));
+    let mut output = Vec::new();
     loop {
-        let request = async { input.lock().await.head(address).await };
-        let request = tokio::select! {
-            biased;
-            _ = stop.cancelled() => return Ok(()),
-            result = tokio::time::timeout(std::time::Duration::from_secs(30), request) => result,
+        if stop.is_cancelled() {
+            return Ok(());
+        }
+        let request = match input.try_head(address) {
+            Ok(Some(head)) => Ok(Ok(head)),
+            Ok(None) => tokio::select! {
+                biased;
+                _ = stop.cancelled() => return Ok(()),
+                result = tokio::time::timeout(std::time::Duration::from_secs(30), input.head(address)) => result,
+            },
+            Err(error) => Ok(Err(error)),
         };
         let RequestHead {
-            method,
-            url,
-            headers,
+            metadata,
+            is_connect,
+            is_head,
+            allows_body,
             framing,
             expect_continue,
             keep_alive,
@@ -322,10 +378,10 @@ async fn serve_http1(
                     io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof
                 ) =>
             {
-                write_response(
-                    &mut *writer.lock().await,
+                write_empty(
+                    &stream,
                     &mut output,
-                    empty(StatusCode::BAD_REQUEST),
+                    StatusCode::BAD_REQUEST,
                     false,
                     false,
                     true,
@@ -336,11 +392,11 @@ async fn serve_http1(
             Ok(Err(error)) => return Err(error),
             Err(_) => return Ok(()),
         };
-        if method == Method::CONNECT {
-            write_response(
-                &mut *writer.lock().await,
+        if is_connect {
+            write_empty(
+                &stream,
                 &mut output,
-                empty(StatusCode::NOT_IMPLEMENTED),
+                StatusCode::NOT_IMPLEMENTED,
                 false,
                 http10,
                 true,
@@ -348,21 +404,27 @@ async fn serve_http1(
             .await?;
             return Ok(());
         }
-        let head_only = method == Method::HEAD;
-        let upload =
-            (!matches!(method, Method::GET | Method::HEAD) && !framing.is_empty()).then(|| {
-                Arc::new(Upload {
-                    body: Mutex::new(UploadBody {
-                        decoder: BodyReader::new(framing),
-                        buffered: VecDeque::new(),
-                        error: None,
-                    }),
-                    input: Some(input.clone()),
-                    expect: Mutex::new(expect_continue.then(|| writer.clone())),
-                    discard: CancellationToken::new(),
-                    disconnected: disconnected.clone(),
-                })
-            });
+        let upload = (allows_body && !framing.is_empty()).then(|| {
+            let shared = match std::mem::replace(
+                &mut input,
+                ConnectionInput::Direct(ReadBuffer::new(stream.clone())),
+            ) {
+                ConnectionInput::Direct(buf) => Arc::new(Mutex::new(buf)),
+                ConnectionInput::Shared(buf) => buf,
+            };
+            input = ConnectionInput::Shared(shared.clone());
+            Arc::new(Upload {
+                body: Mutex::new(UploadBody {
+                    decoder: BodyReader::new(framing),
+                    buffered: VecDeque::new(),
+                    error: None,
+                }),
+                input: Some(shared),
+                expect: Mutex::new(expect_continue.then(|| stream.clone())),
+                discard: CancellationToken::new(),
+                disconnected: disconnected.clone(),
+            })
+        });
         let (head, response) = oneshot::channel();
         let closed = Arc::new(SyncMutex::new(CloseState::Pending));
         let guard = CloseGuard {
@@ -370,9 +432,13 @@ async fn serve_http1(
             closed: feed.closed.clone(),
         };
         let exchange = Exchange {
-            url,
-            method,
-            headers,
+            metadata: Some(metadata),
+            is_head,
+            http10,
+            keep_alive,
+            unconsumed: !framing.is_empty() && upload.is_none(),
+            stream: stream.clone(),
+            stop: stop.clone(),
             upload: upload.clone(),
             head: Some(head),
             download: None,
@@ -383,34 +449,52 @@ async fn serve_http1(
             if feed.incoming.send(exchange).await.is_err() {
                 return Ok(true);
             }
-            let response = response
-                .await
-                .unwrap_or_else(|_| empty(StatusCode::INTERNAL_SERVER_ERROR));
+            let action = match response.await {
+                Ok(action) => action,
+                Err(_) => {
+                    if let Some(upload) = &upload {
+                        upload.expect.lock().await.take();
+                    }
+                    let unconsumed = !framing.is_empty()
+                        && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+                    return write_empty(
+                        &stream,
+                        &mut output,
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        is_head,
+                        http10,
+                        !keep_alive || stop.is_cancelled() || unconsumed,
+                    )
+                    .await;
+                }
+            };
             if let Some(upload) = &upload {
                 upload.expect.lock().await.take();
             }
-            let unconsumed = !framing.is_empty()
-                && (upload.is_none()
-                    || response.body().chunks.is_none()
-                        && !upload.as_ref().is_some_and(|upload| upload.is_complete()));
-            write_response(
-                &mut *writer.lock().await,
-                &mut output,
-                response,
-                head_only,
-                http10,
-                !keep_alive || stop.is_cancelled() || unconsumed,
-            )
-            .await
+            match action {
+                ResponseAction::Written { close } => Ok(close),
+                ResponseAction::Flush { bytes, close } => {
+                    write_all_stream(&stream, &bytes).await?;
+                    Ok(close)
+                }
+                ResponseAction::Stream {
+                    head,
+                    chunks,
+                    framing,
+                } => write_stream(&stream, &mut output, head, chunks, framing).await,
+                ResponseAction::Error => Err(io::Error::other("Response failed")),
+            }
         };
-        let watch_upload = async {
-            if let Some(upload) = &upload {
+        let result = if let Some(upload) = &upload {
+            let watch_upload = async {
                 read_eof.cancelled().await;
                 upload.complete_at_eof().await;
-            }
-            std::future::pending::<io::Result<bool>>().await
+                std::future::pending::<io::Result<bool>>().await
+            };
+            tokio::select! { result = serve => result, result = watch_upload => result }
+        } else {
+            serve.await
         };
-        let result = tokio::select! { result = serve => result, result = watch_upload => result };
         let unconsumed =
             !framing.is_empty() && !upload.as_ref().is_some_and(|upload| upload.is_complete());
         if result.is_err() {
@@ -423,9 +507,8 @@ async fn serve_http1(
         if result? || unconsumed {
             return Ok(());
         }
-        // Keep capacity for ordinary responses, not the largest response on this connection.
         if output.capacity() > 64 * 1024 {
-            output = Vec::with_capacity(1024);
+            output = Vec::new();
         }
     }
 }
@@ -436,11 +519,11 @@ async fn serve_connection(
     stop: CancellationToken,
     feed: SocketFeed,
 ) -> io::Result<()> {
-    let (stream, peer) = TcpTransport::with_peer_monitor(stream)?;
-    let (read, write) = stream.into_split();
+    let (transport, peer) = TcpTransport::with_peer_monitor(stream)?;
+    let stream = Arc::new(transport.into_stream());
     let disconnected = CancellationToken::new();
     let read_eof = CancellationToken::new();
-    let serve = serve_http1(read, write, address, &stop, &feed, &disconnected, &read_eof);
+    let serve = serve_http1(stream, address, &stop, &feed, &disconnected, &read_eof);
     let watch = async {
         if peer.wait_for_error(read_eof.clone()).await.is_err() {
             std::future::pending::<()>().await;
@@ -490,34 +573,16 @@ fn finish_listener<'s>(scope: &mut PinScope<'s, '_>, result: io::Result<()>) -> 
     })
 }
 
-fn request_info<'s>(
+fn push_request_info<'s>(
     scope: &mut PinScope<'s, '_>,
-    exchange: Exchange,
+    mut exchange: Exchange,
     closed: &mut Vec<u64>,
-) -> Option<Local<'s, Value>> {
-    let method = exchange.method.as_str();
-    let capacity = method.len()
-        + exchange.url.len()
-        + 2
-        + exchange
-            .headers
-            .iter()
-            .map(|(name, value)| name.as_str().len() + value.len() + 2)
-            .sum::<usize>();
-    let mut metadata = Vec::with_capacity(capacity);
-    metadata.extend_from_slice(method.as_bytes());
-    metadata.push(0);
-    metadata.extend_from_slice(exchange.url.as_bytes());
-    metadata.push(0);
-    for (name, value) in &exchange.headers {
-        metadata.extend_from_slice(name.as_str().as_bytes());
-        metadata.push(0);
-        metadata.extend_from_slice(value.as_bytes());
-        metadata.push(0);
-    }
-    let metadata = v8::String::new_external_onebyte(scope, metadata.into_boxed_slice())?.into();
-    let flags =
-        u32::from(exchange.upload.is_some()) | (u32::from(exchange.method == Method::HEAD) << 1);
+    out: &mut Vec<Local<'s, Value>>,
+) -> Option<()> {
+    let metadata_bytes = exchange.metadata.take().unwrap_or_default();
+    let metadata =
+        v8::String::new_from_one_byte(scope, &metadata_bytes, v8::NewStringType::Normal)?.into();
+    let flags = u32::from(exchange.upload.is_some()) | (u32::from(exchange.is_head) << 1);
     let flags = v8::Integer::new_from_unsigned(scope, flags).into();
     let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
     let id = servers.next_id();
@@ -530,8 +595,10 @@ fn request_info<'s>(
         }
     }
     servers.exchanges.insert(id, exchange);
-    let id = v8::BigInt::new_from_u64(scope, id).into();
-    Some(v8::Array::new_with_elements(scope, &[id, metadata, flags]).into())
+    out.push(id_value(scope, id));
+    out.push(metadata);
+    out.push(flags);
+    Some(())
 }
 
 fn finish_events<'s>(
@@ -546,18 +613,21 @@ fn finish_events<'s>(
             .remove(&id);
         return Some(Ok(v8::null(scope).into()));
     }
-    let requests = batch
-        .incoming
-        .into_iter()
-        .map(|exchange| request_info(scope, exchange, &mut batch.closed))
-        .collect::<Option<Vec<_>>>()?;
-    let closed = batch
-        .closed
-        .into_iter()
-        .map(|id| close_info(scope, id))
-        .collect::<Option<Vec<_>>>()?;
+    let mut requests = Vec::with_capacity(batch.incoming.len() * 3);
+    for exchange in batch.incoming {
+        push_request_info(scope, exchange, &mut batch.closed, &mut requests)?;
+    }
     let requests = v8::Array::new_with_elements(scope, &requests).into();
-    let closed = v8::Array::new_with_elements(scope, &closed).into();
+    let closed: Local<'s, Value> = if batch.closed.is_empty() {
+        v8::null(scope).into()
+    } else {
+        let closed = batch
+            .closed
+            .into_iter()
+            .map(|id| close_info(scope, id))
+            .collect::<Option<Vec<_>>>()?;
+        v8::Array::new_with_elements(scope, &closed).into()
+    };
     Some(Ok(
         v8::Array::new_with_elements(scope, &[requests, closed]).into()
     ))
@@ -573,7 +643,7 @@ fn close_info<'s>(scope: &mut PinScope<'s, '_>, id: u64) -> Option<Local<'s, Val
     if let Some(upload) = exchange.upload {
         upload.discard();
     }
-    let id = v8::BigInt::new_from_u64(scope, id).into();
+    let id = id_value(scope, id);
     let disconnected = v8::Boolean::new(scope, disconnected).into();
     Some(v8::Array::new_with_elements(scope, &[id, disconnected]).into())
 }
@@ -616,7 +686,7 @@ fn start<'s>(
     let runtime = scope.get_slot_mut::<Runtime>()?;
     let id = runtime.servers.next_id();
     let stop = CancellationToken::new();
-    let (incoming, incoming_rx) = mpsc::channel(REQUEST_BATCH_SIZE);
+    let (incoming, incoming_rx) = mpsc::channel(CHANNEL_CAPACITY);
     let (closed, closed_rx) = mpsc::unbounded_channel();
     runtime.servers.listeners.insert(
         id,
@@ -633,9 +703,68 @@ fn start<'s>(
         listen(listener, address, stop, SocketFeed { incoming, closed }),
         finish_listener,
     );
-    let id = v8::BigInt::new_from_u64(scope, id).into();
+    let id = id_value(scope, id);
     let port = v8::Integer::new_from_unsigned(scope, address.port().into()).into();
     Some(v8::Array::new_with_elements(scope, &[id, port, promise]).into())
+}
+
+fn encode_js_headers(
+    scope: &mut PinScope<'_, '_>,
+    pairs: Local<v8::Array>,
+    output: &mut Vec<u8>,
+) -> Option<Result<ResponseHeadersMeta, &'static str>> {
+    let mut meta = ResponseHeadersMeta::default();
+    let len = pairs.length();
+    for index in 0..len {
+        let pair = Local::<v8::Array>::try_from(pairs.get_index(scope, index)?).ok()?;
+        let name_val = pair.get_index(scope, 0)?;
+        let value_val = pair.get_index(scope, 1)?;
+        let name_str = name_val.to_string(scope)?;
+        let name_owned;
+        let name_bytes: &[u8] = if name_str.is_onebyte() {
+            let view = v8::ValueView::new(scope, name_str);
+            match view.data() {
+                v8::ValueViewData::OneByte(data) => {
+                    if let Ok(val_str) = Local::<v8::String>::try_from(value_val)
+                        && val_str.is_onebyte()
+                    {
+                        let val_view = v8::ValueView::new(scope, val_str);
+                        if let v8::ValueViewData::OneByte(val_data) = val_view.data() {
+                            if meta.record_header(output, data, val_data).is_err() {
+                                return Some(Err("Invalid HTTP response header"));
+                            }
+                            continue;
+                        }
+                    }
+                    name_owned = data.to_vec();
+                    &name_owned
+                }
+                v8::ValueViewData::TwoByte(_) => {
+                    name_owned = name_str.to_rust_string_lossy(scope).into_bytes();
+                    &name_owned
+                }
+            }
+        } else {
+            name_owned = name_str.to_rust_string_lossy(scope).into_bytes();
+            &name_owned
+        };
+        let value_owned: Vec<u8> = if let Ok(text) = Local::<v8::String>::try_from(value_val) {
+            let view = v8::ValueView::new(scope, text);
+            match view.data() {
+                v8::ValueViewData::OneByte(data) => data.to_vec(),
+                v8::ValueViewData::TwoByte(data) => data.iter().map(|&unit| unit as u8).collect(),
+            }
+        } else {
+            bytes(scope, value_val)?
+        };
+        if meta
+            .record_header(output, name_bytes, &value_owned)
+            .is_err()
+        {
+            return Some(Err("Invalid HTTP response header"));
+        }
+    }
+    Some(Ok(meta))
 }
 
 fn respond<'s>(
@@ -645,107 +774,300 @@ fn respond<'s>(
 ) -> Option<Local<'s, Value>> {
     let status = StatusCode::from_u16(args.get(3).uint32_value(scope)? as u16).ok()?;
     let pairs = Local::<v8::Array>::try_from(args.get(4)).ok()?;
-    let mut response = empty(status);
-    for index in 0..pairs.length() {
-        let pair = Local::<v8::Array>::try_from(pairs.get_index(scope, index)?).ok()?;
-        let name = pair.get_index(scope, 0)?;
-        let value = pair.get_index(scope, 1)?;
-        let name = HeaderName::from_bytes(string(scope, name)?.as_bytes()).ok()?;
-        let value = if let Ok(text) = Local::<v8::String>::try_from(value) {
+    let body = args.get(5);
+    let is_stream = body.is_true();
+
+    let (is_head, http10, keep_alive, unconsumed, has_upload, stopped) = {
+        let servers = &scope.get_slot::<Runtime>()?.servers;
+        let Some(exchange) = servers.exchanges.get(&id) else {
+            return Some(v8::Integer::new(scope, 0).into());
+        };
+        if exchange.head.as_ref().is_none_or(|head| head.is_closed())
+            || exchange.disconnected.is_cancelled()
+        {
+            return Some(v8::Integer::new(scope, 0).into());
+        }
+        let unconsumed = exchange.unconsumed
+            || (!is_stream && exchange.upload.as_ref().is_some_and(|u| !u.is_complete()));
+        (
+            exchange.is_head,
+            exchange.http10,
+            exchange.keep_alive,
+            unconsumed,
+            exchange.upload.is_some(),
+            exchange.stop.is_cancelled(),
+        )
+    };
+
+    let mut write_buf = std::mem::take(&mut scope.get_slot_mut::<Runtime>()?.servers.write_buf);
+    if write_buf.capacity() < 1024 {
+        write_buf.reserve(1024 - write_buf.capacity());
+    }
+    http1::write_status_line(&mut write_buf, status, http10);
+    let meta = match encode_js_headers(scope, pairs, &mut write_buf)? {
+        Ok(meta) => meta,
+        Err(message) => {
+            scope.get_slot_mut::<Runtime>()?.servers.write_buf = write_buf;
+            return Some(throw_error(scope, message));
+        }
+    };
+
+    let mut owned_body: Option<Vec<u8>> = None;
+    let known_length = if is_stream {
+        None
+    } else if let Ok(view) = Local::<v8::Uint8Array>::try_from(body) {
+        Some(view.byte_length() as u64)
+    } else if let Ok(text) = Local::<v8::String>::try_from(body) {
+        if text.is_onebyte() {
             let view = v8::ValueView::new(scope, text);
-            match view.data() {
-                v8::ValueViewData::OneByte(data) => HeaderValue::from_bytes(data),
-                v8::ValueViewData::TwoByte(data) => {
-                    let data: Vec<_> = data.iter().map(|&unit| unit as u8).collect();
-                    HeaderValue::from_bytes(&data)
+            if let v8::ValueViewData::OneByte(data) = view.data()
+                && data.is_ascii()
+            {
+                Some(data.len() as u64)
+            } else {
+                drop(view);
+                let data = text.to_rust_string_lossy(scope).into_bytes();
+                let len = data.len() as u64;
+                owned_body = Some(data);
+                Some(len)
+            }
+        } else {
+            let data = text.to_rust_string_lossy(scope).into_bytes();
+            let len = data.len() as u64;
+            owned_body = Some(data);
+            Some(len)
+        }
+    } else {
+        Some(0)
+    };
+
+    let base_close = !keep_alive || stopped || unconsumed;
+    let framing = http1::finish_head(
+        &mut write_buf,
+        status,
+        is_head,
+        http10,
+        base_close,
+        known_length,
+        meta,
+    );
+
+    if !is_stream {
+        let body_len = known_length.unwrap_or(0);
+        if framing.body && framing.length.is_some_and(|l| l != body_len) {
+            let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
+            servers.write_buf = write_buf;
+            if let Some(exchange) = servers.exchanges.get_mut(&id)
+                && let Some(head) = exchange.head.take()
+            {
+                let _ = head.send(ResponseAction::Error);
+            }
+            return Some(v8::Integer::new(scope, 0).into());
+        }
+        if framing.body {
+            if framing.chunked && body_len > 0 {
+                let _ = write!(&mut write_buf, "{body_len:x}\r\n");
+            }
+            if let Some(data) = owned_body {
+                write_buf.extend_from_slice(&data);
+            } else if let Ok(view) = Local::<v8::Uint8Array>::try_from(body) {
+                let start = write_buf.len();
+                write_buf.resize(start + view.byte_length(), 0);
+                view.copy_contents(&mut write_buf[start..]);
+            } else if let Ok(text) = Local::<v8::String>::try_from(body) {
+                let view = v8::ValueView::new(scope, text);
+                if let v8::ValueViewData::OneByte(data) = view.data() {
+                    write_buf.extend_from_slice(data);
+                }
+            }
+            if framing.chunked {
+                if body_len > 0 {
+                    write_buf.extend_from_slice(b"\r\n");
+                }
+                write_buf.extend_from_slice(b"0\r\n\r\n");
+            }
+        }
+    }
+
+    let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
+    let status_code = if let Some(exchange) = servers.exchanges.get_mut(&id)
+        && let Some(head) = exchange.head.take()
+    {
+        if is_stream {
+            let (send, recv) = mpsc::channel(1);
+            exchange.download = Some(send);
+            let sent = head
+                .send(ResponseAction::Stream {
+                    head: write_buf.clone(),
+                    chunks: recv,
+                    framing,
+                })
+                .is_ok();
+            i32::from(sent)
+        } else if !has_upload {
+            match exchange.stream.try_write(&write_buf) {
+                Ok(written) if written == write_buf.len() => {
+                    let sent = head
+                        .send(ResponseAction::Written {
+                            close: framing.close,
+                        })
+                        .is_ok();
+                    if sent {
+                        *exchange.closed.lock().unwrap() = CloseState::Closed;
+                        servers.exchanges.remove(&id);
+                        2
+                    } else {
+                        0
+                    }
+                }
+                Ok(written) => {
+                    let sent = head
+                        .send(ResponseAction::Flush {
+                            bytes: write_buf[written..].to_vec(),
+                            close: framing.close,
+                        })
+                        .is_ok();
+                    i32::from(sent)
+                }
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    let sent = head
+                        .send(ResponseAction::Flush {
+                            bytes: write_buf.clone(),
+                            close: framing.close,
+                        })
+                        .is_ok();
+                    i32::from(sent)
+                }
+                Err(_) => {
+                    exchange.disconnected.cancel();
+                    let _ = head.send(ResponseAction::Error);
+                    0
                 }
             }
         } else {
-            HeaderValue::from_bytes(&bytes(scope, value)?)
-        };
-        let Ok(value) = value else {
-            return Some(throw_error(scope, "Invalid HTTP response header"));
-        };
-        response.headers_mut().append(name, value);
-    }
-    let body = args.get(5);
-    if body.is_uint8_array() || body.is_string() {
-        response.body_mut().buffered = Some(bytes(scope, body)?);
-    }
-    let runtime = scope.get_slot_mut::<Runtime>()?;
-    let mut sent = false;
-    if let Some(exchange) = runtime.servers.exchanges.get_mut(&id)
-        && let Some(head) = exchange.head.take()
-    {
-        if body.is_true() {
-            let (send, recv) = mpsc::channel(1);
-            exchange.download = Some(send);
-            response.body_mut().chunks = Some(recv);
+            let sent = head
+                .send(ResponseAction::Flush {
+                    bytes: write_buf.clone(),
+                    close: framing.close,
+                })
+                .is_ok();
+            i32::from(sent)
         }
-        sent = head.send(response).is_ok();
+    } else {
+        0
+    };
+
+    if write_buf.capacity() > 64 * 1024 {
+        servers.write_buf = Vec::with_capacity(1024);
+    } else {
+        servers.write_buf = write_buf;
     }
-    Some(v8::Boolean::new(scope, sent).into())
+    Some(v8::Integer::new(scope, status_code).into())
+}
+
+enum ServeOp {
+    Start,
+    Fulfilled,
+    Respond,
+    Stop,
+    Discard,
+    Next,
+    Read,
+    Write,
+    Error,
+}
+
+fn parse_op(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<ServeOp> {
+    let text = Local::<v8::String>::try_from(value).ok()?;
+    let view = v8::ValueView::new(scope, text);
+    let v8::ValueViewData::OneByte(bytes) = view.data() else {
+        return None;
+    };
+    Some(match bytes {
+        b"respond" => ServeOp::Respond,
+        b"next" => ServeOp::Next,
+        b"fulfilled" => ServeOp::Fulfilled,
+        b"read" => ServeOp::Read,
+        b"write" => ServeOp::Write,
+        b"discard" => ServeOp::Discard,
+        b"error" => ServeOp::Error,
+        b"stop" => ServeOp::Stop,
+        b"start" => ServeOp::Start,
+        _ => return None,
+    })
 }
 
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
 ) -> Option<Local<'s, Value>> {
-    let op = string(scope, args.get(1))?;
-    if op == "start" {
-        return start(scope, args);
-    }
-    if op == "fulfilled" {
-        let value = args.get(2);
-        if let Ok(promise) = Local::<v8::Promise>::try_from(value)
-            && promise.state() == v8::PromiseState::Fulfilled
-        {
-            return Some(promise.result(scope));
+    let op = parse_op(scope, args.get(1))?;
+    match op {
+        ServeOp::Start => return start(scope, args),
+        ServeOp::Fulfilled => {
+            let value = args.get(2);
+            if let Ok(promise) = Local::<v8::Promise>::try_from(value)
+                && promise.state() == v8::PromiseState::Fulfilled
+            {
+                return Some(promise.result(scope));
+            }
+            return Some(value);
         }
-        return Some(value);
+        _ => {}
     }
-    let (id, exact) = Local::<v8::BigInt>::try_from(args.get(2)).ok()?.u64_value();
-    if !exact {
-        return None;
-    }
-    if op == "respond" {
-        return respond(scope, args, id);
-    }
-    if op == "stop" {
-        let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
-        if let Some(listener) = servers.listeners.get(&id) {
-            listener.stop.cancel();
+    let id = parse_id(scope, args.get(2))?;
+    match op {
+        ServeOp::Respond => return respond(scope, args, id),
+        ServeOp::Stop => {
+            let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
+            if let Some(listener) = servers.listeners.get(&id) {
+                listener.stop.cancel();
+            }
+            return Some(v8::undefined(scope).into());
         }
-        return Some(v8::undefined(scope).into());
-    }
-    if op == "discard" || op == "write" && args.get(3).is_null() {
-        let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
-        if let Some(exchange) = servers.exchanges.get_mut(&id) {
-            if op == "write" {
-                exchange.download = None;
-            } else if let Some(upload) = exchange.upload.take() {
+        ServeOp::Discard => {
+            let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
+            if let Some(exchange) = servers.exchanges.get_mut(&id)
+                && let Some(upload) = exchange.upload.take()
+            {
+                if !upload.is_complete() {
+                    exchange.unconsumed = true;
+                }
                 upload.discard();
             }
+            return Some(v8::undefined(scope).into());
         }
-        return Some(v8::undefined(scope).into());
-    }
-    let resolver = v8::PromiseResolver::new(scope)?;
-    let promise = resolver.get_promise(scope).into();
-    let resolver = Global::new(scope, resolver);
-    let data = if op == "write" {
-        Some(bytes(scope, args.get(3))?)
-    } else {
-        None
-    };
-    let runtime = scope.get_slot_mut::<Runtime>()?;
-    let exchange = runtime.servers.exchanges.get_mut(&id);
-    match op.as_str() {
-        "next" => {
-            let events = runtime
+        ServeOp::Write if args.get(3).is_null() => {
+            let servers = &mut scope.get_slot_mut::<Runtime>()?.servers;
+            if let Some(exchange) = servers.exchanges.get_mut(&id) {
+                exchange.download = None;
+            }
+            return Some(v8::undefined(scope).into());
+        }
+        ServeOp::Next => {
+            let events = scope
+                .get_slot::<Runtime>()?
                 .servers
                 .listeners
                 .get(&id)
                 .map(|listener| listener.events.clone());
+            if let Some(events) = &events
+                && let Ok(mut guard) = events.try_lock()
+                && let Some(batch) = guard.try_recv()
+            {
+                drop(guard);
+                return match finish_events(scope, (id, batch))? {
+                    Ok(value) => Some(value),
+                    Err(err) => {
+                        scope.throw_exception(err);
+                        None
+                    }
+                };
+            }
+            let resolver = v8::PromiseResolver::new(scope)?;
+            let promise = resolver.get_promise(scope).into();
+            let resolver = Global::new(scope, resolver);
+            let runtime = scope.get_slot_mut::<Runtime>()?;
             runtime.io.submit(
                 resolver,
                 async move {
@@ -757,8 +1079,22 @@ pub fn dispatch<'s>(
                 },
                 finish_events,
             );
+            return Some(promise);
         }
-        "read" => {
+        _ => {}
+    }
+    let resolver = v8::PromiseResolver::new(scope)?;
+    let promise = resolver.get_promise(scope).into();
+    let resolver = Global::new(scope, resolver);
+    let data = if matches!(op, ServeOp::Write) {
+        Some(bytes(scope, args.get(3))?)
+    } else {
+        None
+    };
+    let runtime = scope.get_slot_mut::<Runtime>()?;
+    let exchange = runtime.servers.exchanges.get_mut(&id);
+    match op {
+        ServeOp::Read => {
             let upload = exchange.and_then(|exchange| exchange.upload.clone());
             runtime.io.submit(
                 resolver,
@@ -771,7 +1107,7 @@ pub fn dispatch<'s>(
                 finish_upload,
             );
         }
-        "write" => {
+        ServeOp::Write => {
             let data = data?;
             let download = exchange.and_then(|exchange| exchange.download.clone());
             runtime.io.submit(
@@ -785,7 +1121,7 @@ pub fn dispatch<'s>(
                 |scope, sent| Some(Ok(v8::Boolean::new(scope, sent).into())),
             );
         }
-        "error" => {
+        ServeOp::Error => {
             let download = exchange.and_then(|exchange| exchange.download.take());
             runtime.io.submit(
                 resolver,
@@ -799,7 +1135,7 @@ pub fn dispatch<'s>(
                 |scope, ()| Some(Ok(v8::undefined(scope).into())),
             );
         }
-        _ => return None,
+        _ => unreachable!(),
     }
     Some(promise)
 }
@@ -807,8 +1143,8 @@ pub fn dispatch<'s>(
 #[cfg(test)]
 mod tests {
     use super::{
-        Arc, BodyReader, CancellationToken, Listener, Mutex, Servers, SocketEvents, TcpTransport,
-        Upload, UploadBody, mpsc,
+        Arc, BodyReader, CancellationToken, Listener, MAX_SAFE_ID, Mutex, Servers, SocketEvents,
+        TcpTransport, Upload, UploadBody, mpsc,
     };
 
     #[tokio::test]
@@ -864,8 +1200,8 @@ mod tests {
                 events: Arc::new(Mutex::new(SocketEvents { incoming, closed })),
             },
         );
-        servers.next = u64::MAX;
-        assert_eq!(servers.next_id(), u64::MAX);
+        servers.next = MAX_SAFE_ID;
+        assert_eq!(servers.next_id(), MAX_SAFE_ID);
         assert_eq!(servers.next_id(), 1);
     }
 }
