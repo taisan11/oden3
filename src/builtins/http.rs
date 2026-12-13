@@ -275,7 +275,15 @@ fn encode_request_head(
     target: String,
     fields: HeaderFields,
 ) -> Result<Vec<u8>, EncodeError> {
-    let mut request = Request::with_version(Method::new(method)?, target, version)?;
+    let target_offset = method.len() + 1;
+    // The crate classifies any target containing "://" as absolute-form.
+    let origin = target.starts_with('/') && target.contains("://");
+    let (encoded_target, original) = if origin {
+        (target.replace("://", "~//"), Some(target))
+    } else {
+        (target, None)
+    };
+    let mut request = Request::with_version(Method::new(method)?, encoded_target, version)?;
     let mut length = None;
     for (name, value) in fields {
         if name == "Content-Length" {
@@ -285,6 +293,9 @@ fn encode_request_head(
         }
     }
     let mut output = request.encode_headers()?;
+    if let Some(target) = original {
+        output[target_offset..target_offset + target.len()].copy_from_slice(target.as_bytes());
+    }
     // Node validates Content-Length and streams the body separately. The
     // request encoder requires an in-memory body of exactly that length.
     if let Some((name, value)) = length {
@@ -420,7 +431,24 @@ pub fn dispatch<'s>(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_chunk_prefix, decode_head, head_error_code};
+    use super::{decode_chunk_prefix, decode_head, encode_request_head, head_error_code};
+    use shiguredo_http11::HeaderName;
+
+    #[test]
+    fn request_target_can_contain_absolute_urls_in_its_query() {
+        let target = "/?next=https://elsewhere.test/path&other=http://other.test/";
+        let output = encode_request_head(
+            "HTTP/1.1".into(),
+            "GET".into(),
+            target.into(),
+            vec![(HeaderName::from_static(b"Host"), "localhost".into())],
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            format!("GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes()
+        );
+    }
 
     #[test]
     fn node_trailer_opt_in_only_relaxes_the_declaration_requirement() {
