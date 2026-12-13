@@ -96,6 +96,12 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             || text.starts_with("--redirect-warnings=")
         {
             opts.exec_argv.push(text.into_owned());
+        } else if matches!(text.as_ref(), "--title" | "--redirect-warnings") {
+            let Some(value) = args.next() else {
+                return Err(format!("{text} requires an argument"));
+            };
+            opts.exec_argv.push(text.into_owned());
+            opts.exec_argv.push(value.to_string_lossy().into_owned());
         } else if text == "-e" || text == "--eval" {
             let Some(code) = args.next() else {
                 return Err(format!("{text} requires an argument"));

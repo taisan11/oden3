@@ -2212,7 +2212,15 @@
   const nodeVersion = host('processVersion');
   const nodeRelease = 'https://nodejs.org/download/release/v' + nodeVersion + '/node-v' + nodeVersion;
   let warnedProcessAssert = false;
-  const warningFileFlag = execArgv.find((arg) => arg.startsWith('--redirect-warnings='));
+  let warningFileFlag, processTitle;
+  for (let i = 0; i < execArgv.length; i++) {
+    const arg = execArgv[i];
+    if (arg === '--redirect-warnings') warningFileFlag = execArgv[++i];
+    else if (arg.startsWith('--redirect-warnings=')) warningFileFlag = arg.slice('--redirect-warnings='.length);
+    else if (arg === '--title') processTitle = execArgv[++i];
+    else if (arg.startsWith('--title=')) processTitle = arg.slice('--title='.length);
+    else if (['-e', '--eval', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
+  }
   const utilBinding = Object.fromEntries([
     'isAnyArrayBuffer', 'isArrayBuffer', 'isArrayBufferView', 'isAsyncFunction', 'isDataView',
     'isDate', 'isExternal', 'isMap', 'isMapIterator', 'isNativeError', 'isPromise', 'isRegExp',
@@ -2221,7 +2229,7 @@
   const process = Object.assign(createProcess(), {
     argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
-    title: execArgv.find((arg) => arg.startsWith('--title='))?.slice('--title='.length) ?? host('argv0'),
+    title: processTitle ?? host('argv0'),
     version: 'v' + nodeVersion, versions: { node: nodeVersion },
     release: {
       name: 'node', lts: 'Jod',
@@ -2355,7 +2363,7 @@
         if (!process.emit('warning', warning) && !execArgv.includes('--no-warnings')) {
           const text = '(node:' + process.pid + ') ' + (warning.code ? '[' + warning.code + '] ' : '') +
             warning.name + ': ' + warning.message + (warning.detail ? '\n' + warning.detail : '') + '\n';
-          const filename = warningFileFlag?.slice('--redirect-warnings='.length) ?? process.env.NODE_REDIRECT_WARNINGS;
+          const filename = warningFileFlag ?? process.env.NODE_REDIRECT_WARNINGS;
           if (filename) {
             try { fs.appendFileSync(filename, text); return; } catch {}
           }

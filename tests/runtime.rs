@@ -5434,6 +5434,19 @@ fn worker_abort_on_uncaught_flag_does_not_abort_parent() {
 }
 
 #[test]
+fn process_accepts_space_separated_title_and_warning_file() {
+    let f = Fixture::new();
+    f.write("main.js", "console.log(process.title); process.emitWarning('redirected');");
+    let out = f.run(&[
+        "--title", "my title", "--redirect-warnings", "warnings.log", "main.js",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "my title\n");
+    assert!(stderr(&out).is_empty(), "{}", stderr(&out));
+    assert!(fs::read_to_string(f.0.join("warnings.log")).unwrap().contains("Warning: redirected"));
+}
+
+#[test]
 fn process_env_define_property_requires_value() {
     let f = Fixture::new();
     f.check(
