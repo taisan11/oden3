@@ -9,9 +9,10 @@ use crate::{
 };
 use http::StatusCode;
 use http1::{BodyReader, ReadBuffer, RequestHead, ResponseFraming, ResponseHeadersMeta};
+use shiguredo_http11::{Response, encode_chunk};
 use std::{
     collections::{HashMap, VecDeque},
-    io::{self, Write},
+    io,
     net::{SocketAddr, TcpListener},
     sync::{Arc, Mutex as SyncMutex},
 };
@@ -142,7 +143,7 @@ enum ResponseAction {
 }
 
 struct Exchange {
-    metadata: Option<Box<[u8]>>,
+    metadata: Option<Arc<Vec<u8>>>,
     is_head: bool,
     http10: bool,
     keep_alive: bool,
@@ -221,7 +222,9 @@ impl Upload {
         {
             let mut expect = self.expect.lock().await;
             if let Some(stream) = expect.take() {
-                write_all_stream(&stream, b"HTTP/1.1 100 Continue\r\n\r\n").await?;
+                let head = http1::response(StatusCode::CONTINUE, false)?
+                    .encode_headers().map_err(io::Error::other)?;
+                write_all_stream(&stream, &head).await?;
             }
         }
         match body.buffered.pop_front() {
@@ -273,7 +276,7 @@ async fn write_empty(
     http10: bool,
     close: bool,
 ) -> io::Result<bool> {
-    let framing = http1::write_empty_response(output, status, head_only, http10, close);
+    let framing = http1::write_empty_response(output, status, head_only, http10, close)?;
     write_all_stream(stream, output).await?;
     Ok(framing.close)
 }
@@ -303,15 +306,18 @@ async fn write_stream(
                 .checked_sub(chunk.len() as u64)
                 .ok_or_else(|| io::Error::other("Response exceeds content-length"))?;
         }
-        output.clear();
-        http1::encode_chunk(output, framing.chunked, &chunk)?;
-        write_all_stream(stream, output).await?;
+        if framing.chunked {
+            *output = encode_chunk(&chunk);
+            write_all_stream(stream, output).await?;
+        } else {
+            write_all_stream(stream, &chunk).await?;
+        }
     }
     if remaining.is_some_and(|bytes| bytes != 0) {
         return Err(io::Error::other("Response did not reach content-length"));
     }
     if framing.chunked {
-        write_all_stream(stream, b"0\r\n\r\n").await?;
+        write_all_stream(stream, &encode_chunk(&[])).await?;
     }
     Ok(framing.close)
 }
@@ -365,7 +371,7 @@ async fn serve_http1(
             is_connect,
             is_head,
             allows_body,
-            framing,
+            has_body,
             expect_continue,
             keep_alive,
             http10,
@@ -404,7 +410,7 @@ async fn serve_http1(
             .await?;
             return Ok(());
         }
-        let upload = (allows_body && !framing.is_empty()).then(|| {
+        let upload = (allows_body && has_body).then(|| {
             let shared = match std::mem::replace(
                 &mut input,
                 ConnectionInput::Direct(ReadBuffer::new(stream.clone())),
@@ -415,7 +421,7 @@ async fn serve_http1(
             input = ConnectionInput::Shared(shared.clone());
             Arc::new(Upload {
                 body: Mutex::new(UploadBody {
-                    decoder: BodyReader::new(framing),
+                    decoder: BodyReader::Active,
                     buffered: VecDeque::new(),
                     error: None,
                 }),
@@ -436,7 +442,7 @@ async fn serve_http1(
             is_head,
             http10,
             keep_alive,
-            unconsumed: !framing.is_empty() && upload.is_none(),
+            unconsumed: has_body && upload.is_none(),
             stream: stream.clone(),
             stop: stop.clone(),
             upload: upload.clone(),
@@ -455,8 +461,8 @@ async fn serve_http1(
                     if let Some(upload) = &upload {
                         upload.expect.lock().await.take();
                     }
-                    let unconsumed = !framing.is_empty()
-                        && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+                    let unconsumed =
+                        has_body && !upload.as_ref().is_some_and(|upload| upload.is_complete());
                     return write_empty(
                         &stream,
                         &mut output,
@@ -495,8 +501,7 @@ async fn serve_http1(
         } else {
             serve.await
         };
-        let unconsumed =
-            !framing.is_empty() && !upload.as_ref().is_some_and(|upload| upload.is_complete());
+        let unconsumed = has_body && !upload.as_ref().is_some_and(|upload| upload.is_complete());
         if result.is_err() {
             disconnected.cancel();
         }
@@ -711,7 +716,7 @@ fn start<'s>(
 fn encode_js_headers(
     scope: &mut PinScope<'_, '_>,
     pairs: Local<v8::Array>,
-    output: &mut Vec<u8>,
+    response: &mut Response,
 ) -> Option<Result<ResponseHeadersMeta, &'static str>> {
     let mut meta = ResponseHeadersMeta::default();
     let len = pairs.length();
@@ -730,7 +735,7 @@ fn encode_js_headers(
                     {
                         let val_view = v8::ValueView::new(scope, val_str);
                         if let v8::ValueViewData::OneByte(val_data) = val_view.data() {
-                            if meta.record_header(output, data, val_data).is_err() {
+                            if meta.record_header(response, data, val_data).is_err() {
                                 return Some(Err("Invalid HTTP response header"));
                             }
                             continue;
@@ -758,7 +763,7 @@ fn encode_js_headers(
             bytes(scope, value_val)?
         };
         if meta
-            .record_header(output, name_bytes, &value_owned)
+            .record_header(response, name_bytes, &value_owned)
             .is_err()
         {
             return Some(Err("Invalid HTTP response header"));
@@ -799,17 +804,13 @@ fn respond<'s>(
         )
     };
 
-    let mut write_buf = std::mem::take(&mut scope.get_slot_mut::<Runtime>()?.servers.write_buf);
-    if write_buf.capacity() < 1024 {
-        write_buf.reserve(1024 - write_buf.capacity());
-    }
-    http1::write_status_line(&mut write_buf, status, http10);
-    let meta = match encode_js_headers(scope, pairs, &mut write_buf)? {
+    let mut response = match http1::response(status, http10) {
+        Ok(response) => response,
+        Err(error) => return Some(throw_error(scope, &error.to_string())),
+    };
+    let meta = match encode_js_headers(scope, pairs, &mut response)? {
         Ok(meta) => meta,
-        Err(message) => {
-            scope.get_slot_mut::<Runtime>()?.servers.write_buf = write_buf;
-            return Some(throw_error(scope, message));
-        }
+        Err(message) => return Some(throw_error(scope, message)),
     };
 
     let mut owned_body: Option<Vec<u8>> = None;
@@ -842,15 +843,23 @@ fn respond<'s>(
     };
 
     let base_close = !keep_alive || stopped || unconsumed;
-    let framing = http1::finish_head(
+    let mut write_buf = std::mem::take(&mut scope.get_slot_mut::<Runtime>()?.servers.write_buf);
+    let framing = match http1::finish_head(
         &mut write_buf,
+        response,
         status,
         is_head,
         http10,
         base_close,
         known_length,
         meta,
-    );
+    ) {
+        Ok(framing) => framing,
+        Err(error) => {
+            scope.get_slot_mut::<Runtime>()?.servers.write_buf = write_buf;
+            return Some(throw_error(scope, &error.to_string()));
+        }
+    };
 
     if !is_stream {
         let body_len = known_length.unwrap_or(0);
@@ -865,9 +874,7 @@ fn respond<'s>(
             return Some(v8::Integer::new(scope, 0).into());
         }
         if framing.body {
-            if framing.chunked && body_len > 0 {
-                let _ = write!(&mut write_buf, "{body_len:x}\r\n");
-            }
+            let head_len = write_buf.len();
             if let Some(data) = owned_body {
                 write_buf.extend_from_slice(&data);
             } else if let Ok(view) = Local::<v8::Uint8Array>::try_from(body) {
@@ -882,9 +889,10 @@ fn respond<'s>(
             }
             if framing.chunked {
                 if body_len > 0 {
-                    write_buf.extend_from_slice(b"\r\n");
+                    let data = write_buf.split_off(head_len);
+                    write_buf.extend(encode_chunk(&data));
                 }
-                write_buf.extend_from_slice(b"0\r\n\r\n");
+                write_buf.extend(encode_chunk(&[]));
             }
         }
     }

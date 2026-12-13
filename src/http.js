@@ -92,9 +92,9 @@
     has(name) { return this.#entries.has(String(name).toLowerCase()); }
     delete(name) { this.#entries.delete(String(name).toLowerCase()); }
     object() { return Object.fromEntries(Array.from(this.#entries, ([key, [, value]]) => [key, value])); }
-    lines() {
-      return Array.from(this.#entries.values(), ([name, value]) =>
-        [].concat(value).map((value) => name + ': ' + value + '\r\n').join('')).join('');
+    pairs() {
+      return Array.from(this.#entries.values()).flatMap(([name, value]) =>
+        [].concat(value).map((value) => [name, value]));
     }
   }
 
@@ -202,10 +202,7 @@
       try {
         while (!message) {
           let head;
-          try { head = host('http', 'parseHead', pending, request); }
-          catch (cause) {
-            throw error(cause.message.includes('too large') ? 'HPE_HEADER_OVERFLOW' : 'HPE_INVALID_CONSTANT', cause.message);
-          }
+          head = host('http', 'parseHead', pending, request);
           if (!head) break;
           const [used, version, first, second, rawHeaders] = head;
           consume(used);
@@ -366,7 +363,7 @@
         this._length = +length;
       }
       this._chunked = this._hasBody && transfer !== undefined;
-      this._head = Buffer.from(start + headers.lines() + '\r\n', 'latin1');
+      this._head = host('http', 'encodeHead', ...start, headers.pairs());
       this.headersSent = true;
     }
   }
@@ -395,7 +392,7 @@
     }
     writeContinue(callback) {
       this._sent100 = true;
-      this.socket.write('HTTP/1.1 100 Continue\r\n\r\n', callback);
+      this.socket.write(host('http', 'encodeHead', 'HTTP/1.1', 100, 'Continue', []), callback);
     }
     writeHead(status, message, headers) {
       if (this.headersSent) throw error('ERR_HTTP_HEADERS_SENT', 'Cannot write headers after they are sent');
@@ -433,7 +430,7 @@
           if (dateSecond !== second) { dateSecond = second; dateValue = new Date(now).toUTCString(); }
           headers.set('date', dateValue);
         }
-        start = 'HTTP/' + (this.req.httpVersion ?? '1.1') + ' ' + status + ' ' + message + '\r\n';
+        start = ['HTTP/' + (this.req.httpVersion ?? '1.1'), status, message];
       }
       this._frame(start, this.socket, data, final, callback);
     }
@@ -682,7 +679,8 @@
     if (/[^\x21-\xff]/.test(path)) throw error('ERR_UNESCAPED_CHARACTERS', 'Request path contains unescaped characters', TypeError);
     const auth = authority(hostname, port, protocol);
     if (proxy && protocol === 'http:' && method !== 'CONNECT' && !(method === 'OPTIONS' && path === '*')) {
-      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+      const absolute = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(path);
+      if (absolute) {
         const target = URL.parse(path);
         if (!target || target.protocol !== protocol) throw invalid('Absolute-form path must use http: scheme');
         if (target.username || target.password || /^https?:\/\/[^/?#]*@/i.test(path)) throw invalid('Absolute-form path must not contain userinfo');
@@ -694,7 +692,7 @@
       if (headers.has('host') && !matchAuthority(headers.get('host'), protocol, hostname, port)) {
         throw invalid('Host header must match the request authority');
       }
-      headers.set('host', auth);
+      headers.set('host', absolute ? absolute[1] : auth);
     } else if (!headers.has('host') && options.setHost !== false) {
       headers.set('host', auth);
     }
@@ -934,7 +932,7 @@
           headers.set('content-length', this._knownLength);
         }
       }
-      this._storeHead(method + ' ' + path + ' HTTP/1.1\r\n');
+      this._storeHead(['HTTP/1.1', method, path]);
     }
     _send(data, final, callback) {
       this.#connected.then((socket) => {
