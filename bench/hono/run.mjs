@@ -4,7 +4,6 @@ import { createInterface } from 'node:readline';
 import { Readable } from 'node:stream';
 
 const repo = resolve(import.meta.dir, '../..');
-const target = resolve(repo, process.env.CARGO_TARGET_DIR ?? 'target');
 const duration = process.env.DURATION ?? '10s';
 const warmup = process.env.WARMUP ?? '2s';
 const connections = process.env.CONNECTIONS ?? '50';
@@ -19,6 +18,21 @@ async function run(args, capture = false) {
   const output = capture ? await new Response(proc.stdout).text() : '';
   if (await proc.exited !== 0) throw new Error(`${args[0]} exited with status ${proc.exitCode}`);
   return output;
+}
+
+async function buildOden() {
+  const output = await run([
+    'cargo', 'build', '--release', '--locked', '--bin', 'oden3', '--message-format=json,json-render-diagnostics',
+  ], true);
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    const artifact = JSON.parse(line);
+    if (artifact.reason === 'compiler-artifact' && artifact.target.name === 'oden3'
+        && artifact.target.kind.includes('bin') && artifact.executable) {
+      return artifact.executable;
+    }
+  }
+  throw new Error('Cargo did not report an oden3 executable');
 }
 
 async function benchmark(url, time) {
@@ -41,14 +55,14 @@ async function benchmark(url, time) {
 if (!/^[1-9][0-9]*$/.test(connections)) throw new Error('CONNECTIONS must be a positive integer');
 const ohaVersion = (await run(['oha', '--version'], true)).trim();
 console.log(`Bun ${Bun.version} | ${ohaVersion} | HTTP/1.1 | ${connections} connections | ${warmup} warmup | ${duration} measurement`);
-await run(['cargo', 'build', '--release', '--locked', '--target-dir', target]);
+const odenExecutable = await buildOden();
 
 const results = [];
 process.once('SIGINT', () => process.exit(130));
 process.once('SIGTERM', () => process.exit(143));
 for (const [name, executable, entry] of [
   ['Bun.serve', process.execPath, 'bun.mjs'],
-  ['Oden.serve', resolve(target, 'release/oden3'), 'oden.mjs'],
+  ['Oden.serve', odenExecutable, 'oden.mjs'],
 ]) {
   const server = Bun.spawn([executable, resolve(import.meta.dir, entry)], { stdout: 'pipe', stderr: 'inherit' });
   const stop = () => server.kill();
