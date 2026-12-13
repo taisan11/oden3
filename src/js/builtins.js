@@ -2154,9 +2154,9 @@
       }
       const map = types.isMap(a);
       const set = types.isSet(a);
+      if (map !== types.isMap(b) || set !== types.isSet(b)) return false;
       if (map || set) {
-        if (map !== types.isMap(b) || set !== types.isSet(b) ||
-            (partial ? a.size < b.size : a.size !== b.size)) return false;
+        if (partial ? a.size < b.size : a.size !== b.size) return false;
         const unmatched = [...a];
         for (const other of b) {
           const index = unmatched.findIndex((item) => map

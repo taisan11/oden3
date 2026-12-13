@@ -8486,6 +8486,14 @@ fn buffer_inspect_and_assert_compatibility() {
         assert.partialDeepStrictEqual(Uint16Array.of(256, 1, 512), Uint16Array.of(256, 512));
         assert.throws(() => assert.partialDeepStrictEqual([1, 2, 3], [3, 1]), assert.AssertionError);
         assert.notDeepStrictEqual(new Error('x'), new Error('x', { cause: undefined }));
+        for (const Collection of [Map, Set]) {
+          const first = Collection === Map ? [[1, 1]] : [1];
+          const second = Collection === Map ? [[1, 2]] : [2];
+          const proxy = new Proxy(new Collection(first), {});
+          const real = new Collection(second);
+          assert.notDeepStrictEqual(proxy, real);
+          assert.notDeepStrictEqual(real, proxy);
+        }
 
         const bytes = Buffer.from([0, 251, 255]);
         assert.strictEqual(bytes.toString('base64'), 'APv/');
