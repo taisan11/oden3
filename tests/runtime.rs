@@ -5461,6 +5461,19 @@ fn abort_on_uncaught_bypasses_exception_listener() {
 }
 
 #[test]
+fn fork_inherits_exec_argv_when_null() {
+    let f = Fixture::new();
+    f.write("child.js", "console.log(process.execArgv.join(','));");
+    let out = f.run(&[
+        "--no-warnings",
+        "-e",
+        "require('node:child_process').fork('child.js', { execArgv: null });",
+    ]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(stdout(&out), "--no-warnings\n");
+}
+
+#[test]
 fn global_error_listener_can_prevent_abort_on_uncaught() {
     let f = Fixture::new();
     let out = f.run(&[

@@ -244,7 +244,7 @@
         throw new TypeError('fork only supports running an oden3 script directly');
       }
       let execArgv = options.execArgv;
-      if (execArgv === undefined) {
+      if (execArgv === undefined || execArgv === null) {
         execArgv = [];
         const inherited = process.execArgv;
         for (let i = 0; i < inherited.length; i++) {
