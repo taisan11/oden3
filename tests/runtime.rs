@@ -1598,6 +1598,39 @@ fn client_proxy_routing_restores_configuration_and_honors_bypass() {
 }
 
 #[test]
+fn http_proxy_preserves_explicit_default_port_in_target_and_host() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const http = require('node:http');
+        const net = require('node:net');
+        const deadline = setTimeout(() => { throw Error('proxy request did not finish'); }, 3000);
+        const proxy = net.createServer((socket) => {
+          let head = '';
+          socket.on('data', (data) => {
+            head += data;
+            if (!head.includes('\r\n\r\n')) return;
+            assert.match(head, /^GET http:\/\/example.test:80\/ HTTP\/1\.1\r\n/);
+            assert.match(head, /\r\nhost: example\.test:80\r\n/i);
+            socket.end('HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+          });
+        });
+        proxy.listen(0, '127.0.0.1', () => {
+          const agent = new http.Agent({ proxyEnv: { HTTP_PROXY: 'http://127.0.0.1:' + proxy.address().port } });
+          http.get({ hostname: 'example.test', path: 'http://example.test:80/', agent }, (res) => {
+            assert.equal(res.statusCode, 200);
+            res.resume();
+            res.on('end', () => {
+              agent.destroy();
+              proxy.close(() => clearTimeout(deadline));
+            });
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_proxy_reports_aggregate_connection_refusal() {
     Fixture::new().check(
         r#"

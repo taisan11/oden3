@@ -679,7 +679,8 @@
     if (/[^\x21-\xff]/.test(path)) throw error('ERR_UNESCAPED_CHARACTERS', 'Request path contains unescaped characters', TypeError);
     const auth = authority(hostname, port, protocol);
     if (proxy && protocol === 'http:' && method !== 'CONNECT' && !(method === 'OPTIONS' && path === '*')) {
-      if (/^[a-z][a-z0-9+.-]*:\/\//i.test(path)) {
+      const absolute = /^[a-z][a-z0-9+.-]*:\/\/([^/?#]*)/i.exec(path);
+      if (absolute) {
         const target = URL.parse(path);
         if (!target || target.protocol !== protocol) throw invalid('Absolute-form path must use http: scheme');
         if (target.username || target.password || /^https?:\/\/[^/?#]*@/i.test(path)) throw invalid('Absolute-form path must not contain userinfo');
@@ -691,7 +692,7 @@
       if (headers.has('host') && !matchAuthority(headers.get('host'), protocol, hostname, port)) {
         throw invalid('Host header must match the request authority');
       }
-      headers.set('host', auth);
+      headers.set('host', absolute ? absolute[1] : auth);
     } else if (!headers.has('host') && options.setHost !== false) {
       headers.set('host', auth);
     }
