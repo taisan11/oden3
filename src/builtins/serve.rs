@@ -18,7 +18,7 @@ use std::{
     io,
     net::{SocketAddr, TcpListener},
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, Mutex as SyncMutex},
     task::{Context, Poll},
 };
 use tokio::{
@@ -64,8 +64,30 @@ struct Exchange {
     upload: Option<Arc<Upload>>,
     head: Option<oneshot::Sender<Response<Download>>>,
     download: Option<mpsc::Sender<Chunk>>,
-    closed: CancellationToken,
+    closed: Arc<SyncMutex<CloseState>>,
     disconnected: CancellationToken,
+}
+
+#[derive(Default)]
+enum CloseState {
+    #[default]
+    Pending,
+    Waiting(Box<dyn FnOnce() + Send>),
+    Closed,
+}
+
+struct CloseGuard {
+    state: Arc<SyncMutex<CloseState>>,
+    _upload: Option<DropGuard>,
+}
+
+impl Drop for CloseGuard {
+    fn drop(&mut self) {
+        let state = std::mem::replace(&mut *self.state.lock().unwrap(), CloseState::Closed);
+        if let CloseState::Waiting(complete) = state {
+            complete();
+        }
+    }
 }
 
 struct Upload {
@@ -145,7 +167,7 @@ struct Download {
     buffered: Option<Bytes>,
     exact: bool,
     chunks: Option<mpsc::Receiver<Chunk>>,
-    _closed: Option<DropGuard>,
+    _closed: Option<CloseGuard>,
 }
 
 impl Body for Download {
@@ -240,9 +262,11 @@ async fn exchange(
             })
         });
     let (send, recv) = oneshot::channel();
-    let closed = CancellationToken::new();
-    let guard = closed.clone().drop_guard();
-    if let Some(upload) = upload.clone() {
+    let closed = Arc::new(SyncMutex::new(CloseState::Pending));
+    let upload_guard = upload.as_ref().map(|upload| {
+        let upload = upload.clone();
+        let closed = CancellationToken::new();
+        let guard = closed.clone().drop_guard();
         let disconnected = disconnected.clone();
         let closed = closed.clone();
         tokio::spawn(async move {
@@ -255,7 +279,12 @@ async fn exchange(
                 }
             }
         });
-    }
+        guard
+    });
+    let guard = CloseGuard {
+        state: closed.clone(),
+        _upload: upload_guard,
+    };
     let exchange = Exchange {
         url: url.into(),
         method: parts.method,
@@ -453,14 +482,14 @@ fn finish_exchanges<'s>(scope: &mut PinScope<'s, '_>, exchanges: Vec<Exchange>) 
     Some(Ok(v8::Array::new_with_elements(scope, &requests).into()))
 }
 
-fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, (id, disconnected): (u64, bool)) -> Settled<'s> {
-    if let Some(exchange) = scope
+fn finish_closed<'s>(scope: &mut PinScope<'s, '_>, id: u64) -> Settled<'s> {
+    let exchange = scope
         .get_slot_mut::<Runtime>()?
         .servers
         .exchanges
-        .remove(&id)
-        && let Some(upload) = exchange.upload
-    {
+        .remove(&id)?;
+    let disconnected = exchange.disconnected.is_cancelled();
+    if let Some(upload) = exchange.upload {
         upload.discard();
     }
     Some(Ok(v8::Boolean::new(scope, disconnected).into()))
@@ -648,16 +677,13 @@ pub fn dispatch<'s>(
         }
         "closed" => {
             let exchange = exchange?;
-            let closed = exchange.closed.clone();
-            let disconnected = exchange.disconnected.clone();
-            runtime.io.submit(
-                resolver,
-                async move {
-                    closed.cancelled().await;
-                    (id, disconnected.is_cancelled())
-                },
-                finish_closed,
-            );
+            let (_, complete) = runtime.io.defer(resolver, true, finish_closed);
+            let mut state = exchange.closed.lock().unwrap();
+            if matches!(*state, CloseState::Closed) {
+                complete(id);
+            } else {
+                *state = CloseState::Waiting(Box::new(move || complete(id)));
+            }
         }
         "read" => {
             let upload = exchange.and_then(|exchange| exchange.upload.clone());
