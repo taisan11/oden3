@@ -1308,11 +1308,12 @@
       this._family = opts.type === 'udp6' ? 6 : 4;
       this._reuseAddr = Boolean(opts.reuseAddr);
       this._lookup = typeof opts.lookup === 'function' ? opts.lookup : dns.lookup;
-      this._id = host('dgram', 'create', this._family, this._reuseAddr);
+      this._id = host('dgram', 'create', this._family, this._reuseAddr, opts.ipv6Only === true);
       this._bound = false;
       this._closed = false;
       this._connected = false;
       this._remote = null;
+      this._pendingSends = 0;
       this._refed = true;
       this._receiving = false;
       if (typeof listener === 'function') {
@@ -1329,19 +1330,15 @@
           return;
         }
         host('dgram', 'recv', this._id).then(
-          (pkt) => {
-            if (pkt === null || this._closed) {
+          (packets) => {
+            if (packets === null || this._closed) {
               this._receiving = false;
               return;
             }
-            const buf = Buffer.from(pkt.data);
-            const rinfo = {
-              address: pkt.address,
-              family: pkt.family,
-              port: pkt.port,
-              size: pkt.size,
-            };
-            this.emit('message', buf, rinfo);
+            for (const { data, ...rinfo } of packets) {
+              if (this._closed) break;
+              this.emit('message', Buffer.from(data.buffer, data.byteOffset, data.byteLength), rinfo);
+            }
             if (!this._closed) loop();
             else this._receiving = false;
           },
@@ -1465,12 +1462,12 @@
     send(msg, offset, length, port, address, callback) {
       let buf;
       if (Array.isArray(msg)) {
-        buf = Buffer.concat(msg.map((m) => (typeof m === 'string' ? Buffer.from(m) : Buffer.from(m))));
+        buf = Buffer.concat(msg.map((m) => Buffer.isBuffer(m) ? m : Buffer.from(m)));
         callback = port;
         address = length;
         port = offset;
       } else {
-        const raw = typeof msg === 'string' ? Buffer.from(msg) : Buffer.from(msg);
+        const raw = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
         if (typeof offset === 'number' && typeof length === 'number') {
           buf = raw.subarray(offset, offset + length);
         } else {
@@ -1494,41 +1491,58 @@
         else process.nextTick(() => this.emit('error', err));
         return;
       }
+      const complete = (err, size) => {
+        if (typeof callback === 'function') {
+          if (err) callback(err);
+          else callback(null, size);
+        } else if (err) this.emit('error', err);
+      };
+      const submit = (ip) => {
+        if (this._closed) return;
+        const send = host('dgram', 'send', this._id, buf, Number(port) || 0, ip);
+        this._pendingSends++;
+        const done = (err, size) => {
+          try {
+            complete(err, size);
+          } finally {
+            if (--this._pendingSends === 0 && this._closed) this._finishClose();
+          }
+        };
+        send.then((size) => done(null, size), done);
+      };
       try {
         this._ensureBoundSync();
-      } catch (err) {
-        if (typeof callback === 'function') process.nextTick(() => callback(err));
-        else process.nextTick(() => this.emit('error', err));
-        return;
-      }
-      const doSend = (ip) => {
-        if (this._closed) return;
-        host('dgram', 'send', this._id, buf, Number(port) || 0, ip).then(
-          (bytesSent) => {
-            if (typeof callback === 'function') callback(null, bytesSent);
-          },
-          (err) => {
-            if (typeof callback === 'function') callback(err);
-            else this.emit('error', err);
-          },
-        );
-      };
-      if (this._connected && !address && !port) {
-        doSend('');
-      } else {
-        const target = address || (this._family === 6 ? '::1' : '127.0.0.1');
-        if (!isIP(target)) {
-          this._lookup(target, { family: this._family }, (err, ip) => {
-            if (err) {
-              if (typeof callback === 'function') callback(err);
-              else this.emit('error', err);
-              return;
-            }
-            doSend(ip);
-          });
+        if (this._connected && !address && !port) {
+          submit('');
         } else {
-          doSend(target);
+          const target = address || (this._family === 6 ? '::1' : '127.0.0.1');
+          if (isIP(target)) submit(target);
+          else {
+            let settled = false;
+            const onLookup = (err, ip) => {
+              if (settled || this._closed) return;
+              settled = true;
+              if (!err) {
+                try {
+                  submit(ip);
+                  return;
+                } catch (reason) {
+                  err = reason;
+                }
+              }
+              process.nextTick(() => {
+                if (!this._closed) complete(err);
+              });
+            };
+            try {
+              this._lookup(target, { family: this._family }, onLookup);
+            } catch (err) {
+              onLookup(err);
+            }
+          }
         }
+      } catch (err) {
+        process.nextTick(() => complete(err));
       }
     }
 
@@ -1548,12 +1562,16 @@
       if (this._closed) return this;
       this._closed = true;
       if (typeof callback === 'function') this.once('close', callback);
+      if (!this._pendingSends) this._finishClose();
+      return this;
+    }
+
+    _finishClose() {
       if (this._id !== null) {
         host('dgram', 'close', this._id);
         this._id = null;
       }
       process.nextTick(() => this.emit('close'));
-      return this;
     }
 
     ref() {
@@ -1601,6 +1619,7 @@
       if (!multicastAddress) {
         throw Object.assign(new Error('Multicast address must be specified'), { code: 'ERR_MISSING_ARGS' });
       }
+      this._ensureBoundSync();
       host('dgram', 'addMembership', this._id, String(multicastAddress), multicastInterface ?? undefined);
     }
 
@@ -1846,9 +1865,8 @@
       return new TLSServer(options, listener);
     },
     connect: tlsConnect,
+    _supportsClientOptions: (options) => !unsupportedClientOptions.some((name) => options[name] !== undefined),
   };
-
-  builtins.https = { Server: TLSServer, createServer: builtins.tls.createServer };
 
   // --- Fork IPC over localhost TCP ---
   function extractLines(buf, onLine) {

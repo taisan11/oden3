@@ -400,6 +400,10 @@
       if (!this.writableFinished) this.socket.destroy();
       callback(reason);
     }
+    writeContinue(callback) {
+      this._sent100 = true;
+      this.socket.write('HTTP/1.1 100 Continue\r\n\r\n', callback);
+    }
     writeHead(status, message, headers) {
       if (this.headersSent) throw error('ERR_HTTP_HEADERS_SENT', 'Cannot write headers after they are sent');
       if (typeof message !== 'string') { headers = message; message = undefined; }
@@ -427,7 +431,7 @@
           else if (this.req.httpVersion !== '1.0') headers.set('transfer-encoding', 'chunked');
           else this.shouldKeepAlive = false;
         }
-        this.shouldKeepAlive &&= !closes(headers.get('connection'));
+        this.shouldKeepAlive &&= !closes(headers.get('connection')) && (!this._expectContinue || this._sent100);
         if (!this.shouldKeepAlive) headers.set('connection', 'close');
         else if (this.req.httpVersion === '1.0') headers.set('connection', 'keep-alive');
         if (this.sendDate && !headers.has('date')) {
@@ -444,16 +448,16 @@
     _final(callback) { this._send(empty, true, callback); }
   }
 
-  class Server extends net.Server {
+  const httpServer = (Base, secure) => class extends Base {
     #idle = new Set();
     keepAliveTimeout = 5000;
     httpAllowHalfOpen = false;
     constructor(options, listener) {
-      super({ allowHalfOpen: true, noDelay: true });
       if (typeof options === 'function') { listener = options; options = undefined; }
+      super({ ...options, allowHalfOpen: true, noDelay: options?.noDelay ?? true });
       if (options?.keepAliveTimeout !== undefined) this.keepAliveTimeout = options.keepAliveTimeout;
       if (listener) this.on('request', listener);
-      this.on('connection', (socket) => {
+      this.on(secure ? 'secureConnection' : 'connection', (socket) => {
         let idleTimer;
         const leaveIdle = () => {
           this.#idle.delete(socket);
@@ -481,9 +485,11 @@
               return;
             }
             const res = new ServerResponse(req);
+            res._expectContinue = version === '1.1' && /\b100-continue\b/i.test(headers.expect ?? '');
             let leftover;
             const advance = () => {
-              if (!res.writableFinished || leftover === undefined || socket.destroyed) return;
+              if (!res.writableFinished || leftover === undefined || socket.destroyed ||
+                  (res._expectContinue && !res._sent100)) return;
               const pending = leftover;
               leftover = undefined;
               if (!res.shouldKeepAlive || !this.listening ||
@@ -493,12 +499,21 @@
             };
             req.once(bodyComplete, (bytes) => { leftover = bytes; advance(); });
             res.once('finish', () => {
+              if (res._expectContinue && !res._sent100) {
+                socket.end(() => socket.destroy());
+                return;
+              }
               if (req.readableFlowing === null && !req.readableDidRead) req.resume();
               else if (req.readableFlowing === false && !req.listenerCount('readable') &&
                   !req._readableState.pipes.length) discardBody();
               advance();
             });
-            this.emit('request', req, res);
+            if (res._expectContinue && this.listenerCount('checkContinue')) {
+              this.emit('checkContinue', req, res);
+            } else {
+              if (res._expectContinue) res.writeContinue();
+              this.emit('request', req, res);
+            }
             return req;
           }, receiveError, { pending, upgrade: this.listenerCount('upgrade') !== 0 });
         };
@@ -510,7 +525,9 @@
       for (const socket of this.#idle) socket.destroy();
       return this;
     }
-  }
+  };
+  class Server extends httpServer(net.Server, false) {}
+  class HttpsServer extends httpServer(tls.Server, true) {}
 
   class Agent extends builtins.events {
     #active = new Map();
@@ -611,15 +628,17 @@
       return tls.connect(config);
     }
     getName(options = {}) {
-      const { ca, crl, servername, rejectUnauthorized, ALPNProtocols } = { ...options, ...this.options };
+      const { ca, crl, servername, rejectUnauthorized, ALPNProtocols, family, localAddress } = {
+        ...options, ...this.options,
+      };
       const hash = (pem) => pem === undefined ? null :
         [].concat(pem).map((value) => builtins.crypto.hash('sha256', Buffer.from(value)));
       return super.getName(options) + ':' + JSON.stringify([
-        servername, rejectUnauthorized !== false, hash(ca), hash(crl), ALPNProtocols,
+        servername, rejectUnauthorized !== false, hash(ca), hash(crl), ALPNProtocols, family, localAddress,
       ]);
     }
   }
-  const httpsAgent = new HttpsAgent();
+  const httpsAgent = new HttpsAgent({ keepAlive: true });
   function setGlobalProxyFromEnv(env = process.env) {
     const old = globalConfig;
     const next = proxyConfig(env, true);
@@ -763,6 +782,11 @@
           tlsOptions.servername ??= net.isIP(hostname) ? undefined : hostname;
           tlsOptions.ALPNProtocols = ['http/1.1'];
           tlsOptions.path = tlsOptions.socketPath;
+          if (!createConnection && agent.createConnection === HttpsAgent.prototype.createConnection) {
+            for (const key of ['ca', 'crl']) {
+              if (tlsOptions[key] !== undefined) tlsOptions[key] = [].concat(tlsOptions[key]).map((pem) => Buffer.from(pem));
+            }
+          }
         }
         name = (createConnection ? '' : agent.getName(secure ? { ...tlsOptions, hostname } : { hostname, port })) +
           (proxy ? ' via ' + proxy.href : '');
@@ -771,6 +795,9 @@
         resolve(null);
         return;
       }
+      const canPool = !options.lookup && (!secure ||
+        (!createConnection && !tlsOptions.lookup && agent.createConnection === HttpsAgent.prototype.createConnection &&
+          tls._supportsClientOptions(tlsOptions)));
       const failed = (reason) => {
         agent.done(name);
         this.destroy(reason);
@@ -818,7 +845,7 @@
             this.#socket = null;
             socket.removeListener('timeout', onTimeout);
             socket.setTimeout?.(0);
-            if (!secure && agent.keepAlive && !options.lookup && !leftover.length && !socket.readableEnded &&
+            if (!earlyFinal && canPool && agent.keepAlive && !leftover.length && !socket.readableEnded &&
                 this.method !== 'CONNECT' && status !== 101 &&
                 (this.method === 'HEAD' || status === 204 || status === 304 ||
                   headers['content-length'] !== undefined || headers['transfer-encoding'] !== undefined) &&
@@ -868,7 +895,7 @@
       };
       agent.enqueue(name, () => {
         if (this.destroyed) { agent.done(name); resolve(null); return; }
-        const reused = !secure && !options.lookup && agent.take(name);
+        const reused = canPool && agent.take(name);
         const factory = secure && (createConnection || agent.createConnection);
         let socket;
         let settled = false;
@@ -885,7 +912,8 @@
           else pending ??= [reason, socket];
         };
         try {
-          if (!secure) socket = reused || net.connect(connectOptions);
+          if (reused) socket = reused;
+          else if (!secure) socket = net.connect(connectOptions);
           else socket = factory ? factory.call(createConnection ? options : agent, tlsOptions, onConnection) : tls.connect(tlsOptions);
         } catch (reason) {
           connected(reason);
@@ -897,13 +925,13 @@
       });
     }
     #prepareHead() {
-      const { proxy, agent, method, path, protocol, hostname, port } = this.#config;
+      const { proxy, agent, method, path, protocol, hostname, port, createConnection } = this.#config;
       const headers = this.headers;
       if (proxy && protocol === 'http:' && method !== 'CONNECT' && !(method === 'OPTIONS' && path === '*') &&
           (!headers.has('host') || !matchAuthority(headers.get('host'), protocol, hostname, port))) {
         throw invalid('Host header must match the request authority');
       }
-      const connection = protocol === 'http:' && (agent.keepAlive || Number.isFinite(agent.maxSockets)) ? 'keep-alive' : 'close';
+      const connection = !createConnection && (agent.keepAlive || Number.isFinite(agent.maxSockets)) ? 'keep-alive' : 'close';
       if (!headers.has('connection')) headers.set('connection', connection);
       if (proxy) {
         if (!headers.has('proxy-connection')) headers.set('proxy-connection', connection);
@@ -959,7 +987,11 @@
     createServer: (options, listener) => new Server(options, listener),
     setGlobalProxyFromEnv,
   };
-  Object.assign(builtins.https, moduleFor('https:', HttpsAgent, httpsAgent));
+  builtins.https = {
+    ...moduleFor('https:', HttpsAgent, httpsAgent),
+    Server: HttpsServer,
+    createServer: (options, listener) => new HttpsServer(options, listener),
+  };
   builtins.http2 = {
     Http2ServerResponse: class Http2ServerResponse {
       constructor() { throw error('ERR_NOT_IMPLEMENTED', 'HTTP/2 servers are not supported'); }
