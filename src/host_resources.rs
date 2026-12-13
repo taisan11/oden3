@@ -77,6 +77,12 @@ fn memory_info() -> (u64, u64, u64) {
 
 #[cfg(target_os = "macos")]
 fn memory_info() -> (u64, u64, u64) {
+    unsafe extern "C" {
+        fn mach_port_deallocate(
+            task: libc::mach_port_t,
+            name: libc::mach_port_t,
+        ) -> libc::kern_return_t;
+    }
     let mut total = 0u64;
     let mut size = size_of::<u64>();
     unsafe {
@@ -99,6 +105,7 @@ fn memory_info() -> (u64, u64, u64) {
             &mut count,
         )
     };
+    unsafe { mach_port_deallocate(libc::mach_task_self(), mach) };
     let free = if status == 0 {
         let stats = unsafe { stats.assume_init() };
         u64::from(stats.free_count) * unsafe { libc::sysconf(libc::_SC_PAGESIZE) }.max(0) as u64
