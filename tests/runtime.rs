@@ -5461,6 +5461,17 @@ fn abort_on_uncaught_bypasses_exception_listener() {
 }
 
 #[test]
+fn process_options_do_not_consume_following_flags_as_values() {
+    let f = Fixture::new();
+    for flag in ["--title", "--redirect-warnings"] {
+        let out = f.run(&[flag, "--no-warnings", "-e", "console.log('ran')"]);
+        assert!(!out.status.success());
+        assert!(stdout(&out).is_empty());
+        assert!(stderr(&out).contains(&format!("{flag} requires an argument")));
+    }
+}
+
+#[test]
 fn fork_inherits_exec_argv_when_null() {
     let f = Fixture::new();
     f.write("child.js", "console.log(process.execArgv.join(','));");

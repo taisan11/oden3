@@ -97,7 +97,10 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         {
             opts.exec_argv.push(text.into_owned());
         } else if matches!(text.as_ref(), "--title" | "--redirect-warnings") {
-            let Some(value) = args.next() else {
+            let Some(value) = args
+                .next()
+                .filter(|value| !value.as_encoded_bytes().starts_with(b"-"))
+            else {
                 return Err(format!("{text} requires an argument"));
             };
             opts.exec_argv.push(text.into_owned());
@@ -306,10 +309,9 @@ pub(crate) fn run_isolate(
                 eprintln!("{text}");
                 text
             });
-            if scope
-                .get_slot::<Runtime>()
-                .is_some_and(|runtime| runtime.is_main_thread && runtime.abort_on_uncaught_exception)
-            {
+            if scope.get_slot::<Runtime>().is_some_and(|runtime| {
+                runtime.is_main_thread && runtime.abort_on_uncaught_exception
+            }) {
                 abort_uncaught();
             }
             (1, err_msg)
