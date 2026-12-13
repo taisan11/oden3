@@ -8121,6 +8121,12 @@ fn buffer_writes_searches_and_swaps() {
         assert.strictEqual(Object.getPrototypeOf(packet), Packet.prototype);
         assert.strictEqual(packet.toString(), 'hello');
       }
+      class WholePacket extends Buffer { constructor(bytes) { super(bytes); } }
+      const first = WholePacket.from('hello');
+      const second = WholePacket.from('world');
+      assert.strictEqual(first.toString(), 'hello');
+      assert.strictEqual(second.toString(), 'world');
+      assert.notStrictEqual(first.buffer, second.buffer);
       const word = Buffer.from('abba', 'ucs2');
       assert.strictEqual(word.indexOf('bb', 1, 'ucs2'), 2);
       assert.strictEqual(word.lastIndexOf('a', 'ucs2'), 6);

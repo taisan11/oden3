@@ -404,13 +404,13 @@
       'Buffer, ArrayBuffer, or Array or an Array-like Object. Received ' + describeReceived(value)), { code: 'ERR_INVALID_ARG_TYPE' });
   }
   let pool, poolOffset = 0;
-  function pooledBuffer(size, Constructor = Buffer) {
-    if (size === 0 || size >= (Buffer.poolSize >>> 1)) return new Constructor(size);
+  function pooledBuffer(size) {
+    if (size === 0 || size >= (Buffer.poolSize >>> 1)) return new Buffer(size);
     if (!pool || size > pool.byteLength - poolOffset) {
       pool = host('buffer', 'createPool', Buffer.poolSize);
       poolOffset = 0;
     }
-    const buffer = new Constructor(pool, poolOffset, size);
+    const buffer = new Buffer(pool, poolOffset, size);
     poolOffset = Math.ceil((poolOffset + size) / 8) * 8;
     return buffer;
   }
@@ -459,8 +459,10 @@
       if (typeof value === 'string') {
         const encoding = encodingName(typeof encodingOrOffset === 'string' && encodingOrOffset ? encodingOrOffset : 'utf8');
         const bytes = host('buffer', 'encode', value, encoding);
-        if (bytes.length === 0 || bytes.length >= (Buffer.poolSize >>> 1)) return new Constructor(bytes.buffer);
-        const buffer = pooledBuffer(bytes.length, Constructor);
+        if (Constructor !== Buffer || bytes.length === 0 || bytes.length >= (Buffer.poolSize >>> 1)) {
+          return new Constructor(bytes.buffer);
+        }
+        const buffer = pooledBuffer(bytes.length);
         buffer.set(bytes);
         return buffer;
       }
