@@ -1677,7 +1677,7 @@
         config = {
           name: options.servername || options.host || info.remoteAddress,
           sni: Boolean(options.servername),
-          ca: pemList(options.ca), rejectUnauthorized: options.rejectUnauthorized,
+          ca: pemList(options.ca), crl: pemList(options.crl), rejectUnauthorized: options.rejectUnauthorized,
           alpn: alpnProtocols(options.ALPNProtocols),
         };
       } catch (error) {
@@ -1762,7 +1762,7 @@
       }
       options = options || {};
       super({ ...options, noDelay: options.noDelay ?? true });
-      rejectUnsupportedTlsOptions(options, ['pfx', 'SNICallback', 'ALPNCallback', 'minVersion', 'maxVersion']);
+      rejectUnsupportedTlsOptions(options, ['pfx', 'SNICallback', 'ALPNCallback', 'minVersion', 'maxVersion', 'crl']);
       if (options.requestCert) throw new TypeError('TLS client certificate authentication is not supported');
       this._tlsConfig = {
         cert: pemList(options.cert), key: options.key === undefined ? undefined : Buffer.from(options.key),

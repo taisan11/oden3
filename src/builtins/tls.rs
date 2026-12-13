@@ -6,13 +6,17 @@ use crate::{
 use rustls::{
     ClientConfig, RootCertStore, ServerConfig,
     client::{
+        WebPkiServerVerifier,
         danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
         verify_server_cert_signed_by_trust_anchor, verify_server_name,
     },
     crypto::{
         WebPkiSupportedAlgorithms, aws_lc_rs, verify_tls12_signature, verify_tls13_signature,
     },
-    pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime, pem::PemObject},
+    pki_types::{
+        CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName, UnixTime,
+        pem::PemObject,
+    },
     server::{ParsedCertificate, ResolvesServerCertUsingSni},
 };
 use std::{
@@ -81,15 +85,15 @@ fn list(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Result<Vec<Vec<u8>
         .collect()
 }
 
-fn certificates(inputs: Vec<Vec<u8>>) -> Result<Vec<CertificateDer<'static>>, String> {
+fn pem_items<T: PemObject>(inputs: Vec<Vec<u8>>, expected: &str) -> Result<Vec<T>, String> {
     let mut output = Vec::new();
     for input in inputs {
         let start = output.len();
-        for cert in CertificateDer::pem_slice_iter(&input) {
-            output.push(cert.map_err(|err| err.to_string())?);
+        for item in T::pem_slice_iter(&input) {
+            output.push(item.map_err(|err| err.to_string())?);
         }
         if output.len() == start {
-            return Err("Expected a PEM certificate".into());
+            return Err(format!("Expected a PEM {expected}"));
         }
     }
     Ok(output)
@@ -120,7 +124,7 @@ pub(super) fn server_config<'s>(
     let mut config = if cert.is_undefined() && key.is_undefined() {
         builder.with_cert_resolver(Arc::new(ResolvesServerCertUsingSni::new()))
     } else {
-        let certs = certificates(list(scope, cert)?)?;
+        let certs = pem_items(list(scope, cert)?, "certificate")?;
         if key.is_undefined() {
             return Err("A private key is required with the TLS certificate".into());
         }
@@ -137,6 +141,7 @@ pub(super) fn server_config<'s>(
 #[derive(Debug)]
 pub(super) struct VerifyServer {
     roots: Arc<RootCertStore>,
+    with_crls: Option<Arc<WebPkiServerVerifier>>,
     algorithms: WebPkiSupportedAlgorithms,
     failure: std::sync::Mutex<Option<&'static str>>,
 }
@@ -147,19 +152,25 @@ impl ServerCertVerifier for VerifyServer {
         cert: &CertificateDer<'_>,
         chain: &[CertificateDer<'_>],
         name: &ServerName<'_>,
-        _ocsp: &[u8],
+        ocsp: &[u8],
         now: UnixTime,
     ) -> Result<ServerCertVerified, rustls::Error> {
-        let result = ParsedCertificate::try_from(cert).and_then(|cert| {
-            verify_server_cert_signed_by_trust_anchor(
-                &cert,
-                &self.roots,
-                chain,
-                now,
-                self.algorithms.all,
-            )?;
-            verify_server_name(&cert, name)
-        });
+        let result = if let Some(verifier) = &self.with_crls {
+            verifier
+                .verify_server_cert(cert, chain, name, ocsp, now)
+                .map(|_| ())
+        } else {
+            ParsedCertificate::try_from(cert).and_then(|cert| {
+                verify_server_cert_signed_by_trust_anchor(
+                    &cert,
+                    &self.roots,
+                    chain,
+                    now,
+                    self.algorithms.all,
+                )?;
+                verify_server_name(&cert, name)
+            })
+        };
         match result {
             Ok(()) => Ok(ServerCertVerified::assertion()),
             Err(err) => {
@@ -198,6 +209,9 @@ fn tls_code(error: &rustls::Error) -> &'static str {
         rustls::Error::InvalidCertificate(err) => match err {
             NotValidForName | NotValidForNameContext { .. } => "ERR_TLS_CERT_ALTNAME_INVALID",
             UnknownIssuer => "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            Revoked => "CERT_REVOKED",
+            UnknownRevocationStatus => "UNABLE_TO_GET_CRL",
+            ExpiredRevocationList | ExpiredRevocationListContext { .. } => "CRL_HAS_EXPIRED",
             Expired | ExpiredContext { .. } => "CERT_HAS_EXPIRED",
             NotValidYet | NotValidYetContext { .. } => "CERT_NOT_YET_VALID",
             _ => "ERR_TLS_CERT_INVALID",
@@ -233,7 +247,7 @@ impl Handshake {
                 .clone()
         } else {
             let mut roots = RootCertStore::empty();
-            for cert in certificates(list(scope, ca)?)? {
+            for cert in pem_items(list(scope, ca)?, "certificate")? {
                 roots.add(cert).map_err(|err| err.to_string())?;
             }
             Arc::new(roots)
@@ -242,6 +256,24 @@ impl Handshake {
         let servername = crate::host::string(scope, servername).ok_or("Invalid TLS server name")?;
         let name = ServerName::try_from(servername).map_err(|err| err.to_string())?;
         let provider = provider();
+        let crl = property(scope, options, "crl").ok_or("Invalid TLS CRL")?;
+        let with_crls = if crl.is_undefined() {
+            None
+        } else {
+            let crls: Vec<CertificateRevocationListDer<'static>> =
+                pem_items(list(scope, crl)?, "certificate revocation list")?;
+            if crls.is_empty() {
+                None
+            } else {
+                Some(
+                    WebPkiServerVerifier::builder_with_provider(roots.clone(), provider.clone())
+                        .with_crls(crls)
+                        .enforce_revocation_expiration()
+                        .build()
+                        .map_err(|err| err.to_string())?,
+                )
+            }
+        };
         let builder = ClientConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
             .map_err(|err| err.to_string())?;
@@ -249,6 +281,7 @@ impl Handshake {
             if property(scope, options, "rejectUnauthorized").is_some_and(|v| v.is_false()) {
                 let verifier = Arc::new(VerifyServer {
                     roots,
+                    with_crls,
                     algorithms: provider.signature_verification_algorithms,
                     failure: Default::default(),
                 });
@@ -257,6 +290,13 @@ impl Handshake {
                         .dangerous()
                         .with_custom_certificate_verifier(verifier.clone()),
                     Some(verifier),
+                )
+            } else if let Some(verifier) = with_crls {
+                (
+                    builder
+                        .dangerous()
+                        .with_custom_certificate_verifier(verifier),
+                    None,
                 )
             } else {
                 (builder.with_root_certificates(roots), None)

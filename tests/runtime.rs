@@ -77,11 +77,54 @@ fn tls_fixture() -> Fixture {
     for (name, pem) in [
         ("ca.pem", include_str!("fixtures/tls/ca.pem")),
         ("cert.pem", include_str!("fixtures/tls/server-cert.pem")),
+        ("crl.pem", include_str!("fixtures/tls/server-crl.pem")),
         ("key.pem", include_str!("fixtures/tls/server-key.pem")),
     ] {
         fixture.write(name, pem);
     }
     fixture
+}
+
+#[test]
+fn tls_checks_client_revocation_list() {
+    let fixture = tls_fixture();
+    let output = fixture.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const fs = require('node:fs');
+        const tls = require('node:tls');
+        const { once } = require('node:events');
+        (async () => {
+          const deadline = setTimeout(() => { throw Error('revocation check stalled'); }, 5000);
+          const server = tls.createServer({
+            key: fs.readFileSync('key.pem'), cert: fs.readFileSync('cert.pem'),
+          }, (socket) => socket.end());
+          server.listen(0, '127.0.0.1');
+          await once(server, 'listening');
+          const options = {
+            port: server.address().port, host: '127.0.0.1', servername: 'localhost',
+            ca: fs.readFileSync('ca.pem'), crl: fs.readFileSync('crl.pem'),
+          };
+          const strict = tls.connect(options);
+          const result = await new Promise((resolve) => {
+            strict.once('error', (err) => resolve(err.code));
+            strict.once('secureConnect', () => resolve('accepted'));
+          });
+          assert.equal(result, 'CERT_REVOKED');
+          const relaxed = tls.connect({ ...options, rejectUnauthorized: false });
+          await once(relaxed, 'secureConnect');
+          assert.equal(relaxed.authorized, false);
+          assert.equal(relaxed.authorizationError, 'CERT_REVOKED');
+          relaxed.resume();
+          await once(relaxed, 'close');
+          server.close();
+          await once(server, 'close');
+          clearTimeout(deadline);
+          console.log('revocation checked');
+        })().catch((err) => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "revocation checked");
 }
 
 #[test]
