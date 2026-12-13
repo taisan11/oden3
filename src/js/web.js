@@ -1163,7 +1163,8 @@
       }
       this.#bytes = join(raw.map((item) => typeof item === 'string'
         ? utf8(endings === 'native' ? item.replace(/\r\n?|\n/g, eol) : item) : item));
-      const type = options.type === undefined ? '' : String(options.type);
+      const rawType = options.type;
+      const type = rawType === undefined ? '' : String(rawType);
       this.#type = /[^\x20-\x7e]/.test(type) ? '' : type.toLowerCase();
       registerClone(this, () => copyBlobData(this, new Blob()));
     }
