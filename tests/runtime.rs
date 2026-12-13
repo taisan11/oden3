@@ -1623,6 +1623,40 @@ fn http_server_preserves_pipelined_bytes_after_chunk_trailers() {
 }
 
 #[test]
+fn http_server_drains_pipeline_after_half_close_when_enabled() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert/strict');
+        const net = require('node:net');
+        const http = require('node:http');
+        const deadline = setTimeout(() => { throw Error('half-closed pipeline did not finish'); }, 3000);
+        const server = http.createServer((req, res) => {
+          if (req.url === '/first') {
+            req.socket.once('end', () => res.end('first'));
+          } else {
+            assert.equal(req.url, '/second');
+            res.end('second');
+          }
+        });
+        server.httpAllowHalfOpen = true;
+        server.listen(0, '127.0.0.1', () => {
+          const socket = net.connect(server.address().port, '127.0.0.1', () => socket.end(
+            'GET /first HTTP/1.1\r\nHost: localhost\r\n\r\n' +
+            'GET /second HTTP/1.1\r\nHost: localhost\r\n\r\n',
+          ));
+          let raw = '';
+          socket.on('data', (chunk) => raw += chunk);
+          socket.on('end', () => {
+            assert.match(raw, /\r\n\r\nfirstHTTP\/1\.1 200 OK\r\n/);
+            assert(raw.endsWith('\r\n\r\nsecond'));
+            server.close(() => clearTimeout(deadline));
+          });
+        });
+        "#,
+    );
+}
+
+#[test]
 fn http_server_close_waits_for_upload_and_response() {
     Fixture::new().check(
         r#"

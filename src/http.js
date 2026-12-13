@@ -425,6 +425,7 @@
   class Server extends net.Server {
     #idle = new Set();
     keepAliveTimeout = 5000;
+    httpAllowHalfOpen = false;
     constructor(options, listener) {
       super({ allowHalfOpen: true, noDelay: true });
       if (typeof options === 'function') { listener = options; options = undefined; }
@@ -461,7 +462,8 @@
             let leftover;
             const advance = () => {
               if (!res.writableFinished || leftover === undefined || socket.destroyed) return;
-              if (!res.shouldKeepAlive || !this.listening || socket.readableEnded) {
+              if (!res.shouldKeepAlive || !this.listening ||
+                  (socket.readableEnded && (!this.httpAllowHalfOpen || !leftover.length))) {
                 socket.end(() => socket.destroy());
               } else next(leftover);
             };
