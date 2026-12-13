@@ -1806,6 +1806,12 @@
     };
   }
   const tty = {
+    ReadStream: class ReadStream extends EventEmitter {
+      constructor() {
+        super();
+        throw Object.assign(new Error('TTY input streams are not supported'), { code: 'ERR_NOT_IMPLEMENTED' });
+      }
+    },
     isatty(fd) {
       return Number.isInteger(fd) && fd >= 0 && fd <= 0x7fffffff && host('isatty', fd);
     },

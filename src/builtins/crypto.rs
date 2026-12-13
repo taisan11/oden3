@@ -3,10 +3,11 @@ use crate::{
     Runtime,
     host::{bytes, string},
 };
+use aws_lc_rs::aead::{self, Aad, LessSafeKey, Nonce, UnboundKey};
 use hmac::{Hmac, Mac};
 use md5::Md5;
 use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha512};
+use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::collections::HashMap;
 use subtle::ConstantTimeEq;
 use v8::{Local, PinScope, Value};
@@ -60,6 +61,39 @@ fn random(size: usize) -> ByteResult {
     Ok(out)
 }
 
+fn subtle_digest(algorithm: &str, data: &[u8]) -> ByteResult {
+    Ok(match algorithm {
+        "SHA-1" => Sha1::digest(data).to_vec(),
+        "SHA-256" => Sha256::digest(data).to_vec(),
+        "SHA-384" => Sha384::digest(data).to_vec(),
+        "SHA-512" => Sha512::digest(data).to_vec(),
+        _ => return Err(("ERR_CRYPTO_INVALID_DIGEST", "Invalid digest".into())),
+    })
+}
+
+fn aes_gcm(encrypt: bool, key: &[u8], iv: &[u8], aad: &[u8], mut data: Vec<u8>) -> ByteResult {
+    let failed = |_| ("ERR_OPERATION_FAILED", "AES-GCM operation failed".into());
+    let algorithm = match key.len() {
+        16 => &aead::AES_128_GCM,
+        24 => &aead::AES_192_GCM,
+        32 => &aead::AES_256_GCM,
+        _ => return Err(("ERR_CRYPTO_INVALID_KEYLEN", "Invalid AES key length".into())),
+    };
+    let nonce = Nonce::try_assume_unique_for_key(iv).map_err(failed)?;
+    let key = LessSafeKey::new(UnboundKey::new(algorithm, key).map_err(failed)?);
+    if encrypt {
+        key.seal_in_place_append_tag(nonce, Aad::from(aad), &mut data)
+            .map_err(failed)?;
+    } else {
+        let len = key
+            .open_in_place(nonce, Aad::from(aad), &mut data)
+            .map_err(failed)?
+            .len();
+        data.truncate(len);
+    }
+    Ok(data)
+}
+
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -105,6 +139,23 @@ pub fn dispatch<'s>(
             let left = bytes(scope, value)?;
             let right = bytes(scope, args.get(3))?;
             Some(v8::Boolean::new(scope, bool::from(left.ct_eq(&right))).into())
+        }
+        "subtleCopy" => {
+            let data = bytes(scope, value)?;
+            crate::host::byte_array(scope, data)
+        }
+        "subtleDigest" => {
+            let algorithm = string(scope, value)?;
+            let data = bytes(scope, args.get(3))?;
+            byte_job(scope, true, move || subtle_digest(&algorithm, &data))
+        }
+        "subtleAesGcm" => {
+            let encrypt = value.is_true();
+            let key = bytes(scope, args.get(3))?;
+            let iv = bytes(scope, args.get(4))?;
+            let aad = bytes(scope, args.get(5))?;
+            let data = bytes(scope, args.get(6))?;
+            byte_job(scope, true, move || aes_gcm(encrypt, &key, &iv, &aad, data))
         }
         "random" => {
             let size = value.uint32_value(scope)? as usize;

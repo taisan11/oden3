@@ -5,9 +5,11 @@ use crate::{
 };
 use std::{
     collections::HashMap,
+    future::poll_fn,
     io,
     net::{IpAddr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, Mutex as SyncMutex},
+    task::Poll,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -37,7 +39,7 @@ struct TcpHandle {
 }
 
 struct TcpServerHandle {
-    listener: Arc<TcpListener>,
+    listener: Arc<SyncMutex<Option<TcpListener>>>,
     cancel: CancellationToken,
     refed: bool,
     active_accept_job: Option<usize>,
@@ -394,10 +396,17 @@ pub fn dispatch<'s>(
                 SocketAddr::new(ip, port)
             } else {
                 use std::net::ToSocketAddrs;
-                match (host.as_str(), port).to_socket_addrs().ok().and_then(|mut it| it.next()) {
+                match (host.as_str(), port)
+                    .to_socket_addrs()
+                    .ok()
+                    .and_then(|mut it| it.next())
+                {
                     Some(a) => a,
                     None => {
-                        let e = io::Error::new(io::ErrorKind::AddrNotAvailable, "invalid listen address");
+                        let e = io::Error::new(
+                            io::ErrorKind::AddrNotAvailable,
+                            "invalid listen address",
+                        );
                         let exc = net_error(scope, "listen", &e, Some(&host), Some(port))?;
                         scope.throw_exception(exc);
                         return None;
@@ -444,7 +453,7 @@ pub fn dispatch<'s>(
             runtime.net.servers.insert(
                 id,
                 TcpServerHandle {
-                    listener: Arc::new(listener),
+                    listener: Arc::new(SyncMutex::new(Some(listener))),
                     cancel: CancellationToken::new(),
                     refed: true,
                     active_accept_job: None,
@@ -482,15 +491,22 @@ pub fn dispatch<'s>(
                 global,
                 refed,
                 async move {
-                    tokio::select! {
-                        _ = cancel.cancelled() => AcceptOutcome::Closed,
-                        res = listener.accept() => match res {
+                    let accept = poll_fn(move |cx| {
+                        let listener = listener.lock().unwrap();
+                        let Some(listener) = listener.as_ref() else {
+                            return Poll::Ready(AcceptOutcome::Closed);
+                        };
+                        listener.poll_accept(cx).map(|result| match result {
                             Ok((stream, peer)) => {
                                 let local = stream.local_addr().unwrap_or(peer);
                                 AcceptOutcome::Accepted(stream, local, peer)
                             }
                             Err(e) => AcceptOutcome::Failed(e),
-                        }
+                        })
+                    });
+                    tokio::select! {
+                        _ = cancel.cancelled() => AcceptOutcome::Closed,
+                        result = accept => result,
                     }
                 },
                 |scope, outcome| match outcome {
@@ -517,14 +533,25 @@ pub fn dispatch<'s>(
                     }
                 },
             );
-            if let Some(server) = scope.get_slot_mut::<Runtime>()?.net.servers.get_mut(&server_id) {
+            if let Some(server) = scope
+                .get_slot_mut::<Runtime>()?
+                .net
+                .servers
+                .get_mut(&server_id)
+            {
                 server.active_accept_job = Some(job_id);
             }
             Some(resolver.get_promise(scope).into())
         }
         "closeServer" => {
             let server_id = args.get(2).uint32_value(scope)?;
-            if let Some(server) = scope.get_slot_mut::<Runtime>()?.net.servers.remove(&server_id) {
+            if let Some(server) = scope
+                .get_slot_mut::<Runtime>()?
+                .net
+                .servers
+                .remove(&server_id)
+            {
+                server.listener.lock().unwrap().take();
                 server.cancel.cancel();
             }
             Some(v8::undefined(scope).into())

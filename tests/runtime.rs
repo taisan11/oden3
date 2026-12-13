@@ -3700,6 +3700,126 @@ fn native_crypto_and_zlib_support_sync_callback_and_stream_forms() {
 }
 
 #[test]
+fn web_crypto_supports_aes_gcm_and_digests() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { subtle } = globalThis.crypto;
+      assert.strictEqual(subtle, require('node:crypto').subtle);
+      assert.ok(subtle instanceof SubtleCrypto);
+      assert.strictEqual(Object.getOwnPropertyDescriptor(globalThis, 'CryptoKey').enumerable, false);
+      assert.strictEqual(Object.getOwnPropertyDescriptor(globalThis, 'SubtleCrypto').enumerable, false);
+      (async () => {
+        await assert.rejects(subtle.generateKey('AES-GCM', true, ['encrypt']), TypeError);
+        const hex = bytes => Buffer.from(bytes).toString('hex');
+        const key = await subtle.generateKey({ name: 'aes-gcm', length: 256 }, true, ['encrypt', 'decrypt']);
+        assert.ok(key instanceof CryptoKey);
+        assert.strictEqual(key.type, 'secret');
+        assert.deepStrictEqual(key.algorithm, { name: 'AES-GCM', length: 256 });
+        assert.deepStrictEqual(key.usages, ['encrypt', 'decrypt']);
+        assert.strictEqual(key.extractable, true);
+        assert.strictEqual((await subtle.exportKey('raw', key)).byteLength, 32);
+        const data = Uint8Array.of(99, 97, 98, 99, 99).subarray(1, 4);
+        assert.strictEqual(hex(await subtle.digest({ name: 'sha-256' }, data)),
+          'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+        const iv = new Uint8Array(12);
+        const rawKey = new Uint8Array(16);
+        const imported = await subtle.importKey('raw', rawKey, 'AES-GCM', true, ['encrypt']);
+        rawKey.fill(1);
+        const exported = new Uint8Array(await subtle.exportKey('raw', imported));
+        assert.deepStrictEqual(exported, new Uint8Array(16));
+        exported.fill(2);
+        const cipherText = await subtle.encrypt({ name: 'AES-GCM', iv }, imported, new Uint8Array());
+        assert.strictEqual(hex(cipherText), '58e2fccefa7e3061367f1d57a4e7455a');
+        await assert.rejects(subtle.decrypt({ name: 'AES-GCM', iv }, imported, cipherText), { name: 'InvalidAccessError' });
+        const privateKey = await subtle.importKey('raw', new Uint8Array(16), 'AES-GCM', false, ['decrypt']);
+        assert.strictEqual((await subtle.decrypt({ name: 'AES-GCM', iv }, privateKey, cipherText)).byteLength, 0);
+        await assert.rejects(subtle.exportKey('raw', privateKey), { name: 'InvalidAccessError' });
+        const params = { name: 'AES-GCM', iv, additionalData: Uint8Array.of(42), tagLength: 128 };
+        const encrypted = await subtle.encrypt(params, key, data);
+        assert.deepStrictEqual(new Uint8Array(await subtle.decrypt(params, key, encrypted)), data);
+        await assert.rejects(subtle.decrypt({ ...params, additionalData: Uint8Array.of(0) }, key, encrypted), { name: 'OperationError' });
+        console.log('web crypto ok');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "web crypto ok\n");
+}
+
+#[test]
+fn web_crypto_never_iterates_private_key_arguments_in_js() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { subtle } = crypto;
+      (async () => {
+        const key = await subtle.generateKey({ name: 'AES-GCM', length: 128 }, false, ['encrypt']);
+        const iterator = Array.prototype[Symbol.iterator];
+        let observed = false;
+        Array.prototype[Symbol.iterator] = function () {
+          if (this.length === 5 && this[0] === true && this[1] instanceof Uint8Array &&
+              this[1].length === 16 && this[2] instanceof Uint8Array && this[2].length === 12) {
+            observed = true;
+          }
+          return iterator.call(this);
+        };
+        try {
+          await subtle.encrypt({ name: 'AES-GCM', iv: new Uint8Array(12) }, key, new Uint8Array());
+        } finally {
+          Array.prototype[Symbol.iterator] = iterator;
+        }
+        assert.strictEqual(observed, false);
+        console.log('private key stayed internal');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "private key stayed internal\n");
+}
+
+#[test]
+fn web_crypto_keys_survive_structured_clone_and_message_port() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { once } = require('node:events');
+      const { MessageChannel } = require('node:worker_threads');
+      const { subtle } = crypto;
+      (async () => {
+        const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+        key.expando = 'not cloned';
+        const input = { keys: [key, key] };
+        input.self = input;
+        const cloned = structuredClone(input);
+        assert.strictEqual(cloned.self, cloned);
+        const [first, second] = cloned.keys;
+        assert.ok(first instanceof CryptoKey);
+        assert.notStrictEqual(first, key);
+        assert.strictEqual(first, second);
+        assert.strictEqual(first.expando, undefined);
+        assert.deepStrictEqual(first.algorithm, key.algorithm);
+        assert.deepStrictEqual(first.usages, key.usages);
+        assert.strictEqual(first.extractable, false);
+        await assert.rejects(subtle.exportKey('raw', first), { name: 'InvalidAccessError' });
+        const { port1, port2 } = new MessageChannel();
+        const message = once(port2, 'message');
+        port1.postMessage({ key: first });
+        const [{ key: received }] = await message;
+        assert.ok(received instanceof CryptoKey);
+        assert.notStrictEqual(received, first);
+        await assert.rejects(subtle.exportKey('raw', received), { name: 'InvalidAccessError' });
+        const params = { name: 'AES-GCM', iv: new Uint8Array(12) };
+        const ciphertext = await subtle.encrypt(params, received, Uint8Array.of(42));
+        assert.deepStrictEqual(new Uint8Array(await subtle.decrypt(params, key, ciphertext)), Uint8Array.of(42));
+        port1.close();
+        port2.close();
+        console.log('CryptoKey cloned without exporting');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "CryptoKey cloned without exporting\n");
+}
+
+#[test]
 fn stream_abort_listener_resists_stop_immediate_propagation() {
     let output = Fixture::new().check(
         r#"
@@ -4485,6 +4605,48 @@ fn buffer_inspect_and_assert_compatibility() {
         stdout(&output),
         "{ '1st': 'a', nested: [ 1, 2 ] } Map(1) { 1 => Set(1) { 2 } }\n"
     );
+}
+
+#[test]
+fn http2_and_tty_type_checks_leave_http1_and_piped_stdin_unchanged() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "main.mjs",
+        r#"
+      import assert from 'node:assert/strict';
+      import { ServerResponse } from 'node:http';
+      import { Http2ServerResponse } from 'node:http2';
+      import { ReadStream } from 'node:tty';
+      assert.strictEqual(Object.create(ServerResponse.prototype) instanceof Http2ServerResponse, false);
+      if (!process.stdin.isTTY) assert.strictEqual(process.stdin instanceof ReadStream, false);
+    "#,
+    );
+    let output = fixture.run(&["main.mjs"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn net_server_close_releases_listener_before_rebinding() {
+    let output = Fixture::new().check(
+        r#"
+      const net = require('node:net');
+      const probe = net.createServer();
+      const server = net.createServer();
+      probe.listen(0, '0.0.0.0', () => {
+        const { port } = probe.address();
+        probe.close(() => {
+          server.listen(port, '127.0.0.1', () => {
+            server.close(() => console.log('rebound'));
+          });
+        });
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "rebound\n");
 }
 
 #[test]

@@ -599,6 +599,9 @@
     setGlobalProxyFromEnv,
   };
   builtins.http2 = {
+    Http2ServerResponse: class Http2ServerResponse {
+      constructor() { throw error('ERR_NOT_IMPLEMENTED', 'HTTP/2 servers are not supported'); }
+    },
     createSecureServer() { throw error('ERR_NOT_IMPLEMENTED', 'HTTP/2 servers are not supported'); },
   };
   let useProxy = process.env.NODE_USE_ENV_PROXY === '1';

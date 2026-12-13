@@ -283,7 +283,144 @@
     if (new Set(transfer).size !== transfer.length) throw new DOMException('Duplicate transferable', 'DataCloneError');
     return host('web', 'clone', value, DOMException, transfer, transferBuffer);
   }
+  const cryptoToken = {};
+  let keyData;
+  class CryptoKey {
+    #key;
+    constructor(token, key) {
+      if (token !== cryptoToken) throw new TypeError('Illegal constructor');
+      this.#key = key;
+      host('web', 'registerCryptoKey', this, () => new CryptoKey(cryptoToken, key));
+    }
+    get type() { void this.#key; return 'secret'; }
+    get algorithm() { return { name: 'AES-GCM', length: this.#key.length }; }
+    get extractable() { return this.#key.extractable; }
+    get usages() { return [...this.#key.usages]; }
+    get [Symbol.toStringTag]() { return 'CryptoKey'; }
+    static {
+      keyData = (key, operation) => {
+        if (!key || typeof key !== 'object' || !(#key in key)) throw new TypeError('Expected a CryptoKey');
+        const record = key.#key;
+        const allowed = operation === 'exportKey' ? record.extractable :
+          operation === 'encrypt' ? record.canEncrypt : record.canDecrypt;
+        if (!allowed) throw new DOMException('Key does not allow this operation', 'InvalidAccessError');
+        return record.bytes;
+      };
+    }
+  }
+
+  function createAesKey(bytes, length, extractable, usages) {
+    const validUsages = [];
+    let canEncrypt = false, canDecrypt = false;
+    for (const input of usages) {
+      const usage = String(input);
+      switch (usage) {
+        case 'encrypt': canEncrypt = true; break;
+        case 'decrypt': canDecrypt = true; break;
+        case 'wrapKey': case 'unwrapKey': break;
+        case 'sign': case 'verify': case 'deriveKey': case 'deriveBits':
+          throw new DOMException('Invalid AES-GCM key usage', 'SyntaxError');
+        default: throw new TypeError('Invalid key usage');
+      }
+      validUsages.push(usage);
+    }
+    if (!validUsages.length) throw new DOMException('Secret keys require at least one usage', 'SyntaxError');
+    return new CryptoKey(cryptoToken, { bytes, length, extractable, usages: validUsages, canEncrypt, canDecrypt });
+  }
+
+  function cryptoAlgorithm(algorithm, supported) {
+    const name = typeof algorithm === 'string' ? algorithm : algorithm?.name;
+    if (name === undefined) throw new TypeError('Algorithm name is required');
+    const normalized = String(name).toUpperCase();
+    if (!supported.includes(normalized)) throw new DOMException('Unrecognized algorithm', 'NotSupportedError');
+    return normalized;
+  }
+  function cryptoBytes(source) {
+    const bytes = view(source);
+    if (bytes.buffer instanceof SharedArrayBuffer) throw new TypeError('Expected a non-shared BufferSource');
+    return bytes;
+  }
+  function aesKeyLength(length, errorName) {
+    if (length !== 128 && length !== 192 && length !== 256) {
+      throw new DOMException('Invalid AES key length', errorName);
+    }
+    return length;
+  }
+  function rawKeyFormat(format) {
+    switch (String(format)) {
+      case 'raw': return;
+      case 'jwk': case 'pkcs8': case 'spki':
+        throw new DOMException('Unsupported key format', 'NotSupportedError');
+      default: throw new TypeError('Invalid key format');
+    }
+  }
+  async function aesOperation(operation, algorithm, key, source) {
+    cryptoAlgorithm(algorithm, ['AES-GCM']);
+    const iv = cryptoBytes(algorithm.iv);
+    const additionalData = algorithm.additionalData;
+    const aad = additionalData === undefined ? new Uint8Array() : cryptoBytes(additionalData);
+    const tagLength = algorithm.tagLength;
+    const data = cryptoBytes(source);
+    const bytes = keyData(key, operation);
+    if (iv.byteLength !== 12 || (tagLength !== undefined && Number(tagLength) !== 128)) {
+      throw new DOMException('AES-GCM requires a 12-byte IV and a 128-bit tag', 'OperationError');
+    }
+    try {
+      return (await host('crypto', 'subtleAesGcm', operation === 'encrypt', bytes, iv, aad, data)).buffer;
+    } catch {
+      throw new DOMException('AES-GCM operation failed', 'OperationError');
+    }
+  }
+  class SubtleCrypto {
+    constructor(token) {
+      if (token !== cryptoToken) throw new TypeError('Illegal constructor');
+    }
+    #check() {}
+    async digest(algorithm, data) {
+      this.#check();
+      const name = cryptoAlgorithm(algorithm, ['SHA-1', 'SHA-256', 'SHA-384', 'SHA-512']);
+      return (await host('crypto', 'subtleDigest', name, cryptoBytes(data))).buffer;
+    }
+    async generateKey(algorithm, extractable, usages) {
+      this.#check();
+      cryptoAlgorithm(algorithm, ['AES-GCM']);
+      const value = typeof algorithm === 'string' ? undefined : algorithm.length;
+      if (value === undefined) throw new TypeError('AES key length is required');
+      const length = aesKeyLength(Number(value), 'OperationError');
+      let bytes;
+      try {
+        bytes = host('crypto', 'random', length / 8, false);
+      } catch {
+        throw new DOMException('Key generation failed', 'OperationError');
+      }
+      return createAesKey(bytes, length, Boolean(extractable), usages);
+    }
+    async importKey(format, keyData, algorithm, extractable, usages) {
+      this.#check();
+      rawKeyFormat(format);
+      cryptoAlgorithm(algorithm, ['AES-GCM']);
+      const data = cryptoBytes(keyData);
+      const length = aesKeyLength(data.byteLength * 8, 'DataError');
+      return createAesKey(host('crypto', 'subtleCopy', data), length, Boolean(extractable), usages);
+    }
+    async exportKey(format, key) {
+      this.#check();
+      rawKeyFormat(format);
+      return host('crypto', 'subtleCopy', keyData(key, 'exportKey')).buffer;
+    }
+    async encrypt(algorithm, key, data) {
+      this.#check();
+      return aesOperation('encrypt', algorithm, key, data);
+    }
+    async decrypt(algorithm, key, data) {
+      this.#check();
+      return aesOperation('decrypt', algorithm, key, data);
+    }
+    get [Symbol.toStringTag]() { return 'SubtleCrypto'; }
+  }
+  const subtle = new SubtleCrypto(cryptoToken);
   const crypto = {
+    get subtle() { return subtle; },
     getRandomValues(array) {
       if (![Uint8Array, Uint8ClampedArray, Int8Array, Uint16Array, Int16Array,
         Uint32Array, Int32Array, BigInt64Array, BigUint64Array].some((kind) => array instanceof kind)) {
@@ -446,6 +583,7 @@
   return {
     globals: { DOMException, Event, CustomEvent, EventTarget, AbortSignal, AbortController, atob, btoa,
       TextEncoder, TextDecoder, structuredClone, crypto, URLSearchParams, Blob, File, FormData },
+    cryptoClasses: { CryptoKey, SubtleCrypto },
     onAbort, eventListeners, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })

@@ -3746,6 +3746,7 @@ dependencies = [
 name = "oden3"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "brotli",
  "deno_core",
  "deno_dotenv",
