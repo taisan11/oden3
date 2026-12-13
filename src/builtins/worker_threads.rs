@@ -13,13 +13,15 @@ static NEXT_THREAD_ID: AtomicU32 = AtomicU32::new(1);
 pub struct WorkerControl {
     terminated: AtomicBool,
     handle: Mutex<Option<v8::IsolateHandle>>,
+    pub(crate) env: Vec<(String, String)>,
 }
 
 impl WorkerControl {
-    pub fn new() -> Self {
+    fn new(env: Vec<(String, String)>) -> Self {
         Self {
             terminated: AtomicBool::new(false),
             handle: Mutex::new(None),
+            env,
         }
     }
 
@@ -84,6 +86,15 @@ pub fn dispatch<'s>(
             } else {
                 None
             };
+            let mut env = Vec::new();
+            let entries = Local::<v8::Array>::try_from(args.get(5)).ok()?;
+            for index in 0..entries.length() {
+                let entry = entries.get_index(scope, index)?;
+                let entry = Local::<v8::Array>::try_from(entry).ok()?;
+                let key = entry.get_index(scope, 0)?;
+                let value = entry.get_index(scope, 1)?;
+                env.push((string(scope, key)?, string(scope, value)?));
+            }
             let thread_id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
             let (abort_on_uncaught, expose_internals, exec_argv, controls) = {
                 let runtime = scope.get_slot::<Runtime>()?;
@@ -108,7 +119,7 @@ pub fn dispatch<'s>(
                 (vec![exec_path, path], None)
             };
 
-            let control = Arc::new(WorkerControl::new());
+            let control = Arc::new(WorkerControl::new(env));
             controls.lock().unwrap().insert(thread_id, control.clone());
 
             let resolver = v8::PromiseResolver::new(scope)?;
