@@ -588,7 +588,7 @@ fn respond<'s>(
         response.headers_mut().append(name, value);
     }
     let body = args.get(5);
-    if body.is_uint8_array() {
+    if body.is_uint8_array() || body.is_string() {
         let exact = !response.headers().contains_key(CONTENT_LENGTH);
         let download = response.body_mut();
         download.buffered = Some(bytes(scope, body)?.into());

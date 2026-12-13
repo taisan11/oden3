@@ -647,6 +647,7 @@ const assert = require('node:assert/strict');
 
 (async () => {
   const text = new Response('日本語');
+  const malformed = '\ud800😀\udfff';
   const bytes = new Uint8Array([0, 255, 128]);
   const binary = new Response(bytes);
   bytes.fill(1);
@@ -655,7 +656,7 @@ const assert = require('node:assert/strict');
   const custom = new Response('unused');
   Object.defineProperty(custom, 'body', { value: new Response('override').body });
   const routes = { '/text': text, '/binary': binary, '/cloned': buffered,
-    '/custom': custom, '/empty': new Response(''),
+    '/custom': custom, '/empty': new Response(''), '/malformed': new Response(malformed),
     '/explicit': new Response('ok', { headers: { 'content-length': '2' } }) };
   const server = Oden.serve({ port: 0, fetch(request) { return routes[new URL(request.url).pathname]; } });
   try {
@@ -677,6 +678,10 @@ const assert = require('node:assert/strict');
     const empty = await fetch(new URL('/empty', server.url));
     assert.equal(empty.headers.get('content-length'), '0');
     assert.equal(await empty.text(), '');
+    const normalized = await fetch(new URL('/malformed', server.url));
+    assert.equal(normalized.headers.get('content-length'), '10');
+    assert.equal(await normalized.text(), '�😀�');
+    assert.equal(await new Response(malformed).text(), '�😀�');
     assert.equal(await (await fetch(new URL('/cloned', server.url))).text(), 'cloned');
     assert.equal(await copy.text(), 'cloned');
     assert.equal(await (await fetch(new URL('/custom', server.url))).text(), 'override');
