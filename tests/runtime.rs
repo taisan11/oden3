@@ -4893,6 +4893,26 @@ fn timer_handles_control_liveness_and_immediate_batches() {
 }
 
 #[test]
+#[cfg(unix)]
+fn child_process_exit_reports_signal_name() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { spawn } = require('node:child_process');
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']);
+      child.on('exit', (code, signal) => {
+        assert.strictEqual(code, null);
+        assert.strictEqual(signal, 'SIGUSR2');
+        assert.strictEqual(child.signalCode, 'SIGUSR2');
+        console.log(signal);
+      });
+      assert(child.kill('SIGUSR2'));
+    "#,
+    );
+    assert_eq!(stdout(&output), "SIGUSR2\n");
+}
+
+#[test]
 fn child_process_commands_and_oden3_children() {
     let f = Fixture::new();
     f.write(
