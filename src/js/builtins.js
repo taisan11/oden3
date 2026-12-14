@@ -83,9 +83,11 @@
 
   let bindSearchParams;
   const urlParts = Symbol();
+  let isURL;
   const urlString = (value) => `${value}`;
   const rejectUrlClone = () => { throw new globalThis.DOMException('URL cannot be cloned', 'DataCloneError'); };
   class URL {
+    static { isURL = (value) => #parts in value; }
     #parts;
     #searchParams;
     #updateSearchParams;
@@ -207,7 +209,7 @@
   }
   function domainName(value, op) {
     if (op === undefined) throw Object.assign(new TypeError('The "domain" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-    return host('url', op, String(value));
+    return host('url', op, `${value}`);
   }
   function formatURL(value, options) {
     if (value instanceof URL) {
@@ -862,14 +864,15 @@
     }
   }
   function dirCallback(callback, operation) {
+    if (callback !== undefined) checkFileCallback(callback);
     const promise = Promise.resolve().then(operation);
     if (callback === undefined) return promise;
-    checkFileCallback(callback);
     callFileCallback(promise, callback);
   }
   function encodedName(name, options) {
     const encoding = fileEncoding(options);
     if (!encoding || encoding === 'utf8') return name;
+    if (encoding === 'buffer' && ArrayBuffer.isView(name)) return Buffer.from(name);
     const bytes = Buffer.from(name);
     return encoding === 'buffer' ? bytes : bytes.toString(encoding);
   }
@@ -922,6 +925,94 @@
     const flags = fileFlags(options?.flag ?? (operation === 'appendFile' ? 'a' : 'w'));
     return fsCall(operation, async, fileTarget(filename), flags, fileMode(options?.mode, 0o666), fileBytes(data, options));
   }
+  async function writeFilePromise(filename, data, options) {
+    if (filename instanceof FileHandle) return filename.writeFile(data, options);
+    if (typeof data === 'string' || ArrayBuffer.isView(data) ||
+        (typeof data?.[Symbol.asyncIterator] !== 'function' && typeof data?.[Symbol.iterator] !== 'function')) {
+      return writeFile(true, 'writeFile', filename, data, options);
+    }
+    const target = fileTarget(filename);
+    const owned = typeof target !== 'number';
+    const requestedEncoding = fileEncoding(options);
+    const encoding = encodingName(typeof requestedEncoding === 'string' && requestedEncoding ? requestedEncoding : 'utf8');
+    const signal = options?.signal;
+    const abort = () => {
+      if (signal?.aborted) throw Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
+        name: 'AbortError', code: 'ABORT_ERR',
+      });
+    };
+    abort();
+    const fd = owned ? await fileMethods.open(true, target, options?.flag ?? 'w', options?.mode) : target;
+    try {
+      abort();
+      for await (const chunk of data) {
+        abort();
+        await writeFile(true, 'writeFile', fd, chunk, encoding);
+      }
+    } finally {
+      if (owned) await fileMethods.close(true, fd);
+    }
+  }
+  function fileStat(async, op, target, opts) {
+    const bigint = opts?.bigint === true;
+    try {
+      return mapFile(async, fsCall(op, async, target, bigint), (fields) =>
+        bigint ? new BigIntStats(fields) : new Stats(fields));
+    } catch (error) {
+      if (op !== 'fstat' && opts?.throwIfNoEntry === false && error.code === 'ENOENT') return;
+      throw error;
+    }
+  }
+  function makeDirectory(async, name, opts) {
+    const target = filePath(name);
+    const recursive = opts?.recursive;
+    if (recursive !== undefined && typeof recursive !== 'boolean') {
+      throw invalidArgumentValue('options.recursive', 'of type boolean', recursive);
+    }
+    return mapFile(async, fsCall('mkdir', async, target, null,
+      fileMode(typeof opts === 'object' ? opts?.mode : opts, 0o777), null, null, recursive),
+      (created) => created && path.isAbsolute(created) ? path.toNamespacedPath(created) : created);
+  }
+  function copyPath(async, source, dest, options) {
+    const from = filePath(source);
+    const to = filePath(dest);
+    const { filter, recursive = false, force = true, errorOnExist = false } = options ?? {};
+    const copy = (src, dst, shallow) =>
+      fsCall('cp', async, src, dst, null, null, null, recursive, force, errorOnExist, shallow);
+    if (filter === undefined) return copy(from, to, false);
+    if (typeof filter !== 'function') throw invalidArgumentValue('options.filter', 'of type function', filter);
+    const rawNames = path.sep === '/';
+    const children = (dir) => fileMethods.readdir(async, dir, rawNames ? 'buffer' : undefined);
+    const appendEntry = (parent, name) => {
+      if (rawNames) {
+        const prefix = Buffer.isBuffer(parent) ? parent : Buffer.from(parent);
+        return Buffer.concat(prefix.at(-1) === 47 ? [prefix, name] : [prefix, Buffer.from('/'), name]);
+      }
+      const prefix = parent.toString();
+      const needsSeparator = !prefix.endsWith(path.sep) &&
+        !(path.sep === '\\' && (prefix.endsWith('/') || /^[a-z]:$/i.test(prefix)));
+      return prefix + (needsSeparator ? path.sep : '') + name;
+    };
+    const visit = (src, dst, displaySrc, displayDst) => {
+      const accepted = filter(displaySrc, displayDst);
+      if (!async && accepted && typeof accepted.then === 'function') {
+        throw Object.assign(new TypeError('The filter must return a boolean, not a Promise'), { code: 'ERR_INVALID_RETURN_VALUE' });
+      }
+      return mapFile(async, async ? Promise.resolve(accepted) : accepted, (accepted) => {
+        if (!accepted) return;
+        return mapFile(async, copy(src, dst, true), (directory) => {
+          if (!directory) return;
+          return mapFile(async, children(src), (entries) => {
+            const next = (name) => visit(appendEntry(src, name), appendEntry(dst, name),
+              path.join(displaySrc, name.toString()), path.join(displayDst, name.toString()));
+            if (async) return (async () => { for (const name of entries) await next(name); })();
+            for (const name of entries) next(name);
+          });
+        });
+      });
+    };
+    return visit(from, to, from.toString(), to.toString());
+  }
   const fileMethods = {
     open: (async, name, flags = 'r', mode) => fsCall('open', async, filePath(name), fileFlags(flags), fileMode(mode, 0o666)),
     close: (async, fd) => fsCall('close', async, fileDescriptor(fd)),
@@ -931,26 +1022,26 @@
     readFile: (async, name, opts) => mapFile(async, fsCall('readFile', async, fileTarget(name), fileFlags(opts?.flag ?? 'r'), 0o666), (bytes) => decodeRead(bytes, opts)),
     writeFile: (async, name, data, opts) => writeFile(async, 'writeFile', name, data, opts),
     appendFile: (async, name, data, opts) => writeFile(async, 'appendFile', name, data, opts),
-    stat: (async, name) => mapFile(async, fsCall('stat', async, filePath(name)), (fields) => new Stats(fields)),
-    lstat: (async, name) => mapFile(async, fsCall('lstat', async, filePath(name)), (fields) => new Stats(fields)),
-    fstat: (async, fd) => mapFile(async, fsCall('fstat', async, fileDescriptor(fd)), (fields) => new Stats(fields)),
-    mkdir: (async, name, opts) => fsCall('mkdir', async, filePath(name), null, fileMode(typeof opts === 'object' ? opts?.mode : opts, 0o777), null, null, opts?.recursive === true),
+    stat: (async, name, opts) => fileStat(async, 'stat', filePath(name), opts),
+    lstat: (async, name, opts) => fileStat(async, 'lstat', filePath(name), opts),
+    fstat: (async, fd, opts) => fileStat(async, 'fstat', fileDescriptor(fd), opts),
+    mkdir: makeDirectory,
     rm: (async, name, opts) => fsCall('rm', async, filePath(name), null, null, null, null, opts?.recursive === true, opts?.force === true),
     rmdir: (async, name, opts) => fsCall('rmdir', async, filePath(name), null, null, null, null, opts?.recursive === true),
     readdir(async, name, opts) {
       const path = filePath(name);
-      return mapFile(async, fsCall('readdir', async, path), (entries) => entries.map(([name, kind]) =>
+      return mapFile(async, fsCall('readdir', async, path, fileEncoding(opts) === 'buffer'), (entries) => entries.map(([name, kind]) =>
         opts?.withFileTypes ? new Dirent(encodedName(name, opts), kind, path) : encodedName(name, opts)));
     },
     opendir(async, name, opts) {
       const path = filePath(name);
-      return mapFile(async, fsCall('opendir', async, path), (entries) =>
+      return mapFile(async, fsCall('opendir', async, path, fileEncoding(opts) === 'buffer'), (entries) =>
         new Dir(path, entries.map(([name, kind]) => new Dirent(encodedName(name, opts), kind, path))));
     },
     unlink: (async, name) => fsCall('unlink', async, filePath(name)),
     rename: (async, old, name) => fsCall('rename', async, filePath(old), filePath(name)),
     copyFile: (async, old, name, mode = 0) => fsCall('copyfile', async, filePath(old), filePath(name), fileNumber('mode', mode, 0, 7)),
-    cp: (async, old, name, opts) => fsCall('cp', async, filePath(old), filePath(name), null, null, null, opts?.recursive === true, opts?.force !== false, opts?.errorOnExist === true),
+    cp: copyPath,
     symlink: (async, old, name, type) => fsCall('symlink', async, filePath(old), filePath(name), null, null, null, false, type === 'dir' || type === 'junction'),
     readlink: (async, name, opts) => mapFile(async, fsCall('readlink', async, filePath(name)), (text) => encodedName(text, opts)),
     realpath: (async, name, opts) => mapFile(async, fsCall('realpath', async, filePath(name)), (text) => encodedName(text, opts)),
@@ -986,14 +1077,14 @@
       return { bytesWritten: await writeFd(true, this.#fd, buffer, ...args), buffer };
     }
     async readFile(options) { return fileMethods.readFile(true, this.#fd, options); }
-    async writeFile(data, options) { return fileMethods.writeFile(true, this.#fd, data, options); }
+    async writeFile(data, options) { return writeFilePromise(this.#fd, data, options); }
     async appendFile(data, options) { return fileMethods.appendFile(true, this.#fd, data, options); }
-    async stat() { return fileMethods.fstat(true, this.#fd); }
+    async stat(options) { return fileMethods.fstat(true, this.#fd, options); }
     async truncate(len) { return fileMethods.ftruncate(true, this.#fd, len); }
     async sync() { return fileMethods.fsync(true, this.#fd); }
     async datasync() { return fileMethods.fdatasync(true, this.#fd); }
   }
-  const promises = { constants, async open(...args) { return new FileHandle(await fileMethods.open(true, ...args)); } };
+  const promises = { constants, writeFile: writeFilePromise, async open(...args) { return new FileHandle(await fileMethods.open(true, ...args)); } };
   function existsSync(filename) {
     try {
       return fsCall('exists', false, filePath(filename));
@@ -1009,8 +1100,8 @@
     },
     promises, constants, Stats, Dirent, Dir, F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4,
   };
-  function checkFileCallback(callback) {
-    if (typeof callback !== 'function') throw invalidArgument('callback', 'a function', typeof callback);
+  function checkFileCallback(callback, name = 'callback') {
+    if (typeof callback !== 'function') throw invalidArgumentValue(name, 'of type function', callback);
   }
   function callFileCallback(promise, callback, trailing = []) {
     promise.then(
@@ -1023,13 +1114,119 @@
     fs[name] = (...args) => {
       if (['fsync', 'fdatasync'].includes(name)) fileDescriptor(args[0]);
       const callback = args.pop();
-      checkFileCallback(callback);
-      callFileCallback(method(true, ...args), callback, ['read', 'write', 'readv', 'writev'].includes(name) ? [args[1]] : []);
+      checkFileCallback(callback, name === 'cp' ? 'cb' : 'callback');
+      const trailing = ['read', 'write', 'readv', 'writev'].includes(name) ? [args[1]] : [];
+      callFileCallback(name === 'cp' ? Promise.resolve().then(() => method(true, ...args)) : method(true, ...args),
+        callback, trailing);
     };
     if (!Object.hasOwn(promises, name) && !['close', 'read', 'write', 'readv', 'writev', 'fstat', 'ftruncate', 'fsync', 'fdatasync'].includes(name)) {
       promises[name] = async (...args) => method(true, ...args);
     }
   }
+  function* walkGlob(pattern, options) {
+    const patterns = (value, name) => {
+      const values = Array.isArray(value) ? value : [value];
+      for (const item of values) {
+        if (typeof item !== 'string') throw invalidArgumentValue(name, 'of type string', item);
+      }
+      return values;
+    };
+    if (options !== undefined && (options === null || typeof options !== 'object')) {
+      throw invalidArgumentValue('options', 'of type object', options);
+    }
+    const { cwd = process.cwd(), exclude, withFileTypes = false } = options ?? {};
+    const base = cwd instanceof URL ? fileURLToPath(cwd) : cwd;
+    if (typeof base !== 'string') throw invalidArgumentValue('options.cwd', 'of type string or an instance of URL', cwd);
+    if (typeof withFileTypes !== 'boolean') throw invalidArgumentValue('options.withFileTypes', 'of type boolean', withFileTypes);
+    if (exclude !== undefined && typeof exclude !== 'function' && !Array.isArray(exclude)) {
+      throw invalidArgumentValue('options.exclude', 'of type function or an Array', exclude);
+    }
+    const ignored = Array.isArray(exclude) ? patterns(exclude, 'options.exclude') : [];
+    const results = new Set();
+    const exclusions = new Map();
+    const separators = path.sep === '/' ? /\/+/ : /[\\/]+/;
+    for (const item of patterns(pattern, 'pattern')) {
+      const root = path.parse(item).root;
+      const start = root || base;
+      const segments = item.slice(root.length).split(separators).filter(part => part && part !== '.');
+      const directoryOnly = item.endsWith('/') || item.endsWith(path.sep);
+      yield* visit(root, 0);
+
+      function* visit(prefix, index) {
+        if (index >= segments.length) return;
+        const segment = segments[index];
+        const recursive = segment === '**';
+        const last = index === segments.length - 1;
+        if (segment === '..') {
+          yield* visit(path.join(prefix, '..'), index + 1);
+          return;
+        }
+        if (recursive && !last) yield* visit(prefix, index + 1);
+        const directory = path.isAbsolute(prefix) ? prefix : path.join(start, prefix);
+        const entries = yield { directory };
+        for (const entry of entries) {
+          if (entry.name.startsWith('.') && !segment.startsWith('.')) continue;
+          if (!recursive && !path.matchesGlob(entry.name, segment)) continue;
+          const name = path.join(prefix, entry.name);
+          if (!exclusions.has(name)) {
+            exclusions.set(name, typeof exclude === 'function'
+              ? Boolean(exclude(withFileTypes ? entry : name))
+              : ignored.some(pattern => path.matchesGlob(name, pattern)));
+          }
+          if (exclusions.get(name)) continue;
+          if (last && (!directoryOnly || entry.isDirectory()) && !results.has(name)) {
+            results.add(name);
+            yield { value: withFileTypes ? entry : name };
+          }
+          if (entry.isDirectory()) {
+            if (recursive) yield* visit(name, index);
+            else if (!last) yield* visit(name, index + 1);
+          }
+        }
+      }
+    }
+  }
+  const globEntries = (error) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    throw error;
+  };
+  function globSync(pattern, options) {
+    const walk = walkGlob(pattern, options);
+    const results = [];
+    for (let step = walk.next(); !step.done;) {
+      const { directory, value } = step.value;
+      if (directory === undefined) {
+        results.push(value);
+        step = walk.next();
+      } else {
+        let entries;
+        try { entries = fileMethods.readdir(false, directory, { withFileTypes: true }); }
+        catch (error) { entries = globEntries(error); }
+        step = walk.next(entries);
+      }
+    }
+    return results;
+  }
+  const globPaths = async function* glob(pattern, options) {
+    const walk = walkGlob(pattern, options);
+    for (let step = walk.next(); !step.done;) {
+      const { directory, value } = step.value;
+      if (directory === undefined) {
+        yield value;
+        step = walk.next();
+      } else {
+        const entries = await fileMethods.readdir(true, directory, { withFileTypes: true }).catch(globEntries);
+        step = walk.next(entries);
+      }
+    }
+  };
+  fs.globSync = globSync;
+  fs.glob = function glob(pattern, options, callback) {
+    if (typeof options === 'function') [callback, options] = [options, undefined];
+    checkFileCallback(callback);
+    callFileCallback(Array.fromAsync(globPaths(pattern, options)), callback);
+  };
+  promises.glob = globPaths;
   fs.watch = (name, options, listener) => {
     if (typeof options === 'function') [listener, options] = [options, undefined];
     if (typeof options === 'string') options = { encoding: options };
@@ -1599,6 +1796,7 @@
   };
 
   const omitInspectStack = Symbol('omitInspectStack');
+  const inspectURLParts = Symbol();
   const arrayBufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
   function inspectConstructor(item, nativeName) {
     const prototype = Object.getPrototypeOf(item);
@@ -1617,7 +1815,16 @@
     return typeof item === 'bigint' ? text + 'n' : text;
   }
   function inspectAdapter(op, item, limit, options, depth) {
-    const { showHidden, getters, numericSeparator, customInspect } = options;
+    const { showHidden, getters, numericSeparator, customInspect, sorted } = options;
+    const date = types.isDate(item);
+    const regexp = types.isRegExp(item);
+    const nativeLabel = () => {
+      const constructor = inspectConstructor(item);
+      const name = date ? 'Date' : 'RegExp';
+      const value = date ? (Number.isNaN(Date.prototype.getTime.call(item)) ?
+        'Invalid Date' : Date.prototype.toISOString.call(item)) : RegExp.prototype.toString.call(item);
+      return constructor && constructor !== name ? constructor + ' ' + value : value;
+    };
     const functionLabel = () => {
       const async = types.isAsyncFunction(item);
       const generator = types.isGeneratorFunction(item);
@@ -1631,7 +1838,8 @@
         (constructor && constructor !== kind && constructor !== 'Function' ? ' ' + constructor : '') +
         (typeof tag === 'string' && tag !== kind && tag !== constructor ? ' [' + tag + ']' : '');
     };
-    const errorLabel = () => (!options[omitInspectStack] && item.stack) || '[' + String(item) + ']';
+    const errorLabel = () => (!options[omitInspectStack] && item.stack) ||
+      '[' + Error.prototype.toString.call(item) + ']';
     const error = item instanceof Error || types.isNativeError(item);
     if (op === 0) {
       if (typeof item === 'function') {
@@ -1646,15 +1854,14 @@
           !Object.keys(item).some((key) => !['name', 'message', 'stack'].includes(key))) {
         return errorLabel();
       }
-      if (item instanceof RegExp) return String(item);
-      if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
+      if ((date || regexp) && !showHidden && !Object.keys(item).length) return nativeLabel();
       return;
     }
     if (op === 1) {
       if (typeof item === 'function') return functionLabel();
       const name = typedArrayName.call(item);
       if (name) return '[' + (Buffer.isBuffer(item) ? 'Buffer' : name) + ']';
-      const constructor = inspectConstructor(item, depth);
+      const constructor = types.isArgumentsObject(item) ? '[Arguments]' : inspectConstructor(item, depth);
       if (types.isAnyArrayBuffer(item)) {
         const name = types.isSharedArrayBuffer(item) ? 'SharedArrayBuffer' : 'ArrayBuffer';
         return '[' + (constructor && constructor !== name ? constructor + ' [' + name + ']' : name) + ']';
@@ -1691,10 +1898,17 @@
     const bytes = buffer ? bufferInspectBytes(item) : undefined;
     const map = item instanceof Map;
     const set = item instanceof Set;
-    const keys = typedArray ? host('buffer', 'nonIndexKeys', item) : Reflect.ownKeys(item).filter((key) =>
+    let keys = typedArray ? host('buffer', 'nonIndexKeys', item) : Reflect.ownKeys(item).filter((key) =>
       (!error || !['name', 'message', 'stack', 'cause'].includes(key)) &&
       (showHidden || Object.prototype.propertyIsEnumerable.call(item, key)));
     const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
+    const compareKeys = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+    if (sorted) {
+      const indexes = array ? keys.filter(indexKey) : [];
+      const named = array ? keys.filter((key) => !indexKey(key)) : keys;
+      const label = (key) => typeof key === 'symbol' ? '[' + String(key) + ']' : key;
+      keys = indexes.concat(named.sort((a, b) => (typeof sorted === 'function' ? sorted : compareKeys)(label(a), label(b))));
+    }
     const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
     const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
     function property(key, label, owner = item) {
@@ -1719,7 +1933,11 @@
     const labelFor = (key, owner) => typeof key === 'symbol' || !Object.prototype.propertyIsEnumerable.call(owner, key)
       ? '[' + String(key) + ']' : key;
     function* entries() {
-      if (typedArray && !buffer) {
+      if (options[inspectURLParts] && isURL(item)) {
+        for (const key of ['href', 'origin', 'protocol', 'username', 'password', 'host', 'hostname', 'port', 'pathname', 'search', 'hash']) {
+          yield [3, key, item[key]];
+        }
+      } else if (typedArray && !buffer) {
         let index = 0;
         for (; index < Math.min(size, limit); index++) yield [1, item[index]];
         if (index < size) yield [0, remaining(size - index)];
@@ -1770,14 +1988,16 @@
       }
     }
     const iterator = entries();
-    const constructor = !map && !set && !error && typeof item !== 'function' ? inspectConstructor(item, depth) : '';
+    const constructor = types.isArgumentsObject(item) ? '[Arguments]' :
+      !map && !set && !error && typeof item !== 'function' ? inspectConstructor(item, depth) : '';
     return [() => iterator.next().value,
       () => buffer ? '<Buffer' + (bytes || keys.length === 0 ? ' ' + bytes : '') +
           (bytes && keys.length ? ',' : '') :
         typedArray ? (isBuffer ? 'Buffer(' + size + ') [Uint8Array]' : typedArray + '(' + size + ')') + ' [' :
         array ? (constructor && constructor !== 'Array' ? constructor + '(' + item.length + ') ' : '') + '[' :
         map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
-        error ? errorLabel() + ' {' : typeof item === 'function' ? functionLabel() + ' {' :
+        error ? errorLabel() + ' {' : date || regexp ? nativeLabel() + ' {' :
+        typeof item === 'function' ? functionLabel() + ' {' :
         constructor ? constructor + ' {' : '{', buffer ? 62 : array || typedArray ? 93 : 125, error];
   }
   function inspect(value, options = {}) {
@@ -1806,7 +2026,7 @@
     };
     return host('util', true, value, adapter, depth === null ? Infinity : depth,
       maxArrayLength === null ? Infinity : Math.max(0, maxArrayLength),
-      compact === false ? 0 : breakLength, colors, showProxy);
+      compact === false ? 0 : breakLength, colors, showProxy, breakLength, compact !== true);
   }
   const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false,
     numericSeparator: false, showHidden: false, getters: false, showProxy: false, customInspect: true };
@@ -2100,8 +2320,8 @@
     promisify, stripVTControlCharacters, styleText,
   };
 
-  function deepStrict(a, b, active = new Map()) {
-    return deepCompare(a, b, 'strict', active);
+  function deepStrict(a, b) {
+    return deepCompare(a, b, 'strict');
   }
   const typedArrayKind = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
   function orderedSubset(actual, expected, matches) {
@@ -2137,7 +2357,7 @@
     }
     return true;
   }
-  function deepCompare(a, b, mode, active = new Map()) {
+  function deepCompare(a, b, mode, active = []) {
     if (Object.is(a, b)) return true;
     const partial = mode === 'partial';
     const loose = mode === 'loose';
@@ -2147,17 +2367,23 @@
       return loose && !aObject && !bObject && typeof a !== 'function' && typeof b !== 'function' && a == b;
     }
     if (mode === 'strict' && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-    if (active.has(a)) return active.get(a) === b;
-    if ([...active.values()].includes(b)) return false;
-    active.set(a, b);
+    const leftCycle = active.findLastIndex(([left]) => left === a);
+    const rightCycle = active.findLastIndex(([, right]) => right === b);
+    if (leftCycle !== -1 && rightCycle !== -1) return leftCycle === rightCycle;
+    active.push([a, b]);
     try {
       const compare = (left, right) => deepCompare(left, right, mode, active);
       const tag = Object.prototype.toString.call(a);
       if (tag !== Object.prototype.toString.call(b)) return false;
-      if (types.isDate(a) && (!types.isDate(b) || !Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b)))) return false;
-      if (types.isRegExp(a) && (!types.isRegExp(b) || a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex)) return false;
-      if (types.isNativeError(a)) {
-        if (!types.isNativeError(b) || a.name !== b.name) return false;
+      const date = types.isDate(a);
+      if (date !== types.isDate(b) || (date && !Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b)))) return false;
+      const regexp = types.isRegExp(a);
+      if (regexp !== types.isRegExp(b) || (regexp && (a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex))) return false;
+      if (types.isNativeError(a) !== types.isNativeError(b)) return false;
+      const error = types.isNativeError(a) || a instanceof Error;
+      if (error !== (types.isNativeError(b) || b instanceof Error)) return false;
+      if (error) {
+        if (a.name !== b.name) return false;
         for (const key of ['message', 'cause', 'errors']) {
           const expected = Object.hasOwn(b, key);
           if (partial && !expected) continue;
@@ -2166,13 +2392,13 @@
         }
       }
       const array = Array.isArray(a);
-      if (array && (!Array.isArray(b) || (partial ? a.length < b.length : a.length !== b.length))) return false;
+      if (array !== Array.isArray(b) || (array && (partial ? a.length < b.length : a.length !== b.length))) return false;
       const elements = ArrayBuffer.isView(a);
       const buffer = types.isAnyArrayBuffer(a);
+      if (elements !== ArrayBuffer.isView(b) || buffer !== types.isAnyArrayBuffer(b)) return false;
       if (elements || buffer) {
         const kind = typedArrayKind.call(a);
-        if (elements !== ArrayBuffer.isView(b) || buffer !== types.isAnyArrayBuffer(b) ||
-            (elements && kind !== typedArrayKind.call(b)) ||
+        if ((elements && kind !== typedArrayKind.call(b)) ||
             (buffer && types.isSharedArrayBuffer(a) !== types.isSharedArrayBuffer(b))) return false;
         const view = (item) => buffer ? new Uint8Array(item) :
           new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
@@ -2181,9 +2407,11 @@
         if (partial && left.length !== right.length) {
           const match = (a, i, b, j) => Object.is(a[i], b[j]);
           if (!orderedSubset(kind ? a : left, kind ? b : right, match)) return false;
-        } else if (host('buffer', 'compare', left, right) !== 0) {
-          if (!loose || !kind?.startsWith('Float') || a.length !== b.length) return false;
+        } else if (loose && kind?.startsWith('Float')) {
+          if (a.length !== b.length) return false;
           for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        } else if (host('buffer', 'compare', left, right) !== 0) {
+          return false;
         }
       }
       const map = types.isMap(a);
@@ -2227,9 +2455,11 @@
         }
       }
       if (types.isPromise(a) || types.isWeakMap(a) || types.isWeakSet(a)) return false;
-      if (a instanceof URL && (!(b instanceof URL) || a.href !== b.href)) return false;
-      if (types.isBoxedPrimitive(a)) {
-        if (!types.isBoxedPrimitive(b)) return false;
+      const url = isURL(a);
+      if (url !== isURL(b) || (url && a.href !== b.href)) return false;
+      const boxed = types.isBoxedPrimitive(a);
+      if (boxed !== types.isBoxedPrimitive(b)) return false;
+      if (boxed) {
         for (const [test, type] of [['isNumberObject', Number], ['isStringObject', String], ['isBooleanObject', Boolean],
           ['isBigIntObject', BigInt], ['isSymbolObject', Symbol]]) {
           if (types[test](a) && (!types[test](b) ||
@@ -2241,9 +2471,7 @@
         const indexed = (object) => Object.keys(object).filter(indexKey);
         const left = indexed(a);
         const right = indexed(b);
-        if (right.length < b.length) {
-          if (!right.every((key) => Object.hasOwn(a, key) && compare(a[key], b[key]))) return false;
-        } else if (!orderedSubset(left, right, (left, i, right, j) => compare(a[left[i]], b[right[j]]))) return false;
+        if (!orderedSubset(left, right, (left, i, right, j) => compare(a[left[i]], b[right[j]]))) return false;
       }
       const keys = (object) => (loose || elements ? Object.keys(object).concat(loose ? [] :
         Object.getOwnPropertySymbols(object)) : Reflect.ownKeys(object)).filter((key) =>
@@ -2255,75 +2483,279 @@
       return (partial || left.length === right.length) &&
         right.every((key) => available.has(key) && compare(a[key], b[key]));
     } finally {
-      active.delete(a);
+      active.pop();
     }
   }
 
+  const comparisonHeaders = {
+    strictEqual: 'Expected values to be strictly equal:',
+    deepStrictEqual: 'Expected values to be strictly deep-equal:',
+    partialDeepStrictEqual: 'Expected values to be partially and strictly deep-equal:',
+  };
+  const comparisonInspect = {
+    compact: false, depth: Infinity, maxArrayLength: Infinity, customInspect: false, colors: false,
+    getters: true, sorted: true, showProxy: false, showHidden: false,
+    [omitInspectStack]: true,
+  };
+  const referenceValue = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
+  function diffLines(actual, expected, ignoreComma) {
+    const equal = (a, b) => a === b || (ignoreComma && (a === b + ',' || a + ',' === b));
+    const limit = Math.min(actual.length + expected.length, 512);
+    const origin = limit + 1;
+    const furthest = new Int32Array(origin * 2 + 1);
+    const trace = [];
+    const previous = (row, diagonal, edits) => diagonal === -edits ||
+      (diagonal !== edits && row[origin + diagonal - 1] < row[origin + diagonal + 1]) ?
+      diagonal + 1 : diagonal - 1;
+    for (let edits = 0; edits <= limit; edits++) {
+      trace.push(furthest.slice());
+      for (let diagonal = -edits; diagonal <= edits; diagonal += 2) {
+        const parent = previous(furthest, diagonal, edits);
+        let x = furthest[origin + parent] + (parent < diagonal ? 1 : 0);
+        let y = x - diagonal;
+        while (x < actual.length && y < expected.length && equal(actual[x], expected[y])) {
+          x++;
+          y++;
+        }
+        furthest[origin + diagonal] = x;
+        if (x < actual.length || y < expected.length) continue;
+        const lines = [];
+        for (let distance = edits; distance >= 0; distance--) {
+          const row = trace[distance];
+          const prior = previous(row, x - y, distance);
+          const startX = row[origin + prior];
+          const startY = startX - prior;
+          while (x > startX && y > startY) {
+            const a = actual[--x];
+            const b = expected[--y];
+            lines.push(['  ', a.length >= b.length ? a : b]);
+          }
+          if (distance > 0) lines.push(x > startX ? ['+ ', actual[--x]] : ['- ', expected[--y]]);
+        }
+        return lines.reverse();
+      }
+    }
+    return actual.map((line) => ['+ ', line]).concat(expected.map((line) => ['- ', line]));
+  }
+  function comparisonDiff(left, right, ignoreComma) {
+    const lines = diffLines(left, right, ignoreComma);
+    const output = [];
+    let skipped = false;
+    for (let i = 0; i < lines.length;) {
+      let end = i;
+      while (end < lines.length && lines[end][0] === '  ') end++;
+      if (end < lines.length && end - i > 7) {
+        output.push(...lines.slice(i, i + 5).map((line) => line.join('')), '...', lines[end - 1].join(''));
+        skipped = true;
+        i = end;
+      } else {
+        output.push(lines[i++].join(''));
+      }
+    }
+    return '+ actual - expected\n' + (skipped ? '... Skipped lines\n' : '') + '\n' + output.join('\n');
+  }
+  function assertionMessage(actual, expected, operator, message) {
+    const compares = Object.hasOwn(comparisonHeaders, operator);
+    if (message != null && !compares) return String(message);
+    const options = compares ? { ...comparisonInspect, [inspectURLParts]: true } : comparisonInspect;
+    const a = inspect(actual, options);
+    if (operator === 'notStrictEqual' || operator === 'notDeepStrictEqual') {
+      const header = operator === 'notDeepStrictEqual' ? 'Expected "actual" not to be strictly deep-equal to:' :
+        referenceValue(actual) ? 'Expected "actual" not to be reference-equal to "expected":' :
+          'Expected "actual" to be strictly unequal to:';
+      const lines = a.split('\n');
+      if (lines.length > 50) return header + '\n\n' + lines.slice(0, 46).join('\n') + '\n...\n';
+      return header + (a.length <= 5 ? ' ' : '\n\n') + a + (lines.length > 1 ? '\n' : '');
+    }
+    const b = inspect(expected, options);
+    if (compares) {
+      const bothReferences = referenceValue(actual) && referenceValue(expected);
+      const header = message ?? (operator === 'strictEqual' && bothReferences ?
+        'Expected "actual" to be reference-equal to "expected":' : comparisonHeaders[operator]);
+      if (a === b && bothReferences && message == null) {
+        const lines = a.split('\n');
+        return 'Values have same structure but are not reference-equal:\n' +
+          (lines.length > 50 ? '\n... Skipped lines\n' + lines.slice(0, 50).join('\n') + '\n...}' : '\n' + a) + '\n';
+      }
+      const shortLength = (value, text) => text.length - (typeof value === 'string' ? 2 : 0);
+      if (!bothReferences && !a.includes('\n') && !b.includes('\n') &&
+          shortLength(actual, a) + shortLength(expected, b) <= 12 && (actual !== 0 || expected !== 0)) {
+        return header + '\n\n' + a + ' !== ' + b + '\n';
+      }
+      let diff = comparisonDiff(a.split('\n'), b.split('\n'), actual !== null && typeof actual === 'object');
+      if (typeof actual === 'string' && typeof expected === 'string' && a.length + b.length <= 80) {
+        let index = 0;
+        while (index < a.length && a[index] === b[index]) index++;
+        if (index >= 3) diff += '\n' + ' '.repeat(index + 2) + '^';
+      }
+      return header + '\n' + diff + '\n';
+    }
+    if (operator === 'deepEqual') return 'Expected values to be loosely deep-equal:\n\n' + a + '\n\nshould loosely deep-equal\n\n' + b;
+    if (operator === 'notDeepEqual') return a === b ? 'Expected "actual" not to be loosely deep-equal to:\n\n' + a :
+      'Expected values not to be loosely deep-equal:\n\n' + a + '\n\nshould not loosely deep-equal\n\n' + b;
+    if (operator === 'fail') return 'Failed';
+    const shorten = (text) => text.length > 512 ? text.slice(0, 509) + '...' : text;
+    return shorten(inspect(actual, { customInspect: false })) + ' ' + operator +
+      ' ' + shorten(inspect(expected, { customInspect: false }));
+  }
   class AssertionError extends Error {
-    constructor({ message, actual, expected, operator } = {}) {
-      const options = { customInspect: false };
-      super(message ?? (operator === 'fail' ? 'Failed' :
-        operator === 'deepStrictEqual' && types.isNativeError(actual) && types.isNativeError(expected) ?
-          errorComparisonMessage(actual, expected) : inspect(actual, options) + ' ' + operator + ' ' + inspect(expected, options)));
+    constructor(options) {
+      if (options === null || typeof options !== 'object') {
+        throw invalidArgumentValue('options', 'of type object', options);
+      }
+      const { message, actual, expected, operator, stackStartFn, stackStartFunction } = options;
+      super(assertionMessage(actual, expected, operator, message));
       this.name = 'AssertionError';
       this.code = 'ERR_ASSERTION';
       Object.assign(this, { actual, expected, operator, generatedMessage: message == null });
+      Error.captureStackTrace(this, stackStartFn ?? stackStartFunction ?? AssertionError);
+    }
+    [inspectCustom](_depth, options) {
+      const truncate = (value) => {
+        if (typeof value !== 'string') return value;
+        const lines = value.split('\n', 11);
+        if (lines.length > 10) return lines.slice(0, 10).join('\n') + '\n...';
+        return value.length > 512 ? value.slice(512) + '...' : value;
+      };
+      const copy = Object.create(Object.getPrototypeOf(this), Object.getOwnPropertyDescriptors(this));
+      copy.actual = truncate(this.actual);
+      copy.expected = truncate(this.expected);
+      return inspect(copy, { ...options, customInspect: false, depth: 0 });
     }
   }
-  function errorComparisonMessage(actual, expected) {
-    const options = { compact: false, depth: Infinity, customInspect: false, [omitInspectStack]: true };
-    const left = inspect(actual, options).split('\n');
-    const right = inspect(expected, options).split('\n');
-    let start = 0, end = 0;
-    while (start < left.length && start < right.length && left[start] === right[start]) start++;
-    while (end < left.length - start && end < right.length - start &&
-      left.at(-end - 1) === right.at(-end - 1)) end++;
-    const lines = [
-      ...left.slice(0, start).map((line) => '  ' + line),
-      ...left.slice(start, left.length - end).map((line) => '+ ' + line),
-      ...right.slice(start, right.length - end).map((line) => '- ' + line),
-      ...(end ? left.slice(-end).map((line) => '  ' + line) : []),
-    ];
-    return 'Expected values to be strictly deep-equal:\n+ actual - expected\n\n' + lines.join('\n') + '\n';
+  function throwErrorMessage(message) {
+    if (types.isNativeError(message) || message instanceof Error) throw message;
   }
   function assertion(actual, expected, operator, message) {
-    if (message instanceof Error) throw message;
+    throwErrorMessage(message);
     throw new AssertionError({ message, actual, expected, operator });
   }
+  function assertionExpression() {
+    const location = host('assertSource', 3);
+    if (!location) return;
+    const [source, column] = location;
+    const line = source.split('\n', 1)[0];
+    const prefix = line.slice(Math.max(0, column - 1024), column);
+    let start = column - (prefix.match(/[$_\p{ID_Start}][$_\p{ID_Continue}]*(?:\??\.[\s]*[$_\p{ID_Start}][$_\p{ID_Continue}]*|\[(?:"[^"]*"|'[^']*')\])*(?:\??\.[\s]*)?$/u)?.[0].length ?? 0);
+    if (line[start] === '.') start++;
+    const text = source.slice(start);
+    const opening = text.indexOf('(');
+    if (opening < 0 || !/^[$_\p{ID_Start}]/u.test(text)) return;
+    for (let end = text.indexOf(')', opening + 1), attempts = 0;
+      end !== -1 && attempts < 32; end = text.indexOf(')', end + 1), attempts++) {
+      const expression = text.slice(0, end + 1);
+      if (host('isExpression', '(' + expression + ')')) {
+        const lines = expression.split(/\r?\n/);
+        const indent = line.match(/^\s*/)[0].length;
+        return lines.map((line, index) => index === 0 ? line : '  ' + line.replace(new RegExp('^ {0,' + indent + '}'), ''))
+          .join('\n').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,
+            (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+      }
+    }
+  }
+  function checkOk(caller, count, value, message) {
+    if (value) return;
+    throwErrorMessage(message);
+    const generated = message == null;
+    if (count === 0) {
+      message = 'No value argument passed to `assert.ok()`';
+    } else if (generated) {
+      const expression = assertionExpression();
+      if (expression) message = 'The expression evaluated to a falsy value:\n\n  ' + expression + '\n';
+    }
+    const error = new AssertionError({ message, actual: value, expected: true, operator: '==' });
+    error.generatedMessage = generated;
+    Error.captureStackTrace(error, caller);
+    throw error;
+  }
   function ok(value, message) {
-    if (!value) assertion(value, true, '==', message);
+    checkOk(ok, arguments.length, value, message);
   }
-  const strictEqual = (a, b, message) => { if (!Object.is(a, b)) assertion(a, b, 'strictEqual', message); };
-  const notStrictEqual = (a, b, message) => { if (Object.is(a, b)) assertion(a, b, 'notStrictEqual', message); };
-  const deepStrictEqual = (a, b, message) => { if (!deepStrict(a, b)) assertion(a, b, 'deepStrictEqual', message); };
-  const notDeepStrictEqual = (a, b, message) => { if (deepStrict(a, b)) assertion(a, b, 'notDeepStrictEqual', message); };
-  const deepEqual = (a, b, message) => { if (!deepCompare(a, b, 'loose')) assertion(a, b, 'deepEqual', message); };
-  const notDeepEqual = (a, b, message) => { if (deepCompare(a, b, 'loose')) assertion(a, b, 'notDeepEqual', message); };
-  const partialDeepStrictEqual = (a, b, message) => {
-    if (!deepCompare(a, b, 'partial')) assertion(a, b, 'partialDeepStrictEqual', message);
-  };
+  const looseEqual = (a, b) => a == b || Object.is(a, b);
+  function equality(operator, compare, negate = false) {
+    const name = operator === '==' ? 'equal' : operator === '!=' ? 'notEqual' : operator;
+    return { [name](a, b, message) {
+      if (arguments.length < 2) {
+        throw Object.assign(new TypeError('The "actual" and "expected" arguments must be specified'),
+          { code: 'ERR_MISSING_ARGS' });
+      }
+      if (compare(a, b) === negate) assertion(a, b, operator, message);
+    } }[name];
+  }
+  const strictEqual = equality('strictEqual', Object.is);
+  const notStrictEqual = equality('notStrictEqual', Object.is, true);
+  const deepStrictEqual = equality('deepStrictEqual', deepStrict);
+  const notDeepStrictEqual = equality('notDeepStrictEqual', deepStrict, true);
+  const deepLoose = (a, b) => deepCompare(a, b, 'loose');
+  const deepEqual = equality('deepEqual', deepLoose);
+  const notDeepEqual = equality('notDeepEqual', deepLoose, true);
+  const partialDeepStrictEqual = equality('partialDeepStrictEqual', (a, b) => deepCompare(a, b, 'partial'));
   function matchesErrorText(expected, error) {
-    if (expected.test(String(error))) return true;
+    if (RegExp.prototype.test.call(expected, String(error))) return true;
     return error instanceof Error && typeof error.code === 'string' &&
-      expected.test(error.name + ' [' + error.code + ']: ' + error.message);
+      RegExp.prototype.test.call(expected, error.name + ' [' + error.code + ']: ' + error.message);
   }
-  function throws(fn, expected, message) {
-    if (typeof fn !== 'function') throw new TypeError('Expected a function');
-    if (typeof expected === 'string') [message, expected] = [expected, undefined];
+  const noException = Symbol('no exception');
+  function thrownValue(fn) {
+    if (typeof fn !== 'function') throw invalidArgumentValue('fn', 'of type function', fn);
     try {
       fn();
     } catch (error) {
-      if (expected == null) return;
-      if (expected instanceof RegExp && matchesErrorText(expected, error)) return;
-      if (typeof expected === 'function') {
-        if ((expected.prototype && error instanceof expected) ||
-            (!(expected === Error || expected.prototype instanceof Error) && expected(error) === true)) return;
-      }
-      if (typeof expected === 'object' && !(expected instanceof RegExp) && error != null &&
-          Object.keys(expected).every((key) => matchesKey(error, expected, key))) return;
-      assertion(error, expected, 'throws', message);
+      return error;
     }
-    throw missingError('exception', 'throws', expected, message, throws);
+    return noException;
+  }
+  function throws(fn, expected, message) {
+    const actual = thrownValue(fn);
+    if (typeof expected === 'string' && message === undefined) {
+      if (actual === expected || actual?.message === expected) {
+        throw Object.assign(new TypeError('The "error/message" argument is ambiguous. The error' +
+          (actual === expected ? '' : ' message') + ' "' + expected + '" is identical to the message.'),
+          { code: 'ERR_AMBIGUOUS_ARGUMENT' });
+      }
+      [message, expected] = [expected, undefined];
+    }
+    if (expected != null && !referenceValue(expected)) {
+      throw invalidArgumentValue('error', 'of type function or an instance of Error, RegExp, or Object', expected);
+    }
+    if (actual === noException) throw missingError('exception', 'throws', expected, message, throws);
+    const { matched, validation, result, keys } = rejectionMatch(actual, expected);
+    if (matched) return;
+    const generated = message == null;
+    if (generated) {
+      if (types.isRegExp(expected)) {
+        message = 'The input did not match the regular expression ' + expected +
+          '. Input:\n\n' + inspect(String(actual)) + '\n';
+      } else if (validation) {
+        message = validationMessage(actual, expected, result);
+      } else if (typeof expected === 'function') {
+        const native = types.isNativeError(actual);
+        const name = native ? actual.constructor?.name || actual.name : inspect(actual, { depth: -1 });
+        message = 'The error is expected to be an instance of "' + expected.name + '". Received ' +
+          (native && name === expected.name ? 'an error with identical name but a different prototype.' : '"' + name + '"') +
+          (native && actual.message ? '\n\nError message:\n\n' + actual.message : '');
+      } else if (keys && actual !== null && typeof actual === 'object') {
+        message = assertionMessage(new Comparison(actual, keys), new Comparison(expected, keys, actual), 'deepStrictEqual');
+      }
+    }
+    if (keys && (actual === null || typeof actual !== 'object')) {
+      message = assertionMessage(actual, expected, 'deepStrictEqual', message);
+    }
+    const error = new AssertionError({ actual, expected, operator: 'throws', message, stackStartFn: throws });
+    error.generatedMessage = generated;
+    throw error;
+  }
+  function doesNotThrow(fn, expected, message) {
+    const actual = thrownValue(fn);
+    if (typeof expected === 'string' && message === undefined) [message, expected] = [expected, undefined];
+    if (expected != null && typeof expected !== 'function' && !types.isRegExp(expected)) {
+      throw invalidArgumentValue('expected', 'of type function or an instance of RegExp', expected);
+    }
+    if (actual === noException) return;
+    if (!rejectionMatch(actual, expected).matched) throw actual;
+    throw new AssertionError({ actual, expected, operator: 'doesNotThrow', stackStartFn: doesNotThrow,
+      message: 'Got unwanted exception' + (message ? ': ' + message : '.') +
+        '\nActual message: "' + actual?.message + '"' });
   }
   function missingError(what, operator, expected, message, caller) {
     const error = new AssertionError({ expected, operator,
@@ -2355,9 +2787,20 @@
     return expected[key] instanceof RegExp && typeof actual[key] === 'string'
       ? expected[key].test(actual[key]) : deepStrict(actual[key], expected[key]);
   }
+  class Comparison {
+    constructor(source, keys, actual) {
+      for (const key of keys) {
+        if (key in source) {
+          Object.defineProperty(this, key, { enumerable: true, configurable: true, writable: true,
+            value: actual && types.isRegExp(source[key]) && typeof actual[key] === 'string' &&
+              matchesKey(actual, source, key) ? actual[key] : source[key] });
+        }
+      }
+    }
+  }
   function rejectionMatch(actual, expected) {
     if (expected == null) return { matched: true };
-    if (expected instanceof RegExp) return { matched: matchesErrorText(expected, actual) };
+    if (types.isRegExp(expected)) return { matched: matchesErrorText(expected, actual) };
     if (typeof expected === 'function') {
       if (expected.prototype && actual instanceof expected) return { matched: true };
       if (expected === Error || Error.isPrototypeOf(expected)) return { matched: false };
@@ -2366,13 +2809,18 @@
     }
     if (typeof expected !== 'object') throw invalidArgumentValue('error', 'an object or function', expected);
     const keys = Object.keys(expected);
-    if (expected instanceof Error) keys.push('name', 'message');
+    if (types.isNativeError(expected)) keys.push('name', 'message');
     if (keys.length === 0 && actual !== null && typeof actual === 'object') {
       throw Object.assign(new TypeError("The argument 'error' may not be an empty object. Received " + inspect(expected)),
         { code: 'ERR_INVALID_ARG_VALUE' });
     }
-    return { matched: actual !== null && typeof actual === 'object' &&
+    return { keys, matched: actual !== null && typeof actual === 'object' &&
       keys.every((key) => key in actual && matchesKey(actual, expected, key)) };
+  }
+  function validationMessage(actual, expected, result) {
+    return 'The ' + (expected.name ? '"' + expected.name + '" ' : '') +
+      'validation function is expected to return "true". Received ' + inspect(result) +
+      (types.isNativeError(actual) ? '\n\nCaught error:\n\n' + actual : '');
   }
   async function rejects(promiseFn, expected, message) {
     const { actual } = await promiseRejection(promiseFn);
@@ -2382,9 +2830,7 @@
     if (matched) return;
     const generated = message == null;
     if (generated && validation) {
-      message = 'The ' + (expected.name ? '"' + expected.name + '" ' : '') +
-        'validation function is expected to return "true". Received ' + inspect(result) +
-        (actual instanceof Error ? '\n\nCaught error:\n\n' + actual : '');
+      message = validationMessage(actual, expected, result);
     }
     const error = new AssertionError({ actual, expected, operator: 'rejects', message });
     error.generatedMessage = generated;
@@ -2474,25 +2920,35 @@
     }
   }
   function matchString(value, regexp, message, negate) {
-    if (!(regexp instanceof RegExp)) {
+    if (!types.isRegExp(regexp)) {
       throw invalidArgumentValue('regexp', 'an instance of RegExp', regexp);
     }
+    let generated;
     if (typeof value !== 'string') {
-      throw invalidArgument('string', 'of type string', 'type ' + typeof value + ' (' + inspect(value) + ')');
+      generated = invalidArgument('string', 'of type string', 'type ' + typeof value + ' (' + inspect(value) + ')').message;
+    } else if (RegExp.prototype.test.call(regexp, value) === negate) {
+      generated = 'The input ' + (negate ? 'was expected to not match' : 'did not match') +
+        ' the regular expression ' + inspect(regexp) + '. Input:\n\n' + inspect(value) + '\n';
     }
-    if (regexp.test(value) === negate) assertion(value, regexp, negate ? 'doesNotMatch' : 'match', message);
+    if (generated === undefined) return;
+    throwErrorMessage(message);
+    const error = new AssertionError({ actual: value, expected: regexp,
+      operator: negate ? 'doesNotMatch' : 'match', message: message ?? generated });
+    error.generatedMessage = message == null;
+    throw error;
   }
   const assert = Object.assign(ok, {
     ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, deepEqual, notDeepEqual,
-    partialDeepStrictEqual, throws,
+    partialDeepStrictEqual, throws, doesNotThrow,
     rejects, doesNotReject, ifError, CallTracker,
-    equal(a, b, message) { if (a != b) assertion(a, b, '==', message); },
-    notEqual(a, b, message) { if (a == b) assertion(a, b, '!=', message); },
+    equal: equality('==', looseEqual), notEqual: equality('!=', looseEqual, true),
     match(value, regexp, message) { matchString(value, regexp, message, false); },
     doesNotMatch(value, regexp, message) { matchString(value, regexp, message, true); },
     fail(message) { assertion(undefined, undefined, 'fail', message); },
   });
-  const assertStrict = Object.assign((value, message) => ok(value, message), assert, {
+  const assertStrict = Object.assign(function strict(value, message) {
+    checkOk(strict, arguments.length, value, message);
+  }, assert, {
     equal: strictEqual, notEqual: notStrictEqual, deepEqual: deepStrictEqual, notDeepEqual: notDeepStrictEqual,
   });
   assert.strict = assertStrict;
@@ -2623,7 +3079,7 @@
       return Object.setPrototypeOf(new EventEmitter(), process.prototype);
     }
     Object.setPrototypeOf(process.prototype, EventEmitter.prototype);
-    return new process();
+    return Object.defineProperty(new process(), Symbol.toStringTag, { value: 'process', writable: true });
   }
   const mainThread = host('workerThreads', 'isMainThread');
   const signals = Object.fromEntries(host('signals'));
@@ -2708,7 +3164,7 @@
     else if (arg.startsWith('--redirect-warnings=')) warningFileFlag = arg.slice('--redirect-warnings='.length);
     else if (arg === '--title') processTitle = execArgv[++i];
     else if (arg.startsWith('--title=')) processTitle = arg.slice('--title='.length);
-    else if (['-e', '--eval', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
+    else if (['-e', '--eval', '-pe', '--input-type', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
   }
   const utilBinding = Object.fromEntries([
     'isAnyArrayBuffer', 'isArrayBuffer', 'isArrayBufferView', 'isAsyncFunction', 'isDataView',

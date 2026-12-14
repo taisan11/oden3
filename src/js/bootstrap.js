@@ -280,6 +280,7 @@
   }
   const { EventTarget, ErrorEvent, PromiseRejectionEvent } = web.globals;
   Object.setPrototypeOf(globalThis, EventTarget.prototype);
+  Object.defineProperty(globalThis, Symbol.toStringTag, { value: 'global', configurable: true });
   const navigatorToken = Symbol();
   class Navigator {
     constructor(token) { if (token !== navigatorToken) throw new TypeError('Illegal constructor'); }
@@ -571,7 +572,7 @@
       runInThisContext(code, options) {
         return new Script(code, options).runInThisContext(options);
       },
-      runInNewContext(code, contextObject, options) {
+      runInNewContext: function runInNewContext(code, contextObject, options) {
         return new Script(code, options).runInNewContext(contextObject, options);
       },
       runInContext(code, contextifiedObject, options) {
@@ -582,6 +583,7 @@
   {
     const EventEmitter = builtins.events;
     const { MessageChannel, MessagePort } = web.messagingClasses;
+    const workerErrorTypes = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
     class Worker extends EventEmitter {
       constructor(filename, options = {}) {
         super();
@@ -600,12 +602,25 @@
           });
           pump();
         }
-        this._exitPromise = done.then(([exitCode, errorMessage]) => {
-          if (errorMessage != null) {
-            const err = new Error(errorMessage);
-            if (this.listenerCount('error') > 0) this.emit('error', err);
+        this._exitPromise = done.then(([exitCode, error]) => {
+          try {
+            if (error != null) {
+              const [kind, name, message, code, stack] = error;
+              const err = new (workerErrorTypes[kind] ?? Error)(message);
+              if (name !== undefined && name !== err.name) {
+                Object.defineProperty(err, 'name', { value: name, writable: true, enumerable: true, configurable: true });
+              }
+              if (code !== undefined) {
+                Object.defineProperty(err, 'code', { value: code, writable: true, enumerable: true, configurable: true });
+              }
+              if (stack !== undefined) {
+                Object.defineProperty(err, 'stack', { value: stack, writable: true, configurable: true });
+              }
+              if (this.listenerCount('error') > 0) this.emit('error', err);
+            }
+          } finally {
+            this.emit('exit', exitCode);
           }
-          this.emit('exit', exitCode);
           return exitCode;
         });
       }
@@ -1510,7 +1525,7 @@
         const require = makeRequire(process.cwd(), null);
         for (let i = 0; i < execArgv.length; i++) {
           const arg = execArgv[i];
-          if (arg === '-e' || arg === '--eval' || arg === '--max-old-space-size' || arg === '--max-semi-space-size') i++;
+          if (['-e', '--eval', '-pe', '--input-type', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
           else if (arg === '-r' || arg === '--require') require(execArgv[++i]);
           else if (arg.startsWith('--require=')) require(arg.slice('--require='.length));
         }
@@ -1545,6 +1560,7 @@
         let print = false;
         for (let i = 0; i < execArgv.length; ++i) {
           const flag = execArgv[i];
+          if (flag === '--input-type') { ++i; continue; }
           if (flag.startsWith('--eval=')) print = false;
           if (['-e', '--eval', '-pe'].includes(flag)) {
             print = flag === '-pe';

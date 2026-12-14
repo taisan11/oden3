@@ -642,11 +642,12 @@ pub fn dispatch<'s>(
             } else if let Ok(ip) = host.parse::<IpAddr>() {
                 SocketAddr::new(ip, port)
             } else {
-                use std::net::ToSocketAddrs;
-                match (host.as_str(), port)
-                    .to_socket_addrs()
+                let runtime = scope.get_slot::<Runtime>()?;
+                match runtime
+                    .io
+                    .block_on(runtime.dns.resolver.socket_addrs(&host, port))
                     .ok()
-                    .and_then(|mut it| it.next())
+                    .and_then(|addrs| addrs.into_iter().next())
                 {
                     Some(a) => a,
                     None => {

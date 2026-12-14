@@ -646,7 +646,12 @@ pub fn dispatch<'s>(
     }
     let input = input.to_rust_string_lossy(scope);
     if op == 3 || op == 4 {
-        let host = Host::parse(&input)
+        let domain = input
+            .split(['/', '\\', '?', '#'])
+            .next()
+            .unwrap_or_default()
+            .replace(['\t', '\r', '\n'], "");
+        let host = Host::parse(&domain)
             .ok()
             .map(|host| match host {
                 Host::Domain(domain) if op == 4 => idna::domain_to_unicode(&domain).0,

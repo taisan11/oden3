@@ -920,6 +920,50 @@ fn invoke<'s>(
             }
             v8::Array::new_with_elements(scope, &[map, source]).into()
         }
+        "assertSource" => {
+            let skip = args.get(1).uint32_value(scope)? as usize;
+            let trace = v8::StackTrace::current_stack_trace(scope, skip + 1)?;
+            if skip < trace.get_frame_count() {
+                let frame = trace.get_frame(scope, skip)?;
+                let name = frame.get_script_name(scope)?.to_rust_string_lossy(scope);
+                if name.starts_with("oden3:") || name.starts_with("node:internal/") {
+                    return Some(v8::undefined(scope).into());
+                }
+                let source = frame.get_script_source(scope)?;
+                let source = crate::builtins::code_units(scope, source);
+                let line = frame.get_line_number().checked_sub(1)?;
+                let column = frame.get_column().checked_sub(1)?;
+                let start = if line == 0 {
+                    0
+                } else {
+                    source
+                        .iter()
+                        .enumerate()
+                        .filter(|&(_, unit)| *unit == 10)
+                        .nth(line - 1)?
+                        .0
+                        + 1
+                };
+                let end = source[start..]
+                    .iter()
+                    .position(|&unit| unit == 10)
+                    .map_or(source.len(), |offset| start + offset);
+                if column >= end - start {
+                    return Some(v8::undefined(scope).into());
+                }
+                let limit = source.len().min(end + 4096);
+                let text = crate::builtins::js_units(scope, &source[start..limit])?;
+                let column = v8::Integer::new_from_unsigned(scope, column as u32).into();
+                return Some(v8::Array::new_with_elements(scope, &[text, column]).into());
+            }
+            v8::undefined(scope).into()
+        }
+        "isExpression" => {
+            let source = Local::<v8::String>::try_from(value).ok()?;
+            v8::tc_scope!(let scope, scope);
+            let compiled = v8::Script::compile(scope, source, None).is_some();
+            return Some(v8::Boolean::new(scope, compiled).into());
+        }
         "kind" => {
             let path = string(scope, value)?;
             let kind = fs::metadata(path).map_or(0, |meta| {

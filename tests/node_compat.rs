@@ -109,6 +109,15 @@ impl Workspace {
                 }
             }
         }
+        if fixture == "node/parallel/test-assert-first-line.js" {
+            for name in ["assert-first-line.js", "assert-long-line.js"] {
+                fs::copy(
+                    source.join("node-main/test/fixtures").join(name),
+                    workspace.root.join("node/fixtures").join(name),
+                )
+                .unwrap();
+            }
+        }
         workspace
     }
 }

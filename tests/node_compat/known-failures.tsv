@@ -1,17 +1,11 @@
-bun-esm	bun/assert/assert-typedarray-deepequal.test.ts	behavior-mismatch	Missing expected exception (AssertionError)
 bun-esm	bun/buffer-concat.test.ts	behavior-mismatch	RangeError: Array buffer allocation failed
 bun-esm	bun/buffer.test.js	behavior-mismatch	with native Buffer.write > length overflow
 bun-esm	bun/events/event-emitter.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
 bun-esm	bun/fs/abort-signal-leak-read-write-file.test.ts	upstream-harness	expect(...).toRun is not a function
-bun-esm	bun/fs/cp.test.ts	behavior-mismatch	force: false' + 'errorOnExist: true' can throw
-bun-esm	bun/fs/dir.test.ts	behavior-mismatch	The "callback" argument must be a function. Received string
 bun-esm	bun/fs/fs-leak.test.js	missing-builtin-or-dependency	Cannot find module 'bun:internal-for-testing'
-bun-esm	bun/fs/fs-mkdir.test.ts	behavior-mismatch	throws for invalid recursive option types
 bun-esm	bun/fs/fs-oom.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:internal-for-testing'
-bun-esm	bun/fs/fs-promises-writeFile-async-iterator.test.ts	behavior-mismatch	The "data" argument must be of type string or an instance of Buffer
 bun-esm	bun/fs/fs-stats-truncate.test.ts	behavior-mismatch	TypeError: e is not iterable
 bun-esm	bun/fs/fs.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
-bun-esm	bun/fs/glob.test.ts	missing-api	fs.glob > has a length of 3
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	does not provide an export named 'ospath'
 bun-esm	bun/module/require-extensions.test.ts	missing-api	require.extensions shape makes sense
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
@@ -23,7 +17,6 @@ bun-esm	bun/process/process.test.js	missing-builtin-or-dependency	Error: Cannot 
 bun-esm	bun/process/stdin/stdin-fixtures.test.ts	upstream-harness	Not all stdin was sent
 bun-esm	bun/timers/node-timers.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:jsc'
 bun-esm	bun/url/pathToFileURL.test.ts	upstream-harness	expect(...).toRun is not a function
-bun-esm	bun/url/url-domain-ascii-unicode.test.js	behavior-mismatch	'null' deepStrictEqual null
 bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
 bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
 bun-esm	bun/url/url-parse-format.test.js	missing-api	url.parse is not a function
@@ -31,25 +24,19 @@ bun-esm	bun/url/url-parse-ipv6.test.ts	missing-api	url.parse is not a function
 bun-esm	bun/url/url-relative.test.js	missing-api	url.resolveObject is not a function
 bun-esm	bun/url/url.test.ts	missing-api	does not provide an export named 'parse'
 bun-esm	bun/util/bun-inspect.test.ts	missing-builtin-or-dependency	Cannot import module 'strip-ansi'
-bun-esm	bun/util/custom-inspect.test.js	behavior-mismatch	'{[Symbol(nodejs.util.inspect.custom)]:512}' strictEqual '{Symbol(nodejs.util.inspect.custom):512}'
+bun-esm	bun/util/custom-inspect.test.js	behavior-mismatch	+ '{[Symbol(nodejs.util.inspect.custom)]:512}'
 bun-esm	bun/util/mime-api.test.ts	missing-api	does not provide an export named 'MIMEParams'
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	+ 'DataView {}'
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/util/test-aborted.test.ts	missing-api	does not provide an export named 'aborted'
 bun-esm	bun/util/test-util-types.test.js	missing-api	Missing isEventTarget
 bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
 bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	util.promisify > promisify.custom > double promisify
 bun-esm	bun/util/util.test.js	missing-api	util.isArray is not a function
-node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
-node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
-node	node/parallel/test-assert-esm-cjs-message-verify.js	upstream-harness	Upstream skipped: requires --input-type for CommonJS and ESM eval
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
-node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
-node	node/parallel/test-assert-partial-deep-equal.js	missing-api	TypeError: vm.runInNewContext is not a constructor
-node	node/parallel/test-assert.js	behavior-mismatch	not ok - Errors created in different contexts
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-constructor-deprecation-error.js	behavior-mismatch	called 0 times; expected 1
-node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '
+node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	'oden3: No such file or directory (os error 2)'
 node	node/parallel/test-buffer-constructor-node-modules.js	missing-fixture	Error: Cannot find module '../common/child_process' from
 node	node/parallel/test-buffer-constructor-outside-node-modules.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-pending-deprecation.js	behavior-mismatch	called 0 times; expected 1
@@ -61,12 +48,12 @@ node	node/parallel/test-fs-existssync-memleak-longpath.js	missing-fixture	Error:
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-node	node/parallel/test-module-builtin.js	behavior-mismatch	AssertionError: false == true
+node	node/parallel/test-module-builtin.js	behavior-mismatch	assert(builtinModules.includes('sys'))
 node	node/parallel/test-module-children.js	deprecated-builtin	Cannot find module 'sys'
-node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	AssertionError: false == true
+node	node/parallel/test-module-isBuiltin.js	behavior-mismatch	assert(isBuiltin('sys'))
 node	node/parallel/test-module-loading-deprecated.js	missing-fixture	Error: Cannot find module '../fixtures/packages/missing-main'
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
-node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	AssertionError: <ref *1> {
+node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	+ <ref *1> {
 node	node/parallel/test-module-parent-setter-deprecation.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-module-strip-types.js	platform-or-upstream-skip	Upstream skipped: Requires Amaro
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
@@ -79,13 +66,13 @@ node	node/parallel/test-process-execve-abort.js	behavior-mismatch	AssertionError
 node	node/parallel/test-process-execve-permission-fail.js	unsupported-feature	AssertionError: process.execve should not have been allowed.
 node	node/parallel/test-process-load-env-file.js	missing-api	should check for permissions
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
-node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	AssertionError: 0 strictEqual 1
+node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	0 !== 1
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
-node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	AssertionError: undefined strictEqual
+node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	+ undefined
 node	node/parallel/test-url-format.js	behavior-mismatch	AssertionError: wonky format
 node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/url' from
 node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function
-node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.parse is not a function
+node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	message: 'url.parse is not a function'
 node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
 node	node/parallel/test-util-inspect-namespace.js	missing-api	TypeError: SourceTextModule is not a constructor

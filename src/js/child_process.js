@@ -254,8 +254,8 @@
         const inherited = process.execArgv;
         for (let i = 0; i < inherited.length; i++) {
           const flag = inherited[i];
-          if (flag === '-e' || flag === '--eval') { i++; continue; }
-          if (flag.startsWith('--eval=')) continue;
+          if (['-e', '--eval', '-pe', '--input-type'].includes(flag)) { i++; continue; }
+          if (flag.startsWith('--eval=') || flag.startsWith('--input-type=')) continue;
           execArgv.push(flag);
           if (['--title', '--redirect-warnings', '--max-old-space-size', '--max-semi-space-size'].includes(flag)) {
             execArgv.push(inherited[++i]);

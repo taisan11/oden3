@@ -3611,6 +3611,31 @@ fn eval_uses_commonjs_require_and_preserves_script_arguments() {
 }
 
 #[test]
+fn eval_input_type_selects_commonjs_or_esm() {
+    let fixture = Fixture::new();
+    fixture.write("message.mjs", "export default 'hello';");
+    let output = fixture.run(&[
+        "--input-type=module",
+        "--eval",
+        "import message from './message.mjs'; await Promise.resolve(); console.log(message, import.meta.main, typeof require, process.argv[1]);",
+        "argument",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hello true undefined argument\n");
+    let output = fixture.run(&[
+        "--input-type",
+        "commonjs",
+        "--eval",
+        "console.log(typeof require, process.execArgv[1]);",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "function commonjs\n");
+    let output = fixture.run(&["--input-type=module", "-pe", "1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("--print cannot be used with ESM input"));
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -4396,6 +4421,26 @@ fn wintertc_url_interfaces() {
 }
 
 #[test]
+fn node_url_domain_conversion_coerces_input_and_parses_hostname() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { domainToASCII, domainToUnicode } = require('node:url');
+      for (const convert of [domainToASCII, domainToUnicode]) {
+        assert.strictEqual(convert(null), 'null');
+        assert.strictEqual(convert(undefined), 'undefined');
+        assert.strictEqual(convert('exam\tple.com/path?q'), 'example.com');
+        assert.strictEqual(convert('a@b'), '');
+        assert.throws(() => convert(), { code: 'ERR_MISSING_ARGS' });
+        assert.throws(() => convert(Symbol()), TypeError);
+      }
+      assert.strictEqual(domainToASCII({ toString: () => 'españa.es' }), 'xn--espaa-rta.es');
+      assert.strictEqual(domainToUnicode('xn--espaa-rta.es'), 'españa.es');
+    "#,
+    );
+}
+
+#[test]
 fn wintertc_fetch_data_and_web_globals() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
@@ -5114,6 +5159,67 @@ fn worker_entry_does_not_dispatch_test_cli() {
     let output = f.run(&["main.js"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "worker load failed\n");
+}
+
+#[test]
+fn eval_workers_honor_input_type() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "--input-type=module",
+        "-e",
+        r#"
+        import { Worker } from 'node:worker_threads';
+        const sources = [
+          ["import { isMainThread } from 'node:worker_threads'; console.log(isMainThread);", {}],
+          ["console.log(typeof require);",
+            { execArgv: ['--input-type', 'commonjs'] }],
+        ];
+        for (const [source, options] of sources) {
+          const worker = new Worker(source, { eval: true, stdout: true, ...options });
+          const exit = new Promise((resolve, reject) => worker.on('exit', resolve).on('error', reject));
+          for await (const chunk of worker.stdout) {
+            process.stdout.write(chunk);
+          }
+          const code = await exit;
+          if (code !== 0) throw new Error('Worker exited with ' + code);
+        }
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "false\nfunction\n");
+}
+
+#[test]
+fn esm_eval_workers_emit_runtime_errors_before_exit() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "--input-type=module",
+        "-e",
+        r#"
+        import assert from 'node:assert/strict';
+        import { Worker } from 'node:worker_threads';
+        Object.freeze(Error.prototype);
+        Object.freeze(TypeError.prototype);
+        const worker = new Worker(
+          "await Promise.resolve(); throw Object.assign(new TypeError('worker boom'), { name: 'WorkerTypeError', code: 'ERR_WORKER_TEST' });",
+          { eval: true },
+        );
+        const errors = [];
+        worker.on('error', error => errors.push(error));
+        worker.on('exit', code => {
+          assert.strictEqual(code, 1);
+          assert.strictEqual(errors.length, 1);
+          assert.strictEqual(errors[0].constructor, TypeError);
+          assert.strictEqual(errors[0].name, 'WorkerTypeError');
+          assert.strictEqual(errors[0].message, 'worker boom');
+          assert.strictEqual(errors[0].code, 'ERR_WORKER_TEST');
+          assert.match(errors[0].stack, /^WorkerTypeError: worker boom\n/);
+          console.log('error before exit');
+        });
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "error before exit\n");
 }
 
 #[test]
@@ -6814,6 +6920,21 @@ fn esm_dynamic_imports_and_shared_cache() {
 }
 
 #[test]
+fn global_and_process_have_node_type_tags() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        for (const [value, tag] of [[globalThis, 'global'], [process, 'process']]) {
+          assert.strictEqual(Object.prototype.toString.call(value), '[object ' + tag + ']');
+          const fake = Object.assign(Object.create(Object.getPrototypeOf(value)), value);
+          assert.notDeepEqual(fake, value);
+          assert.notDeepStrictEqual(fake, value);
+        }
+        "#,
+    );
+}
+
+#[test]
 fn esm_json_attributes_and_module_urls() {
     let f = Fixture::new();
     f.write("value.json", r#"{"answer":42}"#);
@@ -7248,17 +7369,24 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         assert(dir.startsWith('sample-') && dir.length === 13);
         const file = join(dir, 'item');
         await p.writeFile(pathToFileURL(file), 'hello');
+        let iterated = false;
+        const chunks = (async function* () { iterated = true; yield 'replacement'; })();
+        await assert.rejects(p.writeFile(file, chunks, { encoding: 'invalid' }), { code: 'ERR_UNKNOWN_ENCODING' });
+        assert.strictEqual(iterated, false);
+        assert.strictEqual(fs.readFileSync(file, 'utf8'), 'hello');
         const fd = fs.openSync(file, fs.constants.O_RDWR);
         const read = Buffer.alloc(5);
         assert.strictEqual(fs.readSync(fd, read, 1, 3, 1), 3);
         assert.strictEqual(read.toString('hex'), '00656c6c00');
         assert.strictEqual(fs.writeSync(fd, 'O', 4), 1);
         assert(fs.fstatSync(fd) instanceof fs.Stats);
+        assert.strictEqual(fs.fstatSync(fd, { bigint: true }).size, 5n);
         fs.closeSync(fd);
         assert.throws(() => fs.fstatSync(fd), {code: 'EBADF', syscall: 'fstat'});
         const handle = await p.open(file, 'a+');
         await handle.appendFile('!');
         assert.strictEqual((await handle.stat()).size, 6);
+        assert.strictEqual((await handle.stat({ bigint: true })).size, 6n);
         assert.strictEqual((await handle.read({position: 4, length: 2})).buffer.subarray(0, 2).toString(), 'O!');
         await handle.sync();
         await handle.close();
@@ -7270,6 +7398,7 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         await p.truncate(file, 5);
         await p.utimes(file, 100, new Date(200000));
         assert.strictEqual((await p.stat(file)).mtimeMs, 200000);
+        assert.strictEqual((await p.stat(file, { bigint: true })).mtimeMs, 200000n);
         await p.access(file, fs.constants.R_OK);
         await p.chmod(file, '600');
         if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
@@ -7282,6 +7411,7 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
           const link = join(dir, 'link');
           fs.symlinkSync('item', link);
           assert(fs.lstatSync(link).isSymbolicLink());
+          assert(fs.lstatSync(link, { bigint: true }).isSymbolicLink());
           assert.strictEqual(fs.readlinkSync(link), 'item');
           assert.strictEqual(fs.realpathSync(link), fs.realpathSync(file));
           await p.unlink(link);
@@ -7333,6 +7463,57 @@ fn filesystem_cp_does_not_follow_destination_symlinks() {
       assert.throws(() => fs.cpSync('source-dir', 'dest-dir', { recursive: true }), { code: 'ENOTDIR' });
       assert.strictEqual(fs.lstatSync('dest-dir').isSymbolicLink(), true);
       assert.strictEqual(fs.existsSync('target-dir/child'), false);
+    "#,
+    );
+}
+
+#[test]
+fn filesystem_filtered_cp_normalizes_child_filter_paths() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const { join } = require('node:path');
+      const assert = require('node:assert/strict');
+      fs.mkdirSync('source');
+      fs.writeFileSync('source/entry', 'content');
+      (async () => {
+        for (const [copy, dest] of [[fs.cpSync, 'sync-copy'], [fs.promises.cp, 'async-copy']]) {
+          const calls = [];
+          await copy('./source', './' + dest, {
+            recursive: true,
+            filter(src, dst) { calls.push([src, dst]); return true; }
+          });
+          assert.deepStrictEqual(calls, [
+            ['./source', './' + dest],
+            [join('source', 'entry'), join(dest, 'entry')],
+          ]);
+        }
+      })();
+    "#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_filtered_cp_preserves_symlink_path_components() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.mkdirSync('data/nested', { recursive: true });
+      fs.symlinkSync('data/nested', 'link');
+      fs.writeFileSync('data/entry', 'content');
+      const options = { recursive: true, filter: () => true };
+      (async () => {
+        fs.cpSync('link/..', 'sync-copy', options);
+        await fs.promises.cp('link/..', 'async-copy', options);
+        for (const dir of ['sync-copy', 'async-copy']) {
+          assert.strictEqual(fs.readFileSync(dir + '/entry', 'utf8'), 'content');
+        }
+        console.log('copy ok');
+      })();
     "#,
     );
 }
@@ -8427,6 +8608,22 @@ fn filesystem_buffer_paths_keep_non_utf8_bytes() {
         await fs.promises.rename(source, dest);
         assert.strictEqual(fs.existsSync(source), false);
         assert.strictEqual(await fs.promises.readFile(dest, 'utf8'), 'content');
+        fs.mkdirSync('source');
+        const rawEntry = Buffer.concat([Buffer.from('source/'), dest]);
+        fs.renameSync(dest, rawEntry);
+        const [entry] = fs.readdirSync('source', { encoding: 'buffer' });
+        assert.deepStrictEqual(entry, dest);
+        const sourceDir = fs.opendirSync('source', { encoding: 'buffer' });
+        assert.deepStrictEqual(sourceDir.readSync().name, dest);
+        sourceDir.closeSync();
+        const options = { recursive: true, filter: () => true };
+        fs.cpSync('source', 'sync-copy', options);
+        await fs.promises.cp('source', 'async-copy', options);
+        for (const dir of ['sync-copy/', 'async-copy/']) {
+          const copied = Buffer.concat([Buffer.from(dir), dest]);
+          assert.strictEqual(fs.readFileSync(copied, 'utf8'), 'content');
+        }
+        fs.renameSync(rawEntry, dest);
         console.log('buffer paths ok');
       })();
     "#,
@@ -8801,6 +8998,82 @@ fn assert_async_errors_and_call_tracking() {
 }
 
 #[test]
+fn assertions_distinguish_self_references_from_independent_longer_cycles() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        const { isDeepStrictEqual } = require('node:util');
+        const self = {};
+        self.next = self;
+        const longer = { next: {} };
+        longer.next.next = longer;
+        assert.notDeepEqual(self, longer);
+        assert.notDeepStrictEqual(self, longer);
+        assert.strictEqual(isDeepStrictEqual(longer, self), false);
+        assert.throws(() => assert.partialDeepStrictEqual(self, longer), assert.AssertionError);
+        assert.deepStrictEqual(self, { next: { next: self } });
+        "#,
+    );
+}
+
+#[test]
+fn assert_accepts_native_errors_from_a_vm_context() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+      const error = new vm.runInNewContext("new SyntaxError('cross-realm')");
+      assert.strictEqual(error instanceof Error, false);
+      assert.throws(() => assert.ok(false, error), thrown => thrown === error);
+    "#,
+    );
+}
+
+#[test]
+fn assertions_throw_proxy_wrapped_error_messages_unchanged() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        const error = new Proxy(new Error('wrapped'), {});
+        for (const fail of [
+          () => assert.strictEqual(1, 2, error),
+          () => assert.ok(false, error),
+          () => assert.match('a', /b/, error),
+        ]) {
+          assert.throws(fail, thrown => thrown === error);
+        }
+        "#,
+    );
+}
+
+#[test]
+fn assert_matches_exception_types_and_reports_mismatches() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert');
+      const vm = require('node:vm');
+      const foreign = vm.runInNewContext("Object.assign(new Error('foreign error'), { code: 'ERR_FOREIGN' })");
+      const throwForeign = () => { throw foreign; };
+      assert.throws(throwForeign, /foreign error/);
+      assert.throws(() => assert.throws(throwForeign, /ERR_FOREIGN/),
+        error => error.code === 'ERR_ASSERTION' && error.actual === foreign);
+      const error = new TypeError('wrong type');
+      const throwError = () => { throw error; };
+      assert.throws(() => assert.throws(throwError, RangeError), {
+        operator: 'throws',
+        message: 'The error is expected to be an instance of "RangeError". Received "TypeError"\n\nError message:\n\nwrong type',
+        generatedMessage: true
+      });
+      assert.throws(() => assert.doesNotThrow(throwError, TypeError), {
+        operator: 'doesNotThrow',
+        message: 'Got unwanted exception.\nActual message: "wrong type"'
+      });
+      assert.throws(() => assert.doesNotThrow(throwError, RangeError), thrown => thrown === error);
+    "#,
+    );
+}
+
+#[test]
 fn buffer_inspect_and_assert_compatibility() {
     let f = Fixture::new();
     let output = f.check(r#"
@@ -9160,6 +9433,112 @@ fn dgram_receives_ipv4_multicast_on_the_loopback_interface() {
         "#,
     );
     assert_eq!(stdout(&output).trim(), "UDP multicast");
+}
+
+#[test]
+fn dns_hostname_resolution() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const dgram = require('node:dgram');
+        const dns = require('node:dns').promises;
+        const net = require('node:net');
+        const { once } = require('node:events');
+
+        (async () => {
+          const timeout = setTimeout(() => { throw new Error('DNS test timed out'); }, 5000);
+          assert.deepEqual(await dns.lookup('127.0.0.1', { all: true, family: 6 }),
+                           [{ address: '127.0.0.1', family: 4 }]);
+          for (const hostname of ['127.1', '127.0.1', '0177.0.0.01', '0x7f000001', '2130706433']) {
+            assert.deepEqual(await dns.lookup(hostname, { all: true }),
+                             [{ address: '127.0.0.1', family: 4 }]);
+          }
+          await assert.rejects(dns.lookup('127.1', { family: 6 }), { code: 'ENOTFOUND' });
+          const loopbacks = await dns.lookup('localhost', { all: true, order: 'ipv4first' });
+          assert.deepEqual(loopbacks[0], { address: '127.0.0.1', family: 4 });
+          assert.deepEqual(await dns.lookup('localhost', { family: 4 }), loopbacks[0]);
+          await assert.rejects(dns.lookup('does-not-exist.invalid.'), {
+            code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: 'does-not-exist.invalid.',
+          });
+
+          const fixture = dgram.createSocket('udp4');
+          fixture.on('message', (query, peer) => {
+            let questionEnd = 12;
+            while (query[questionEnd]) questionEnd += 1 + query[questionEnd];
+            questionEnd += 5;
+            const header = Buffer.from(query.subarray(0, 12));
+            header.writeUInt16BE(0x8180, 2);
+            header.writeUInt16BE(1, 6);
+            header.writeUInt16BE(0, 10);
+            const type = query.readUInt16BE(questionEnd - 4);
+            const data = type === 12 ? Buffer.from('\x07fixture\x04test\0', 'ascii')
+                                     : Buffer.from([192, 0, 2, 42]);
+            const answer = Buffer.from([0xc0, 12, 0, type, 0, 1, 0, 0, 0, 30, 0, data.length]);
+            fixture.send(Buffer.concat([header, query.subarray(12, questionEnd), answer, data]),
+                         peer.port, peer.address);
+          });
+          fixture.bind(0, '127.0.0.1');
+          await once(fixture, 'listening');
+          const resolver = new dns.Resolver();
+          resolver.setServers([`127.0.0.1:${fixture.address().port}`]);
+          assert.deepEqual(await resolver.resolve4('fixture.test', { ttl: true }),
+                           [{ address: '192.0.2.42', ttl: 30 }]);
+          assert.deepEqual(await resolver.reverse('127.0.0.1'), ['fixture.test']);
+          const silent = dgram.createSocket('udp4');
+          silent.bind(0, '127.0.0.1');
+          await once(silent, 'listening');
+          resolver.setServers([
+            `127.0.0.1:${silent.address().port}`,
+            `127.0.0.1:${fixture.address().port}`,
+          ]);
+          assert.deepEqual(await resolver.resolve4('fixture.test'), ['192.0.2.42']);
+          silent.close();
+          fixture.close();
+
+          const tcp = net.createServer(socket => socket.end());
+          tcp.listen(0, 'localhost');
+          await once(tcp, 'listening');
+          const socket = net.connect({ host: 'localhost', port: tcp.address().port });
+          await once(socket, 'connect');
+          socket.destroy();
+          tcp.close();
+
+          let port;
+          const server = Oden.serve({
+            hostname: 'localhost', port: 0, onListen: (info) => { port = info.port; },
+            fetch: () => new Response('ok'),
+          });
+          assert.equal(await (await fetch(`http://localhost:${port}/`)).text(), 'ok');
+          server.shutdown();
+          clearTimeout(timeout);
+          console.log('DNS hostname resolution');
+        })().catch(err => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "DNS hostname resolution");
+}
+
+#[test]
+#[cfg(windows)]
+fn dns_lookup_without_system_root() {
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .env_remove("SystemRoot")
+        .args([
+            "-e",
+            r#"
+            const timeout = setTimeout(() => { throw new Error('DNS lookup did not settle'); }, 5000);
+            require('node:dns').lookup('localhost', (err, address) => {
+              clearTimeout(timeout);
+              if (err) throw err;
+              console.log(address);
+            });
+            "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(matches!(stdout(&output).trim(), "127.0.0.1" | "::1"));
 }
 
 #[test]

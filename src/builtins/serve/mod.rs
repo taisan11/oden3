@@ -1105,7 +1105,15 @@ fn start<'s>(
     } else {
         None
     };
-    let (listener, address) = match socket::bind((hostname.as_str(), port)) {
+    let runtime = scope.get_slot::<Runtime>()?;
+    let bind = match hostname.parse::<std::net::IpAddr>() {
+        Ok(ip) => socket::bind(SocketAddr::new(ip, port)),
+        Err(_) => runtime
+            .io
+            .block_on(runtime.dns.resolver.socket_addrs(&hostname, port))
+            .and_then(|addrs| socket::bind(addrs.as_slice())),
+    };
+    let (listener, address) = match bind {
         Ok(listener) => listener,
         Err(error) => return Some(throw_error(scope, &error.to_string())),
     };
