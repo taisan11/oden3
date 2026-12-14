@@ -3611,6 +3611,31 @@ fn eval_uses_commonjs_require_and_preserves_script_arguments() {
 }
 
 #[test]
+fn eval_input_type_selects_commonjs_or_esm() {
+    let fixture = Fixture::new();
+    fixture.write("message.mjs", "export default 'hello';");
+    let output = fixture.run(&[
+        "--input-type=module",
+        "--eval",
+        "import message from './message.mjs'; await Promise.resolve(); console.log(message, import.meta.main, typeof require, process.argv[1]);",
+        "argument",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hello true undefined argument\n");
+    let output = fixture.run(&[
+        "--input-type",
+        "commonjs",
+        "--eval",
+        "console.log(typeof require, process.execArgv[1]);",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "function commonjs\n");
+    let output = fixture.run(&["--input-type=module", "-pe", "1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("--print cannot be used with ESM input"));
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -4396,6 +4421,26 @@ fn wintertc_url_interfaces() {
 }
 
 #[test]
+fn node_url_domain_conversion_coerces_input_and_parses_hostname() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { domainToASCII, domainToUnicode } = require('node:url');
+      for (const convert of [domainToASCII, domainToUnicode]) {
+        assert.strictEqual(convert(null), 'null');
+        assert.strictEqual(convert(undefined), 'undefined');
+        assert.strictEqual(convert('exam\tple.com/path?q'), 'example.com');
+        assert.strictEqual(convert('a@b'), '');
+        assert.throws(() => convert(), { code: 'ERR_MISSING_ARGS' });
+        assert.throws(() => convert(Symbol()), TypeError);
+      }
+      assert.strictEqual(domainToASCII({ toString: () => 'españa.es' }), 'xn--espaa-rta.es');
+      assert.strictEqual(domainToUnicode('xn--espaa-rta.es'), 'españa.es');
+    "#,
+    );
+}
+
+#[test]
 fn wintertc_fetch_data_and_web_globals() {
     let output = Fixture::new().check(r#"
       const assert = require('node:assert/strict');
@@ -5114,6 +5159,67 @@ fn worker_entry_does_not_dispatch_test_cli() {
     let output = f.run(&["main.js"]);
     assert!(output.status.success(), "{}", stderr(&output));
     assert_eq!(stdout(&output), "worker load failed\n");
+}
+
+#[test]
+fn eval_workers_honor_input_type() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "--input-type=module",
+        "-e",
+        r#"
+        import { Worker } from 'node:worker_threads';
+        const sources = [
+          ["import { isMainThread } from 'node:worker_threads'; console.log(isMainThread);", {}],
+          ["console.log(typeof require);",
+            { execArgv: ['--input-type', 'commonjs'] }],
+        ];
+        for (const [source, options] of sources) {
+          const worker = new Worker(source, { eval: true, stdout: true, ...options });
+          const exit = new Promise((resolve, reject) => worker.on('exit', resolve).on('error', reject));
+          for await (const chunk of worker.stdout) {
+            process.stdout.write(chunk);
+          }
+          const code = await exit;
+          if (code !== 0) throw new Error('Worker exited with ' + code);
+        }
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "false\nfunction\n");
+}
+
+#[test]
+fn esm_eval_workers_emit_runtime_errors_before_exit() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "--input-type=module",
+        "-e",
+        r#"
+        import assert from 'node:assert/strict';
+        import { Worker } from 'node:worker_threads';
+        Object.freeze(Error.prototype);
+        Object.freeze(TypeError.prototype);
+        const worker = new Worker(
+          "await Promise.resolve(); throw Object.assign(new TypeError('worker boom'), { name: 'WorkerTypeError', code: 'ERR_WORKER_TEST' });",
+          { eval: true },
+        );
+        const errors = [];
+        worker.on('error', error => errors.push(error));
+        worker.on('exit', code => {
+          assert.strictEqual(code, 1);
+          assert.strictEqual(errors.length, 1);
+          assert.strictEqual(errors[0].constructor, TypeError);
+          assert.strictEqual(errors[0].name, 'WorkerTypeError');
+          assert.strictEqual(errors[0].message, 'worker boom');
+          assert.strictEqual(errors[0].code, 'ERR_WORKER_TEST');
+          assert.match(errors[0].stack, /^WorkerTypeError: worker boom\n/);
+          console.log('error before exit');
+        });
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "error before exit\n");
 }
 
 #[test]
@@ -6811,6 +6917,21 @@ fn esm_dynamic_imports_and_shared_cache() {
         assert!(output.status.success(), "{}", stderr(&output));
         assert_eq!(stdout(&output), "dynamic ok\n");
     }
+}
+
+#[test]
+fn global_and_process_have_node_type_tags() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        for (const [value, tag] of [[globalThis, 'global'], [process, 'process']]) {
+          assert.strictEqual(Object.prototype.toString.call(value), '[object ' + tag + ']');
+          const fake = Object.assign(Object.create(Object.getPrototypeOf(value)), value);
+          assert.notDeepEqual(fake, value);
+          assert.notDeepStrictEqual(fake, value);
+        }
+        "#,
+    );
 }
 
 #[test]
@@ -8872,6 +8993,82 @@ fn assert_async_errors_and_call_tracking() {
         finished = true;
       })();
       process.on('exit', () => assert(finished));
+    "#,
+    );
+}
+
+#[test]
+fn assertions_distinguish_self_references_from_independent_longer_cycles() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        const { isDeepStrictEqual } = require('node:util');
+        const self = {};
+        self.next = self;
+        const longer = { next: {} };
+        longer.next.next = longer;
+        assert.notDeepEqual(self, longer);
+        assert.notDeepStrictEqual(self, longer);
+        assert.strictEqual(isDeepStrictEqual(longer, self), false);
+        assert.throws(() => assert.partialDeepStrictEqual(self, longer), assert.AssertionError);
+        assert.deepStrictEqual(self, { next: { next: self } });
+        "#,
+    );
+}
+
+#[test]
+fn assert_accepts_native_errors_from_a_vm_context() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+      const error = new vm.runInNewContext("new SyntaxError('cross-realm')");
+      assert.strictEqual(error instanceof Error, false);
+      assert.throws(() => assert.ok(false, error), thrown => thrown === error);
+    "#,
+    );
+}
+
+#[test]
+fn assertions_throw_proxy_wrapped_error_messages_unchanged() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        const error = new Proxy(new Error('wrapped'), {});
+        for (const fail of [
+          () => assert.strictEqual(1, 2, error),
+          () => assert.ok(false, error),
+          () => assert.match('a', /b/, error),
+        ]) {
+          assert.throws(fail, thrown => thrown === error);
+        }
+        "#,
+    );
+}
+
+#[test]
+fn assert_matches_exception_types_and_reports_mismatches() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert');
+      const vm = require('node:vm');
+      const foreign = vm.runInNewContext("Object.assign(new Error('foreign error'), { code: 'ERR_FOREIGN' })");
+      const throwForeign = () => { throw foreign; };
+      assert.throws(throwForeign, /foreign error/);
+      assert.throws(() => assert.throws(throwForeign, /ERR_FOREIGN/),
+        error => error.code === 'ERR_ASSERTION' && error.actual === foreign);
+      const error = new TypeError('wrong type');
+      const throwError = () => { throw error; };
+      assert.throws(() => assert.throws(throwError, RangeError), {
+        operator: 'throws',
+        message: 'The error is expected to be an instance of "RangeError". Received "TypeError"\n\nError message:\n\nwrong type',
+        generatedMessage: true
+      });
+      assert.throws(() => assert.doesNotThrow(throwError, TypeError), {
+        operator: 'doesNotThrow',
+        message: 'Got unwanted exception.\nActual message: "wrong type"'
+      });
+      assert.throws(() => assert.doesNotThrow(throwError, RangeError), thrown => thrown === error);
     "#,
     );
 }

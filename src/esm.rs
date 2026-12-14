@@ -34,6 +34,26 @@ pub fn run_entry<'s>(
     evaluate(scope, module)
 }
 
+pub fn run_eval<'s>(
+    scope: &mut PinScope<'s, '_>,
+    filename: &str,
+    code: &str,
+) -> Option<Local<'s, v8::Promise>> {
+    let module = compile_module(scope, filename, code)?;
+    let descriptor = v8::Object::new(scope);
+    let format = js_string(scope, "module");
+    set(scope, descriptor, "format", format)?;
+    let cached = CachedModule {
+        module: Global::new(scope, module),
+        descriptor: Global::new(scope, descriptor),
+        synthetic_exports: Vec::new(),
+    };
+    let modules = &mut scope.get_slot_mut::<Runtime>()?.modules;
+    modules.entry = Some(filename.into());
+    modules.cache.insert((filename.into(), None), cached);
+    evaluate(scope, module)
+}
+
 pub fn is_module(scope: &mut PinScope<'_, '_>, name: &str) -> Option<bool> {
     Some(bridge(scope, "isModule", name, None)?.is_true())
 }
@@ -229,6 +249,17 @@ fn load<'s>(
         .cache
         .insert(key, cached);
     Some(module)
+}
+
+fn compile_module<'s>(
+    scope: &mut PinScope<'s, '_>,
+    filename: &str,
+    code: &str,
+) -> Option<Local<'s, v8::Module>> {
+    let code = v8::String::new(scope, code)?;
+    let origin = origin(scope, filename, true)?;
+    let mut source = v8::script_compiler::Source::new(code, Some(&origin));
+    v8::script_compiler::compile_module(scope, &mut source)
 }
 
 fn cached_module<'a>(
