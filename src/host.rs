@@ -780,16 +780,26 @@ fn invoke<'s>(
             let code = args.get(2).to_string(scope)?;
             compile_commonjs(scope, &filename, code)?
         }
-        "sourceMapURL" => {
-            if let Ok(function) = Local::<v8::Function>::try_from(value) {
-                function.get_script_origin(scope).source_map_url()?
+        "sourceMapDirectives" => {
+            let (map, source) = if let Ok(function) = Local::<v8::Function>::try_from(value) {
+                let origin = function.get_script_origin(scope);
+                (origin.source_map_url()?, origin.resource_name()?)
             } else {
                 v8::tc_scope!(let scope, scope);
                 let code = Local::<v8::String>::try_from(value).ok()?;
-                v8::Script::compile(scope, code, None)
-                    .map(|script| script.get_unbound_script(scope).get_source_mapping_url(scope))
-                    .unwrap_or_else(|| v8::undefined(scope).into())
+                let Some(script) = v8::Script::compile(scope, code, None) else {
+                    return Some(v8::undefined(scope).into());
+                };
+                let script = script.get_unbound_script(scope);
+                (
+                    script.get_source_mapping_url(scope),
+                    script.get_source_url(scope),
+                )
+            };
+            if !map.is_string() {
+                return Some(v8::undefined(scope).into());
             }
+            v8::Array::new_with_elements(scope, &[map, source]).into()
         }
         "kind" => {
             let path = string(scope, value)?;

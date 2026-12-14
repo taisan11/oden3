@@ -5882,12 +5882,12 @@ fn module_source_maps() {
     let map = r#"{"version":3,"sources":["original.ts"],"names":["original"],"mappings":"AASEA"}"#;
     f.write(
         "entry.cjs",
-        "module.exports = new Error('mapped'); //# sourceMappingURL=entry.cjs.map\n",
+        "module.exports = new Error('mapped'); //# sourceMappingURL=entry.cjs.map\n//# sourceURL=https://example.test/entry.cjs\n",
     );
     f.write("entry.cjs.map", map);
     f.write(
         "entry.mjs",
-        &format!("export default 42; //# sourceMappingURL=data:application/json,{map}\n"),
+        &format!("export default new Error('mapped'); //# sourceMappingURL=data:application/json,{map}\n//# sourceURL=https://example.test/entry.mjs\n"),
     );
     f.write(
         "literal.cjs",
@@ -5935,11 +5935,14 @@ fn module_source_maps() {
         assert.strictEqual(findSourceMap(require.resolve('./literal.cjs')), undefined);
         assert.strictEqual(findSourceMap(require.resolve('./last.cjs')).findEntry(0, 0).name, 'original');
         const esm = new URL('./entry.mjs', import.meta.url);
-        assert.strictEqual((await import(esm.href)).default, 42);
+        const esmError = (await import(esm.href)).default;
         const original = new URL('./original.ts', import.meta.url);
         assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap('https://example.test/entry.mjs'), findSourceMap(esm.href));
         assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')).findEntry(0, 0).name, 'original');
+        assert.strictEqual(findSourceMap('https://example.test/entry.cjs'), findSourceMap(require.resolve('./entry.cjs')));
         assert.ok(error.stack.includes(fileURLToPath(original) + ':10:3)'), error.stack);
+        assert.ok(esmError.stack.includes(fileURLToPath(original) + ':10:3'), esmError.stack);
         process.setSourceMapsEnabled(false);
         assert.strictEqual(getSourceMapsSupport().enabled, false);
         assert.strictEqual(process.sourceMapsEnabled, false);
@@ -5947,6 +5950,16 @@ fn module_source_maps() {
     );
     let output = f.run(&["--enable-source-maps", "main.mjs"]);
     assert!(output.status.success(), "{}", stderr(&output));
+    let eval = format!(
+        "console.log(new Error('mapped').stack);\n//# sourceURL=https://example.test/eval.js\n//# sourceMappingURL=data:application/json,{map}"
+    );
+    let output = f.run(&["--enable-source-maps", "-e", &eval]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("https://example.test/original.ts:10:3"),
+        "{}",
+        stdout(&output)
+    );
 }
 
 #[test]

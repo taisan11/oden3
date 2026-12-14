@@ -1104,19 +1104,26 @@
   }
   function getSourceMapsSupport() { return sourceMapsSupport; }
   const inNodeModules = (name) => /(?:^|[/\\])node_modules[/\\]/.test(name);
+  function sourceMapKey(name) {
+    if (!path.isAbsolute(name) && /^[a-z][a-z\d+.-]*:/i.test(name)) {
+      return new builtins.url.URL(name).href;
+    }
+    return moduleURL(path.resolve(name));
+  }
 
   function cacheCompiledSourceMap(filename, source, compiled, generated = false) {
     if (sourceMapsSupport.enabled && (!generated || sourceMapsSupport.generatedCode)) {
-      cacheSourceMap(filename, source, host('sourceMapURL', compiled), generated);
+      const directives = host('sourceMapDirectives', compiled);
+      if (directives) cacheSourceMap(filename, source, directives[0], directives[1], generated);
     }
   }
-  function cacheSourceMap(filename, source, reference, generated = false) {
+  function cacheSourceMap(filename, source, reference, sourceURL, generated = false) {
     if (!sourceMapsSupport.enabled || typeof reference !== 'string' ||
         (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return;
     try {
-      const sourceURL = generated && [...source.matchAll(/^\s*\/\/#\s+sourceURL=(\S+)[ \t]*$/gm)].at(-1)?.[1];
-      if (generated && !sourceURL) return;
-      const file = moduleURL(sourceURL ? path.resolve(sourceURL) : filename);
+      const alias = typeof sourceURL === 'string' && sourceURL !== filename ? sourceMapKey(sourceURL) : undefined;
+      if (generated && !alias) return;
+      const file = generated ? alias : sourceMapKey(filename);
       const url = new builtins.url.URL(reference, file);
       const inline = url.protocol === 'data:';
       let text;
@@ -1142,20 +1149,23 @@
       }
       resolveSources(payload);
       const lineLengths = source.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.length);
-      sourceMaps.set(file, new SourceMap(payload, { lineLengths }));
+      const map = new SourceMap(payload, { lineLengths });
+      sourceMaps.set(file, map);
+      if (alias) sourceMaps.set(alias, map);
     } catch {}
   }
   function findSourceMap(filename) {
     if (typeof filename !== 'string' || filename.startsWith('node:') ||
         (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return undefined;
-    return sourceMaps.get(moduleURL(path.isAbsolute(filename) || /^[a-z][a-z\d+.-]*:/i.test(filename) ? filename : path.resolve(filename)));
+    try { return sourceMaps.get(sourceMapKey(filename)); } catch { return undefined; }
   }
   function prepareMappedStack(error, sites) {
     return [String(error), ...sites.map((site) => {
       const raw = String(site);
       const filename = site.getScriptNameOrSourceURL();
       const line = site.getLineNumber(), column = site.getColumnNumber();
-      const entry = filename && findSourceMap(filename)?.findEntry(line - 1, column - 1);
+      const map = findSourceMap(site.getFileName()) ?? findSourceMap(filename);
+      const entry = map?.findEntry(line - 1, column - 1);
       if (entry?.originalSource === undefined) return '    at ' + raw;
       const file = entry.originalSource.startsWith('file:') ? moduleFilename(entry.originalSource) : entry.originalSource;
       return '    at ' + raw.replace(`${filename}:${line}:${column}`,
@@ -1487,7 +1497,7 @@
         validateImport(descriptor.format, referrer.attributes);
         return descriptor;
       }
-      case 'cacheModuleSourceMap': return cacheSourceMap(name, referrer[0], referrer[1]);
+      case 'cacheModuleSourceMap': return cacheSourceMap(name, referrer[0], referrer[1], referrer[2]);
       case 'validateImport': return validateImport(referrer.format, referrer.attributes);
       case 'requireModuleError': throw moduleError(name, 'Cannot synchronously require ES module ' + referrer);
       case 'resolveImportMeta': return resolveImport(name, referrer, TypeError);

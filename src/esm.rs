@@ -183,7 +183,8 @@ fn load<'s>(
         let script = module.get_unbound_module_script(scope);
         let reference = script.get_source_mapping_url(scope);
         if reference.is_string() {
-            let context = v8::Array::new_with_elements(scope, &[original, reference]);
+            let alias = script.get_source_url(scope);
+            let context = v8::Array::new_with_elements(scope, &[original, reference, alias]);
             bridge_value(scope, "cacheModuleSourceMap", name, context.into())?;
         }
         module
