@@ -8838,6 +8838,11 @@ fn dns_hostname_resolution() {
           const timeout = setTimeout(() => { throw new Error('DNS test timed out'); }, 5000);
           assert.deepEqual(await dns.lookup('127.0.0.1', { all: true, family: 6 }),
                            [{ address: '127.0.0.1', family: 4 }]);
+          for (const hostname of ['127.1', '127.0.1', '0177.0.0.01', '0x7f000001', '2130706433']) {
+            assert.deepEqual(await dns.lookup(hostname, { all: true }),
+                             [{ address: '127.0.0.1', family: 4 }]);
+          }
+          await assert.rejects(dns.lookup('127.1', { family: 6 }), { code: 'ENOTFOUND' });
           const loopbacks = await dns.lookup('localhost', { all: true, order: 'ipv4first' });
           assert.deepEqual(loopbacks[0], { address: '127.0.0.1', family: 4 });
           assert.deepEqual(await dns.lookup('localhost', { family: 4 }), loopbacks[0]);

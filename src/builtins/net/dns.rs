@@ -110,10 +110,49 @@ fn system_hosts() -> Hosts {
     Hosts::from_system().unwrap_or_default()
 }
 
+fn parse_legacy_ipv4(hostname: &str) -> Option<Ipv4Addr> {
+    let mut parts = hostname.split('.').peekable();
+    let mut address = 0u32;
+    for index in 0..4 {
+        let part = parts.next()?;
+        let (digits, radix) =
+            if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+                (hex, 16)
+            } else if part.starts_with('0') {
+                (part, 8)
+            } else {
+                (part, 10)
+            };
+        if digits.starts_with('+') {
+            return None;
+        }
+        let value = u32::from_str_radix(digits, radix).ok()?;
+        let remaining_bits = 8 * (3 - index);
+        if parts.peek().is_none() {
+            if value >> remaining_bits > 255 {
+                return None;
+            }
+            return Some(Ipv4Addr::from(address | value));
+        }
+        if value > 255 {
+            return None;
+        }
+        address |= value << remaining_bits;
+    }
+    None
+}
+
 impl Resolver {
     async fn addresses(&self, hostname: &str, family: i32) -> Result<Vec<IpAddr>, NetError> {
         if let Ok(ip) = hostname.parse() {
             return Ok(vec![ip]);
+        }
+        if let Some(ip) = parse_legacy_ipv4(hostname) {
+            return Ok(if family == 6 {
+                Vec::new()
+            } else {
+                vec![ip.into()]
+            });
         }
         let ascii =
             to_ascii_hostname(hostname).map_err(|_| NetError::Message("invalid hostname"))?;
