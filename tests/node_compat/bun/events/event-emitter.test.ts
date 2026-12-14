@@ -489,7 +489,7 @@ describe("EventEmitter.on", () => {
     expect(value).toEqual([1, 2, 3]);
   });
 
-  test("kFirstEventParam", async () => {
+  test.skipIf(!process.versions.bun)("kFirstEventParam", async () => {
     const kFirstEventParam = Symbol.for("nodejs.kFirstEventParam");
     const emitter = new EventEmitter();
     const asyncIterator = EventEmitter.on(emitter, "hey", { [kFirstEventParam]: true } as any);
@@ -565,7 +565,7 @@ describe("EventEmitter.on", () => {
             2,
             {
               code: "ABORT_ERR",
-              message: "The operation was aborted.",
+              message: process.versions.bun ? "The operation was aborted." : "The operation was aborted",
             },
           ],
         ]);

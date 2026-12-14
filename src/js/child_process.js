@@ -1,4 +1,4 @@
-(function (host, process, timers, EventEmitter, Buffer, stream) {
+(function (host, process, timers, EventEmitter, Buffer, stream, signals) {
   'use strict';
 
   const { Readable, Writable } = stream;
@@ -98,14 +98,17 @@
       spawnfile: request[0], spawnargs: [request[5] ?? request[0], ...request[1]],
     });
     let id;
-    const kill = (discard) => {
-      if (id === undefined || !host('childKill', id, discard)) return false;
+    const kill = (discard, signal = signals.SIGKILL) => {
+      if (id === undefined || !host('childKill', id, discard, signal)) return false;
       child.killed = true;
       return true;
     };
-    child.kill = (signal = 'SIGKILL') => {
-      if (signal !== 'SIGKILL' && signal !== 9) throw new TypeError('Only SIGKILL is supported');
-      return kill(false);
+    child.kill = (signal = 'SIGTERM') => {
+      if (typeof signal === 'string' && Object.hasOwn(signals, signal)) signal = signals[signal];
+      if (!Number.isInteger(signal) || signal < 0 || signal > 0x7fffffff) {
+        throw Object.assign(new TypeError('Unknown signal: ' + String(signal)), { code: 'ERR_UNKNOWN_SIGNAL' });
+      }
+      return kill(false, signal);
     };
     try {
       [id, child.pid] = host('childStart', request);

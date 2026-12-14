@@ -158,6 +158,37 @@ fn invoke<'s>(
             let kind = string(scope, value)?;
             v8::Number::new(scope, crate::host_resources::memory(&kind) as f64).into()
         }
+        "processRss" => match crate::host_resources::resident_set_size() {
+            Ok(bytes) => v8::Number::new(scope, bytes as f64).into(),
+            Err(error) => return resource_error(scope, "memoryUsage", error),
+        },
+        "heapStats" => {
+            let array_buffers = scope
+                .get_slot::<Runtime>()?
+                .array_buffer_bytes
+                .load(std::sync::atomic::Ordering::Relaxed);
+            let stats = scope.get_heap_statistics();
+            let entries: Vec<_> = [
+                stats.total_heap_size(),
+                stats.used_heap_size(),
+                stats.external_memory(),
+                array_buffers,
+                stats.total_heap_size_executable(),
+                stats.total_physical_size(),
+                stats.total_available_size(),
+                stats.heap_size_limit(),
+                stats.malloced_memory(),
+                stats.peak_malloced_memory(),
+                stats.number_of_native_contexts(),
+                stats.number_of_detached_contexts(),
+                stats.total_global_handles_size(),
+                stats.used_global_handles_size(),
+            ]
+            .into_iter()
+            .map(|bytes| v8::Number::new(scope, bytes as f64).into())
+            .collect();
+            v8::Array::new_with_elements(scope, &entries).into()
+        }
         "priority" => {
             let pid = value.int32_value(scope)?;
             let requested = args.get(2);
@@ -521,8 +552,9 @@ fn invoke<'s>(
             let id = value.uint32_value(scope)?;
             if op == "childKill" {
                 let discard = args.get(2).is_true();
+                let signal = args.get(3).int32_value(scope)?;
                 let child = scope.get_slot_mut::<Runtime>()?.children.get_mut(&id)?;
-                let killed = child.kill();
+                let killed = child.signal(signal);
                 if discard {
                     child.discard_output();
                 }
@@ -1048,7 +1080,13 @@ pub(crate) fn byte_array<'s>(
     bytes: Vec<u8>,
 ) -> Option<Local<'s, Value>> {
     let len = bytes.len();
-    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    let store = match scope.get_slot::<Runtime>() {
+        Some(runtime) => {
+            crate::array_buffer_memory::backing_store(bytes, &runtime.array_buffer_bytes)
+        }
+        None => v8::ArrayBuffer::new_backing_store_from_vec(bytes),
+    }
+    .make_shared();
     let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
     Some(v8::Uint8Array::new(scope, buffer, 0, len)?.into())
 }

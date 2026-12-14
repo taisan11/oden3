@@ -18,6 +18,30 @@ pub struct ProcessIo {
 }
 
 #[cfg(unix)]
+fn stdin_can_ref() -> bool {
+    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+    // SAFETY: fstat initializes the output on success.
+    if unsafe { libc::fstat(0, stat.as_mut_ptr()) } != 0 {
+        return false;
+    }
+    let kind = unsafe { stat.assume_init() }.st_mode & libc::S_IFMT;
+    matches!(kind, libc::S_IFIFO | libc::S_IFSOCK)
+        || std::io::IsTerminal::is_terminal(&std::io::stdin())
+}
+
+#[cfg(windows)]
+fn stdin_can_ref() -> bool {
+    use std::os::windows::io::AsRawHandle;
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetFileType(handle: std::os::windows::io::RawHandle) -> u32;
+    }
+    // SAFETY: GetFileType only queries the borrowed stdin handle.
+    let pipe = unsafe { GetFileType(std::io::stdin().as_raw_handle()) } == 3;
+    pipe || std::io::IsTerminal::is_terminal(&std::io::stdin())
+}
+
+#[cfg(unix)]
 const KEEP_DISPOSITION: [i32; 4] = [libc::SIGCHLD, libc::SIGWINCH, libc::SIGURG, libc::SIGCONT];
 
 pub fn dispatch<'s>(
@@ -26,6 +50,7 @@ pub fn dispatch<'s>(
 ) -> Option<Local<'s, Value>> {
     let op = string(scope, args.get(1))?;
     match op.as_str() {
+        "stdinCanRef" => Some(v8::Boolean::new(scope, stdin_can_ref()).into()),
         #[cfg(unix)]
         "signalWatch" => {
             let signal = args.get(2).int32_value(scope)?;

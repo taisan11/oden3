@@ -2,6 +2,76 @@
 use std::fs;
 use std::io;
 
+pub(super) fn resident_set_size() -> io::Result<u64> {
+    #[cfg(target_os = "linux")]
+    {
+        let stat = fs::read_to_string("/proc/self/statm")?;
+        let pages = stat
+            .split_ascii_whitespace()
+            .nth(1)
+            .and_then(|field| field.parse::<u64>().ok())
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "invalid /proc/self/statm")
+            })?;
+        let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        if page_size <= 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pages * page_size as u64)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut info = std::mem::MaybeUninit::<libc::proc_taskinfo>::uninit();
+        let size = size_of::<libc::proc_taskinfo>() as i32;
+        let result = unsafe {
+            libc::proc_pidinfo(
+                libc::getpid(),
+                libc::PROC_PIDTASKINFO,
+                0,
+                info.as_mut_ptr().cast(),
+                size,
+            )
+        };
+        if result != size {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { info.assume_init() }.pti_resident_size)
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct Counters {
+            size: u32,
+            page_faults: u32,
+            peak_working_set: usize,
+            working_set: usize,
+            other: [usize; 6],
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn K32GetProcessMemoryInfo(
+                process: *mut std::ffi::c_void,
+                counters: *mut Counters,
+                size: u32,
+            ) -> i32;
+        }
+        let mut counters = std::mem::MaybeUninit::<Counters>::uninit();
+        if unsafe {
+            K32GetProcessMemoryInfo(
+                GetCurrentProcess(),
+                counters.as_mut_ptr(),
+                size_of::<Counters>() as u32,
+            )
+        } == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(unsafe { counters.assume_init() }.working_set as u64)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    Err(io::ErrorKind::Unsupported.into())
+}
+
 #[cfg(unix)]
 pub(super) fn cpu_usage() -> io::Result<(f64, f64)> {
     let mut usage = std::mem::MaybeUninit::<libc::rusage>::uninit();

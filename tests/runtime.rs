@@ -4893,6 +4893,26 @@ fn timer_handles_control_liveness_and_immediate_batches() {
 }
 
 #[test]
+#[cfg(unix)]
+fn child_process_exit_reports_signal_name() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { spawn } = require('node:child_process');
+      const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1000)']);
+      child.on('exit', (code, signal) => {
+        assert.strictEqual(code, null);
+        assert.strictEqual(signal, 'SIGUSR2');
+        assert.strictEqual(child.signalCode, 'SIGUSR2');
+        console.log(signal);
+      });
+      assert(child.kill('SIGUSR2'));
+    "#,
+    );
+    assert_eq!(stdout(&output), "SIGUSR2\n");
+}
+
+#[test]
 fn child_process_commands_and_oden3_children() {
     let f = Fixture::new();
     f.write(
@@ -5982,6 +6002,76 @@ fn process_timing_resources_and_uncaught_callbacks() {
       throw Error('entry');
     "#,
     );
+}
+
+#[test]
+fn process_memory_usage_and_diagnostic_reports() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const initial = process.memoryUsage();
+      assert(process.memoryUsage.rss() > 0);
+      assert(initial.rss > 0 && initial.heapTotal >= initial.heapUsed && initial.heapUsed > 0);
+      const array = new ArrayBuffer(4 * 1024 * 1024);
+      const bytes = Buffer.alloc(array.byteLength);
+      const later = process.memoryUsage();
+      assert(later.arrayBuffers >= initial.arrayBuffers + array.byteLength + bytes.length);
+      assert(later.external >= later.arrayBuffers);
+
+      const error = Object.assign(new Error('diagnostic'), { code: 'EXAMPLE' });
+      const report = process.report.getReport(error);
+      assert.strictEqual(report.header.processId, process.pid);
+      assert.strictEqual(report.header.trigger, 'GetReport');
+      assert.strictEqual(report.header.filename, null);
+      assert.strictEqual(report.javascriptStack.message, 'Error: diagnostic');
+      assert.strictEqual(report.javascriptStack.errorProperties.code, 'EXAMPLE');
+      assert(report.javascriptStack.stack.length > 0);
+      assert(report.javascriptHeap.memoryLimit > 0 && report.resourceUsage.rss > 0);
+      assert('environmentVariables' in report && 'networkInterfaces' in report.header);
+      assert.throws(() => process.report.getReport('invalid'), { code: 'ERR_INVALID_ARG_TYPE' });
+      process.report.directory = 'reports';
+      fs.mkdirSync('reports');
+      process.report.filename = 'runtime.json';
+      process.report.excludeEnv = true;
+      process.report.excludeNetwork = true;
+      process.report.compact = true;
+      assert.strictEqual(process.report.writeReport(error), 'runtime.json');
+      const contents = fs.readFileSync('reports/runtime.json', 'utf8');
+      const written = JSON.parse(contents);
+      assert.strictEqual(contents.trim().split('\n').length, 1);
+      assert.strictEqual(written.header.filename, 'runtime.json');
+      assert.strictEqual(written.header.trigger, 'WriteReport');
+      assert(!('environmentVariables' in written) && !('networkInterfaces' in written.header));
+        "#,
+    );
+    f.write(
+        "fatal.cjs",
+        "process.report.reportOnUncaughtException = true; process.report.filename = 'uncaught.json'; throw Error('fatal');",
+    );
+    let output = f.run(&["fatal.cjs"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let report = std::fs::read_to_string(f.0.join("uncaught.json")).unwrap();
+    assert!(report.contains("\"trigger\": \"Exception\"") && report.contains("Error: fatal"));
+}
+
+#[test]
+fn esm_entry_exceptions_reach_process_handlers_once() {
+    let f = Fixture::new();
+    f.write(
+        "entry.mjs",
+        "import assert from 'node:assert/strict';
+         const origins = [];
+         process.on('uncaughtExceptionMonitor', (error, origin) => origins.push(origin));
+         process.on('unhandledRejection', () => assert.fail('entry rejection leaked'));
+         process.setUncaughtExceptionCaptureCallback(error => assert.strictEqual(error.message, 'entry'));
+         setTimeout(() => assert.deepStrictEqual(origins, ['unhandledRejection']), 5);
+         await Promise.resolve();
+         throw Error('entry');",
+    );
+    let output = f.run(&["entry.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
 }
 
 #[test]
@@ -8681,6 +8771,66 @@ fn filesystem_utimes_does_not_open_fifo_for_reading() {
 }
 
 #[test]
+fn add_abort_listener_exceptions_do_not_stop_notification() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { addAbortListener } = require('node:events');
+      const controller = new AbortController();
+      const seen = [];
+      process.on('uncaughtException', (error) => seen.push(error.message));
+      controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+      addAbortListener(controller.signal, () => { throw Error('listener'); });
+      addAbortListener(controller.signal, (event) => {
+        assert.strictEqual(event.target, controller.signal);
+        seen.push('notified');
+      });
+      controller.abort();
+      seen.push('returned');
+      process.on('exit', () => {
+        assert.deepStrictEqual(seen, ['notified', 'returned', 'listener']);
+      });
+    "#,
+    );
+}
+
+#[test]
+fn readline_async_iterator_receives_input_errors() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const input = require('node:fs').createReadStream('missing.txt');
+      const lines = require('node:readline').createInterface({ input });
+      (async () => {
+        await assert.rejects(async () => {
+          for await (const line of lines) assert.fail(line);
+        }, { code: 'ENOENT' });
+        lines.close();
+        assert.strictEqual(input.listenerCount('error'), 0);
+        console.log('caught');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "caught\n");
+}
+
+#[test]
+fn rejection_handlers_drain_next_ticks_before_exit() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      process.once('beforeExit', () => Promise.reject(new Error('boom')));
+      process.once('uncaughtException', (error, origin) => {
+        assert.strictEqual(error.message, 'boom');
+        assert.strictEqual(origin, 'unhandledRejection');
+        process.nextTick(() => console.log('tick'));
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "tick\n");
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(
@@ -8869,6 +9019,20 @@ fn package_exports_and_scoped_module_types() {
     "#,
     );
     assert_eq!(stdout(&output), "package cjs ok\n");
+}
+
+#[test]
+fn buffer_string_slices_use_array_buffer_view_byte_ranges() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const backing = Uint8Array.from([0, 0, 65, 66, 67, 68, 0, 0]).buffer;
+      for (const view of [new Uint16Array(backing, 2, 2), new DataView(backing, 2, 4)]) {
+        assert.strictEqual(Buffer.prototype.latin1Slice.call(view, 0, 4), 'ABCD');
+        assert.strictEqual(Buffer.prototype.hexSlice.call(view, 1, 3), '4243');
+      }
+    "#,
+    );
 }
 
 #[test]

@@ -1,4 +1,4 @@
-(function (host, timers, Buffer, reportException, EventEmitter, invalidArgumentValue) {
+(function (host, timers, Buffer, reportException, EventEmitter, invalidArgumentValue, nextTick) {
   'use strict';
 
   const usv = (value) => String(value).toWellFormed();
@@ -200,7 +200,8 @@
               try {
                 callEventListener(callback, target, record.node && nodeArgs ? nodeArgs[0] : event);
               } catch (error) {
-                reportException(error);
+                if (event.#type === 'abort' && target instanceof AbortSignal) nextTick(() => { throw error; });
+                else reportException(error);
               } finally {
                 event.#passive = false;
               }

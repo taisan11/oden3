@@ -5,6 +5,8 @@
   },
   "devDependencies": {
     "cjs-module-lexer": "2.2.0",
-    "rolldown": "1.5.0"
+    "detect-libc": "2.1.2",
+    "rolldown": "1.5.0",
+    "strip-ansi": "7.2.0"
   }
 }

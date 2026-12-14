@@ -2,12 +2,9 @@
 
 const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { spawnSync } = require('node:child_process');
-const { readFile } = require('node:fs/promises');
-const { setTimeout: sleep } = require('node:timers/promises');
-const { fileURLToPath, pathToFileURL } = require('node:url');
 const { format, inspect } = require('node:util');
 const nodeTest = require('node:test');
+const Bun = require('./compat.cjs');
 const pendingAssertions = new AsyncLocalStorage();
 
 function registerWith(register, wrap) {
@@ -57,6 +54,39 @@ const afterEach = hook(nodeTest.afterEach);
 
 const matchingObject = Symbol('matchingObject');
 const matchingString = Symbol('matchingString');
+const matchingType = Symbol('matchingType');
+const extensions = new Map();
+
+function inlineSnapshot(snapshot) {
+  const lines = snapshot.replace(/\r\n/g, '\n').split('\n');
+  if (lines.length === 1) return snapshot;
+  const indents = lines.slice(1).filter(line => line.trim()).map(line => line.match(/^\s*/)[0].length);
+  const indent = Math.min(...indents);
+  return lines.slice(1, -1).map(line => line.slice(indent)).join('\n');
+}
+
+function snapshotValue(value, depth = 0) {
+  const childIndent = '  '.repeat(depth + 1);
+  const indent = '  '.repeat(depth);
+  if (typeof value === 'string') return '"' + value.replaceAll('\n', '\n' + indent) + '"';
+  if (Array.isArray(value)) {
+    const entries = value.map(item => childIndent + snapshotValue(item, depth + 1) + ',');
+    return entries.length ? '[\n' + entries.join('\n') + '\n' + indent + ']' : '[]';
+  }
+  if (value !== null && (Object.getPrototypeOf(value) === Object.prototype ||
+      Object.getPrototypeOf(value) === null)) {
+    const entries = Object.keys(value).sort().map(key => {
+      const item = value[key];
+      if (typeof item === 'string' && item.includes('\n')) {
+        return childIndent + JSON.stringify(key) + ': \n' +
+          indent + snapshotValue(item, depth) + '\n' + indent + ',';
+      }
+      return childIndent + JSON.stringify(key) + ': ' + snapshotValue(item, depth + 1) + ',';
+    });
+    return entries.length ? '{\n' + entries.join('\n') + '\n' + indent + '}' : '{}';
+  }
+  return inspect(value);
+}
 function matchObject(actual, expected) {
   expected = expected?.[matchingObject] ?? expected;
   if (expected?.[matchingString] !== undefined) {
@@ -76,7 +106,14 @@ function matchObject(actual, expected) {
   }
 }
 
-function normalizePlainObjects(value, seen = new WeakMap()) {
+function normalizePlainObjects(value, seen = new WeakMap(), actual) {
+  if (value?.[matchingType]) {
+    const type = value[matchingType];
+    const primitives = new Map([[Number, 'number'], [String, 'string'], [Boolean, 'boolean'],
+      [BigInt, 'bigint'], [Symbol, 'symbol'], [Function, 'function']]);
+    assert.ok(typeof actual === primitives.get(type) || actual instanceof type, 'Expected ' + type.name);
+    return normalizePlainObjects(actual);
+  }
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value);
   const prototype = Object.getPrototypeOf(value);
@@ -86,7 +123,9 @@ function normalizePlainObjects(value, seen = new WeakMap()) {
   seen.set(value, copy);
   for (const key of Reflect.ownKeys(value)) {
     if (!Object.prototype.propertyIsEnumerable.call(value, key)) continue;
-    Object.defineProperty(copy, key, { value: normalizePlainObjects(value[key], seen), enumerable: true });
+    Object.defineProperty(copy, key, {
+      value: normalizePlainObjects(value[key], seen, actual?.[key]), enumerable: true,
+    });
   }
   return copy;
 }
@@ -94,7 +133,9 @@ function normalizePlainObjects(value, seen = new WeakMap()) {
 function expect(actual) {
   const matchers = {
     toBe(expected) { assert.strictEqual(actual, expected); },
-    toEqual(expected) { assert.deepStrictEqual(normalizePlainObjects(actual), normalizePlainObjects(expected)); },
+    toEqual(expected) {
+      assert.deepStrictEqual(normalizePlainObjects(actual), normalizePlainObjects(expected, new WeakMap(), actual));
+    },
     toStrictEqual(expected) { assert.deepStrictEqual(actual, expected); },
     toBeTrue() { assert.strictEqual(actual, true); },
     toBeFalse() { assert.strictEqual(actual, false); },
@@ -145,8 +186,27 @@ function expect(actual) {
       if (typeof result?.then === 'function') return assert.rejects(result, expected);
       assert.throws(() => {}, expected);
     },
-    toThrowWithCode(code) { assert.throws(actual, { code }); },
+    toThrowWithCode(type, code) {
+      if (code === undefined) assert.throws(actual, { code: type });
+      else assert.throws(actual, error => error instanceof type && error.code === code);
+    },
+    toBeOneOf(expected) { assert.ok(expected.some(value => Object.is(value, actual))); },
+    toMatchInlineSnapshot(snapshot) {
+      assert.strictEqual(snapshotValue(actual), inlineSnapshot(snapshot));
+    },
+    toThrowErrorMatchingInlineSnapshot(snapshot) {
+      assert.throws(actual, error => {
+        expect(String(error?.message ?? error)).toMatchInlineSnapshot(snapshot);
+        return true;
+      });
+    },
   };
+  for (const [key, match] of extensions) {
+    matchers[key] = (...args) => {
+      const { pass, message } = match(actual, ...args);
+      if (!pass) assert.fail(message());
+    };
+  }
   matchers.toThrowError = matchers.toThrow;
   matchers.toBeCalled = matchers.toHaveBeenCalled;
   const find = (target, key) => Object.hasOwn(target, key) ? target[key] : undefined;
@@ -197,29 +257,11 @@ function expect(actual) {
 }
 
 expect.unreachable = () => assert.fail('Unreachable');
+expect.any = type => ({ [matchingType]: type });
 expect.objectContaining = expected => ({ [matchingObject]: expected });
 expect.stringContaining = expected => ({ [matchingString]: expected });
-
-const Bun = {
-  sleep,
-  inspect,
-  gc: globalThis.gc,
-  fileURLToPath,
-  pathToFileURL,
-  file(path) {
-    return { text: () => readFile(path, 'utf8') };
-  },
-  spawnSync(command) {
-    const { cmd, cwd, env, stdin = 'ignore', stdout = 'pipe', stderr = 'pipe', stdio = [stdin, stdout, stderr] } =
-      Array.isArray(command) ? { cmd: command } : command;
-    const [file, ...args] = cmd;
-    const result = spawnSync(file, args, { cwd, env, stdio });
-    if (result.error) throw result.error;
-    return {
-      stdout: result.stdout, stderr: result.stderr, exitCode: result.status,
-      success: result.status === 0, signalCode: result.signal,
-    };
-  },
+expect.extend = matchers => {
+  for (const [key, match] of Object.entries(matchers)) extensions.set(key, match);
 };
 
 function mock(fn) {

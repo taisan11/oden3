@@ -145,6 +145,23 @@ impl Process {
         matches!(self.child.try_wait(), Ok(None)) && self.child.kill().is_ok()
     }
 
+    pub fn signal(&mut self, signal: i32) -> bool {
+        #[cfg(unix)]
+        {
+            matches!(self.child.try_wait(), Ok(None))
+                // SAFETY: only signal our own unreaped child.
+                && unsafe { libc::kill(self.child.id() as i32, signal) == 0 }
+        }
+        #[cfg(not(unix))]
+        {
+            match signal {
+                0 => matches!(self.child.try_wait(), Ok(None)),
+                1 | 2 | 9 | 15 => self.kill(),
+                _ => false,
+            }
+        }
+    }
+
     pub fn discard_output(&mut self) {
         self.stdout = None;
         self.stderr = None;
@@ -227,22 +244,12 @@ pub fn signal(status: ExitStatus) -> Option<String> {
     {
         use std::os::unix::process::ExitStatusExt;
         let number = status.signal()?;
-        Some(match number {
-            libc::SIGHUP => "SIGHUP".into(),
-            libc::SIGINT => "SIGINT".into(),
-            libc::SIGQUIT => "SIGQUIT".into(),
-            libc::SIGILL => "SIGILL".into(),
-            libc::SIGTRAP => "SIGTRAP".into(),
-            libc::SIGABRT => "SIGABRT".into(),
-            libc::SIGBUS => "SIGBUS".into(),
-            libc::SIGFPE => "SIGFPE".into(),
-            libc::SIGKILL => "SIGKILL".into(),
-            libc::SIGSEGV => "SIGSEGV".into(),
-            libc::SIGPIPE => "SIGPIPE".into(),
-            libc::SIGALRM => "SIGALRM".into(),
-            libc::SIGTERM => "SIGTERM".into(),
-            _ => number.to_string(),
-        })
+        Some(
+            crate::posix_process::SIGNALS
+                .iter()
+                .find(|(_, value)| *value == number)
+                .map_or_else(|| number.to_string(), |(name, _)| (*name).to_owned()),
+        )
     }
     #[cfg(not(unix))]
     {
