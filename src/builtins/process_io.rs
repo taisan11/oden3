@@ -1,0 +1,143 @@
+use crate::{Runtime, host::string};
+use std::{io::Read, sync::Arc};
+use v8::{Global, Local, PinScope, Value};
+
+type Finish<T> =
+    for<'a> fn(&mut PinScope<'a, '_>, T) -> Option<Result<Local<'a, Value>, Local<'a, Value>>>;
+
+#[derive(Default)]
+pub struct ProcessIo {
+    #[cfg(unix)]
+    signals: std::collections::HashMap<i32, Arc<tokio::sync::Mutex<tokio::signal::unix::Signal>>>,
+    stdin: Option<
+        Arc<std::sync::Mutex<std::sync::mpsc::Sender<tokio::sync::oneshot::Sender<Vec<u8>>>>>,
+    >,
+    stdin_job: Option<usize>,
+}
+
+pub fn dispatch<'s>(
+    scope: &mut PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+) -> Option<Local<'s, Value>> {
+    let op = string(scope, args.get(1))?;
+    match op.as_str() {
+        #[cfg(unix)]
+        "signalWatch" => {
+            let signal = args.get(2).int32_value(scope)?;
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            if runtime.process_io.signals.contains_key(&signal) {
+                return Some(v8::undefined(scope).into());
+            }
+            let handle = runtime.io.handle();
+            let _guard = handle.enter();
+            let kind = tokio::signal::unix::SignalKind::from_raw(signal);
+            match std::panic::catch_unwind(|| tokio::signal::unix::signal(kind)) {
+                Ok(Ok(stream)) => {
+                    runtime
+                        .process_io
+                        .signals
+                        .insert(signal, Arc::new(tokio::sync::Mutex::new(stream)));
+                    Some(v8::undefined(scope).into())
+                }
+                _ => {
+                    let error = crate::host::coded_error(
+                        scope,
+                        "uv_signal_start EINVAL",
+                        &[("code", "EINVAL"), ("syscall", "uv_signal_start")],
+                    )?;
+                    scope.throw_exception(error);
+                    None
+                }
+            }
+        }
+        #[cfg(unix)]
+        "signalWait" => {
+            let signal = args.get(2).int32_value(scope)?;
+            let stream = scope
+                .get_slot::<Runtime>()?
+                .process_io
+                .signals
+                .get(&signal)
+                .cloned()?;
+            let resolver = v8::PromiseResolver::new(scope)?;
+            let promise = resolver.get_promise(scope);
+            let global = Global::new(scope, resolver);
+            let finish: Finish<()> = |scope, ()| Some(Ok(v8::undefined(scope).into()));
+            scope.get_slot_mut::<Runtime>()?.io.submit_with_ref(
+                global,
+                false,
+                async move {
+                    stream.lock().await.recv().await;
+                },
+                finish,
+            );
+            Some(promise.into())
+        }
+        #[cfg(unix)]
+        "signalDefault" => {
+            let signal = args.get(2).int32_value(scope)?;
+            if ![libc::SIGCHLD, libc::SIGWINCH, libc::SIGURG, libc::SIGCONT].contains(&signal) {
+                // SAFETY: restoring the default disposition and re-raising terminates the process.
+                unsafe {
+                    libc::signal(signal, libc::SIG_DFL);
+                    libc::raise(signal);
+                }
+            }
+            Some(v8::undefined(scope).into())
+        }
+        "stdinRead" => {
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            let reader = runtime
+                .process_io
+                .stdin
+                .get_or_insert_with(|| {
+                    let (sender, requests) =
+                        std::sync::mpsc::channel::<tokio::sync::oneshot::Sender<Vec<u8>>>();
+                    std::thread::spawn(move || {
+                        let mut stdin = std::io::stdin();
+                        let mut buffer = vec![0; 65536];
+                        for reply in requests {
+                            let count = loop {
+                                match stdin.read(&mut buffer) {
+                                    Err(error)
+                                        if error.kind() == std::io::ErrorKind::Interrupted => {}
+                                    result => break result.unwrap_or(0),
+                                }
+                            };
+                            let _ = reply.send(buffer[..count].to_vec());
+                            if count == 0 {
+                                break;
+                            }
+                        }
+                    });
+                    Arc::new(std::sync::Mutex::new(sender))
+                })
+                .clone();
+            let (reply, chunk) = tokio::sync::oneshot::channel();
+            if reader.lock().unwrap().send(reply).is_err() {
+                return Some(v8::null(scope).into());
+            }
+            let resolver = v8::PromiseResolver::new(scope)?;
+            let promise = resolver.get_promise(scope);
+            let global = Global::new(scope, resolver);
+            let finish: Finish<Vec<u8>> =
+                |scope, bytes| Some(Ok(crate::host::byte_array(scope, bytes)?));
+            let id = scope.get_slot_mut::<Runtime>()?.io.submit(
+                global,
+                async move { chunk.await.unwrap_or_default() },
+                finish,
+            );
+            scope.get_slot_mut::<Runtime>()?.process_io.stdin_job = Some(id);
+            Some(promise.into())
+        }
+        "stdinRef" => {
+            let refed = args.get(2).is_true();
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            if let Some(id) = runtime.process_io.stdin_job {
+                runtime.io.set_ref(id, refed);
+            }
+            Some(v8::undefined(scope).into())
+        }
+        _ => Some(crate::throw_error(scope, "Unknown process I/O operation")),
+    }
+}

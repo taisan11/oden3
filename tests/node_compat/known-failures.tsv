@@ -28,25 +28,18 @@ node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: 
 node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	AssertionError: <ref *1> {
 node	node/parallel/test-module-parent-setter-deprecation.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
-node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
 node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
 node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
-node	node/parallel/test-process-dlopen-error-message-crash.js	missing-fixture	access 'test/addons/not-a-binding'
+node	node/parallel/test-process-dlopen-error-message-crash.js	platform-or-upstream-skip	Upstream skipped: addon not found
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
-node	node/parallel/test-process-env-allowed-flags.js	missing-api	TypeError: Cannot read properties of undefined (reading 'has')
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
-node	node/parallel/test-process-env-tz.js	behavior-mismatch	AssertionError:
 node	node/parallel/test-process-env.js	behavior-mismatch	DataCloneError: #<Object> could not be cloned.
-node	node/parallel/test-process-exec-argv.js	missing-api	reading 'setEncoding'
 node	node/parallel/test-process-execve-abort.js	behavior-mismatch	AssertionError: process.execve failed with error code ENOENT
 node	node/parallel/test-process-execve-permission-fail.js	unsupported-feature	AssertionError: process.execve should not have been allowed.
-node	node/parallel/test-process-external-stdio-close-spawn.js	behavior-mismatch	TypeError: Extra file descriptors are not supported
-node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot find module '../../test/common/fixtures' from
-node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
-node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
+node	node/parallel/test-process-load-env-file.js	missing-api	should check for permissions
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
 node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
 node	node/parallel/test-require-symlink.js	behavior-mismatch	AssertionError: 'INCORRECT_VERSION' strictEqual 'CORRECT_VERSION'

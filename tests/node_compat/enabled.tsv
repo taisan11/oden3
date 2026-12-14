@@ -384,3 +384,10 @@ bun-esm	bun/path/dirname.test.js
 bun-esm	bun/path/extname.test.js
 bun-esm	bun/path/parse-format.test.js
 bun-esm	bun/path/to-namespaced-path.test.js
+node	node/parallel/test-module-setsourcemapssupport.js
+node	node/parallel/test-process-env-allowed-flags.js
+node	node/parallel/test-process-env-tz.js
+node	node/parallel/test-process-exec-argv.js
+node	node/parallel/test-process-external-stdio-close-spawn.js
+node	node/parallel/test-process-remove-all-signal-listeners.js
+node	node/parallel/test-process-setsourcemapsenabled.js

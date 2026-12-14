@@ -14,6 +14,7 @@ struct Workspace {
 }
 
 const MODULE_FIXTURES: &[&str] = &[
+    "fixtures/dotenv",
     "fixtures/GH-7131",
     "fixtures/cjs-module-wrap.js",
     "fixtures/cjs-module-wrapper.js",
@@ -41,6 +42,11 @@ const MODULE_FIXTURES: &[&str] = &[
 fn is_module_fixture(fixture: &str) -> bool {
     fixture.starts_with("node/parallel/test-module-")
         || fixture.starts_with("node/parallel/test-require-")
+        || matches!(
+            fixture,
+            "node/parallel/test-process-dlopen-error-message-crash.js"
+                | "node/parallel/test-process-load-env-file.js"
+        )
 }
 
 fn uses_test_dir(fixture: &str) -> bool {
@@ -139,8 +145,15 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(File::create(&stderr).unwrap());
+    let entry = if uses_test_dir(fixture) {
+        fixture.replacen("node/", "test/", 1)
+    } else if uses_node_dir_for_bun(fixture) {
+        fixture.replacen("bun/", "node/", 1)
+    } else {
+        fixture.to_owned()
+    };
     if runner == "node" && fixture.starts_with("node/parallel/test-process-") {
-        let source = fs::read_to_string(root.join(fixture)).unwrap();
+        let source = fs::read_to_string(root.join(&entry)).unwrap();
         for flag in source
             .lines()
             .filter_map(|line| line.trim_start().strip_prefix("// Flags:"))
@@ -186,13 +199,6 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
             }
         }
     }
-    let entry = if uses_test_dir(fixture) {
-        fixture.replacen("node/", "test/", 1)
-    } else if uses_node_dir_for_bun(fixture) {
-        fixture.replacen("bun/", "node/", 1)
-    } else {
-        fixture.to_owned()
-    };
     let mut child = command.arg(entry).spawn().expect("run oden3");
     let start = Instant::now();
     loop {

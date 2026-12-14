@@ -15,6 +15,7 @@
     const modes = options.stdio ?? 'pipe';
     const stdio = Array.from({ length: 3 }, (_, i) => {
       const mode = (Array.isArray(modes) ? modes[i] : modes) ?? 'pipe';
+      if (mode === 'ipc') return 'ignore';
       if (typeof mode === 'number' && Number.isInteger(mode) && mode >= 0) {
         return mode;
       }
@@ -23,7 +24,9 @@
       }
       return mode;
     });
-    if (Array.isArray(modes) && modes.length > 3) throw new TypeError('Extra file descriptors are not supported');
+    if (Array.isArray(modes) && modes.slice(3).some((mode) => mode !== 'ipc' && mode != null)) {
+      throw new TypeError('Extra file descriptors are not supported');
+    }
     if (forceShell || options.shell) {
       const windows = process.platform === 'win32';
       const shell = typeof options.shell === 'string' ? options.shell :
