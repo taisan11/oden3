@@ -615,11 +615,9 @@ fn finish<'s>(
                 .map(|(name, kind)| {
                     let name = if raw {
                         #[cfg(unix)]
-                        let bytes = name.as_bytes();
+                        let bytes = name.into_vec();
                         #[cfg(not(unix))]
-                        let text = name.to_string_lossy();
-                        #[cfg(not(unix))]
-                        let bytes = text.as_bytes();
+                        let bytes = name.to_string_lossy().into_owned().into_bytes();
                         byte_array(scope, bytes)?
                     } else {
                         js_string(scope, &name.to_string_lossy())
