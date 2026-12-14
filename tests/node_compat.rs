@@ -145,6 +145,20 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(File::create(&stderr).unwrap());
+    if runner == "node-win32" {
+        for name in [
+            "COMPUTERNAME",
+            "ComSpec",
+            "PATH",
+            "SystemRoot",
+            "USERNAME",
+            "windir",
+        ] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     let entry = if uses_test_dir(fixture) {
         fixture.replacen("node/", "test/", 1)
     } else if uses_node_dir_for_bun(fixture) {
@@ -185,7 +199,7 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         command.arg("--expose-gc");
     }
     match runner {
-        "node" => command.arg("run-node.cjs"),
+        "node" | "node-win32" => command.arg("run-node.cjs"),
         "node-internals" => command.arg("--expose-internals").arg("run-node.cjs"),
         "node-natives" => command.args([
             "--expose-internals",
@@ -227,7 +241,8 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
 fn upstream_compatibility() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
     let mut passed = 0;
-    let mut original_passed = 0;
+    let mut original_accepted = 0;
+    let mut platform_skipped = 0;
     let mut expected_failures = 0;
     let mut regressions = Vec::new();
     let mut fixtures = BTreeSet::new();
@@ -250,12 +265,23 @@ fn upstream_compatibility() {
             assert!(fixtures.insert(fixture), "duplicate fixture: {fixture}");
             assert!(root.join(fixture).is_file(), "missing fixture: {fixture}");
 
+            if runner == "node-win32" && !cfg!(windows) {
+                assert!(
+                    !expected_failure,
+                    "Windows-only fixture must be enabled: {fixture}"
+                );
+                println!("SKIP  {fixture}: Windows only");
+                platform_skipped += 1;
+                original_accepted += usize::from(!post_original.contains(fixture));
+                continue;
+            }
+
             let workspace = Workspace::new(&root, fixture);
             match run(&workspace.root, runner, fixture) {
                 None if !expected_failure => {
                     println!("PASS  {fixture}");
                     passed += 1;
-                    original_passed += usize::from(!post_original.contains(fixture));
+                    original_accepted += usize::from(!post_original.contains(fixture));
                 }
                 Some(failure) if expected_failure && failure.contains(fields[3]) => {
                     println!("XFAIL {fixture}: {}", fields[2]);
@@ -269,13 +295,14 @@ fn upstream_compatibility() {
         }
     }
     println!(
-        "{passed}/{} passed, {expected_failures} expected failures",
-        fixtures.len()
+        "{}/{} passed or platform-skipped ({passed} passed, {platform_skipped} skipped), {expected_failures} expected failures",
+        passed + platform_skipped,
+        fixtures.len(),
     );
     assert!(post_original.is_subset(&fixtures));
     let original = fixtures.len() - post_original.len();
     assert_eq!(original, 488);
-    println!("Original fixtures: {original_passed}/{original}");
+    println!("Original fixtures: {original_accepted}/{original} passed or platform-skipped");
     assert!(regressions.is_empty(), "{}", regressions.join("\n"));
 }
 
