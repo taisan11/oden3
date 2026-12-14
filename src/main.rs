@@ -33,7 +33,14 @@ fn display_path(path: PathBuf) -> PathBuf {
         let text = path.to_string_lossy();
         return match prefix.kind() {
             Prefix::VerbatimDisk(_) => PathBuf::from(&text[4..]),
-            Prefix::VerbatimUNC(_, _) => PathBuf::from(format!(r"\\{}", &text[8..])),
+            Prefix::VerbatimUNC(_, _) => {
+                let rest = &text[8..];
+                if rest.matches('\\').count() == 1 {
+                    PathBuf::from(format!(r"\\{rest}\"))
+                } else {
+                    PathBuf::from(format!(r"\\{rest}"))
+                }
+            }
             _ => path,
         };
     }

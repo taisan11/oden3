@@ -827,7 +827,7 @@ pub fn dispatch<'s>(
                 "cp" => copy(p, d, recursive, flag, exclusive).map(|_| Output::Unit),
                 "symlink" => link(p, d, flag).map(|_| Output::Unit),
                 "readlink" => fs::read_link(p).map(path_text),
-                "realpath" => fs::canonicalize(p).map(path_text),
+                "realpath" => realpath(p).map(path_text),
                 "access" => access(p, mode).map(|_| Output::Unit),
                 "chmod" => chmod(p, mode).map(|_| Output::Unit),
                 "utimes" => utimes(p, time.0, time.1).map(|_| Output::Unit),
@@ -884,6 +884,71 @@ pub fn dispatch<'s>(
 
 fn path_text(path: PathBuf) -> Output {
     Output::Text(crate::display_path(path).to_string_lossy().into_owned())
+}
+
+#[cfg(windows)]
+fn realpath(path: &Path) -> io::Result<PathBuf> {
+    use std::path::Component;
+
+    let mut pending = std::path::absolute(path)?;
+    let mut hops = 0u32;
+    loop {
+        let mut resolved = PathBuf::new();
+        let mut has_root = false;
+        let mut components = pending.components();
+        let mut expanded = None;
+        while let Some(component) = components.next() {
+            match component {
+                Component::Prefix(prefix) => resolved.push(prefix.as_os_str()),
+                Component::RootDir => {
+                    has_root = true;
+                    resolved.push(component.as_os_str());
+                }
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    resolved.pop();
+                }
+                Component::Normal(part) => {
+                    resolved.push(part);
+                    let meta = fs::symlink_metadata(&resolved)?;
+                    if meta.file_type().is_symlink() {
+                        hops += 1;
+                        if hops > 40 {
+                            return Err(io::Error::from_raw_os_error(1921));
+                        }
+                        let target = crate::display_path(fs::read_link(&resolved)?);
+                        let mut next = if target.is_absolute() {
+                            target
+                        } else {
+                            let mut base = resolved.clone();
+                            base.pop();
+                            base.push(target);
+                            base
+                        };
+                        for rest in components {
+                            next.push(rest.as_os_str());
+                        }
+                        expanded = Some(std::path::absolute(next)?);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(next) = expanded {
+            pending = next;
+        } else {
+            if !has_root {
+                resolved.push(r"\");
+            }
+            fs::symlink_metadata(&resolved)?;
+            return Ok(resolved);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn realpath(path: &Path) -> io::Result<PathBuf> {
+    fs::canonicalize(path)
 }
 
 #[cfg(all(test, unix))]
