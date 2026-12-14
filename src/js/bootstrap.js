@@ -452,6 +452,61 @@
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
+  if (host('workerThreads', 'isMainThread')) {
+    const previous = process.stdin;
+    const stdin = new builtins.stream.Readable({
+      read() {
+        host('processIo', 'stdinRead', wantsInput()).then((chunk) => {
+          if (chunk === null || chunk.byteLength === 0) this.push(null);
+          else this.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+        });
+      },
+    });
+    stdin.fd = 0;
+    if (previous.isTTY) stdin.isTTY = true;
+    const wantsInput = () => !stdin.destroyed &&
+      (stdin.readableFlowing !== false || stdin.listenerCount('readable') > 0);
+    const updateRef = () => host('processIo', 'stdinRef', wantsInput());
+    stdin.on('pause', updateRef);
+    stdin.on('resume', updateRef);
+    stdin.on('close', updateRef);
+    stdin.on('newListener', (name) => {
+      if (name === 'readable') host('processIo', 'stdinRef', !stdin.destroyed);
+    });
+    stdin.on('removeListener', (name) => {
+      if (name === 'readable') updateRef();
+    });
+    process.stdin = stdin;
+    if (process.platform !== 'win32') {
+      const signals = builtins.os.constants.signals;
+      const watched = new Set();
+      const watch = (name) => {
+        host('processIo', 'signalWatch', signals[name]);
+        watched.add(name);
+        const next = () => host('processIo', 'signalWait', signals[name]).then(() => {
+          if (process.listenerCount(name) === 0) {
+            watched.delete(name);
+            host('processIo', 'signalDefault', signals[name]);
+            return;
+          }
+          process.emit(name, name, signals[name]);
+          next();
+        });
+        next();
+      };
+      const isSignal = (name) => typeof name === 'string' && name.startsWith('SIG') && Object.hasOwn(signals, name);
+      process.on('newListener', (name) => {
+        if (!isSignal(name)) return;
+        if (!watched.has(name)) watch(name);
+        else if (process.listenerCount(name) === 0) host('processIo', 'signalWatch', signals[name]);
+      });
+      process.on('removeListener', (name) => {
+        if (isSignal(name) && watched.has(name) && process.listenerCount(name) === 0) {
+          host('processIo', 'signalReset', signals[name]);
+        }
+      });
+    }
+  }
   {
     const vmContexts = new WeakMap();
     const vmContextRegistry = new FinalizationRegistry((ctxId) => {
@@ -531,10 +586,20 @@
       constructor(filename, options = {}) {
         super();
         const isEval = Boolean(options && options.eval);
-        const execArgv = options?.execArgv;
-        const inheritExecArgv = !Array.isArray(execArgv) || execArgv.length !== 0;
-        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, inheritExecArgv);
+        const execArgv = Array.isArray(options?.execArgv) ? options.execArgv.map(String) : undefined;
+        const captureStdout = Boolean(options?.stdout);
+        const preserveSymlinks = options?.env == null ? undefined : String(options.env.NODE_PRESERVE_SYMLINKS) === '1';
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, execArgv, captureStdout, preserveSymlinks);
         this.threadId = threadId;
+        if (captureStdout) {
+          this.stdout = new builtins.stream.Readable({ read() {} });
+          const pump = () => host('workerThreads', 'stdoutRead', threadId).then((chunk) => {
+            if (chunk === null) return this.stdout.push(null);
+            this.stdout.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+            pump();
+          });
+          pump();
+        }
         this._exitPromise = done.then(([exitCode, errorMessage]) => {
           if (errorMessage != null) {
             const err = new Error(errorMessage);
@@ -645,8 +710,9 @@
   const cache = Object.create(null);
   const preparsedCommonJS = new Map();
   const loadedCommonJSSources = new WeakMap();
+  let hookedEntryModule;
   const preserveSymlinks = execArgv.includes('--preserve-symlinks') ||
-    process.env.NODE_PRESERVE_SYMLINKS === '1';
+    (host('workerThreads', 'preserveSymlinks') ?? (process.env.NODE_PRESERVE_SYMLINKS === '1'));
   let main;
   let globalPaths;
   const readText = (filename) => host('decode', host('read', filename));
@@ -661,6 +727,16 @@
   }
   function isModule(filename) {
     return host('resolveModule', 'type', filename);
+  }
+  function isTypeScript(filename) {
+    return /\.[cm]?ts$/.test(filename);
+  }
+  function stripModuleTypes(source, filename) {
+    if (filename.split(path.sep).includes('node_modules')) {
+      throw moduleError('ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING',
+        'Stripping types is unsupported for files under node_modules, for "' + filename + '"');
+    }
+    return host('stripTypeScript', source, filename)[0];
   }
   function moduleError(code, message, ErrorType = Error) {
     const error = new ErrorType(message);
@@ -835,12 +911,20 @@
       }
       const kind = context.format ?? (filename.endsWith('.json') ? 'json' :
         filename.endsWith('.node') ? 'addon' : host('resolveModule', 'format', filename));
-      const source = kind === 'addon' ? null : readText(filename);
+      let source = kind === 'addon' ? null : readText(filename);
+      if (source !== null && isTypeScript(filename) && (kind === undefined || kind === 'module' || kind === 'commonjs')) {
+        source = stripModuleTypes(source, filename);
+      }
       return { format: kind ?? (host('detectModule', filename, source) ? 'module' : 'commonjs'), source };
     });
     const { source } = result;
     const text = source == null || typeof source === 'string' ? source : new TextDecoder().decode(source);
-    return { format: result.format ?? format ??
+    const kind = result.format ?? format;
+    if (kind === 'commonjs-typescript' || kind === 'module-typescript') {
+      return { format: kind === 'commonjs-typescript' ? 'commonjs' : 'module',
+        source: stripModuleTypes(text, moduleFilename(name)) };
+    }
+    return { format: kind ??
       (typeof text === 'string' && host('detectModule', name, text) ? 'module' : 'commonjs'), source: text };
   }
   function validateImport(format, attributes) {
@@ -880,6 +964,9 @@
       if (!path.isAbsolute(id)) {
         if (id.startsWith('node:')) return builtins[id.slice(5)];
         return Object.hasOwn(cache, id) ? cachedExports(id, parent) : builtins[id];
+      }
+      if (isTypeScript(id) && !Object.hasOwn(cache, id)) {
+        return loadSelected(id, parent, preparsedCommonJS.get(id) ?? moduleSource(id, 'require'));
       }
       return load(id, parent, false);
     };
@@ -927,8 +1014,243 @@
   function wrap(script) {
     return moduleBuiltin.wrapper[0] + script + moduleBuiltin.wrapper[1];
   }
+
+  const base64Digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function decodeMapping(segment) {
+    const values = [];
+    let value = 0, factor = 1;
+    for (const character of segment) {
+      const digit = base64Digits.indexOf(character);
+      if (digit < 0) return [];
+      value += (digit & 31) * factor;
+      if (!Number.isSafeInteger(value)) return [];
+      if (digit & 32) {
+        factor *= 32;
+      } else {
+        values.push(Math.floor(value / 2) * (value % 2 ? -1 : 1));
+        value = 0;
+        factor = 1;
+      }
+    }
+    return factor === 1 ? values : [];
+  }
+
+  function parseMappings(entries, map, line = 0, column = 0) {
+    if (Array.isArray(map.sections)) {
+      for (const { offset, map: section } of map.sections) {
+        parseMappings(entries, section, line + offset.line, offset.column + (offset.line === 0 ? column : 0));
+      }
+      return;
+    }
+    let source = 0, originalLine = 0, originalColumn = 0, name = 0;
+    for (const mappings of map.mappings.split(';')) {
+      for (const segment of mappings.split(',')) {
+        const values = decodeMapping(segment);
+        if (values.length !== 1 && values.length !== 4 && values.length !== 5) continue;
+        column += values[0];
+        if (values.length === 1) {
+          entries.push([line, column]);
+        } else {
+          source += values[1];
+          originalLine += values[2];
+          originalColumn += values[3];
+          if (values.length === 5) name += values[4];
+          entries.push([line, column, map.sources[source], originalLine, originalColumn,
+            values.length === 5 ? map.names?.[name] : undefined]);
+        }
+      }
+      line++;
+      column = 0;
+    }
+  }
+
+  class SourceMap {
+    #payload;
+    #lineLengths;
+    #entries = [];
+    constructor(payload, { lineLengths } = {}) {
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw sourceMapArgumentError('payload', 'object', payload);
+      }
+      this.#payload = structuredClone(payload);
+      this.#lineLengths = Array.isArray(lineLengths) && lineLengths.length ? lineLengths.slice() : undefined;
+      parseMappings(this.#entries, this.#payload);
+      this.#entries.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    }
+    get payload() { return structuredClone(this.#payload); }
+    get lineLengths() { return this.#lineLengths?.slice(); }
+    findEntry(lineOffset, columnOffset) {
+      let low = 0, high = this.#entries.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const [line, column] = this.#entries[middle];
+        if (line < lineOffset || (line === lineOffset && column <= columnOffset)) low = middle + 1;
+        else high = middle;
+      }
+      if (!low) return {};
+      const [generatedLine, generatedColumn, originalSource, originalLine, originalColumn, name] = this.#entries[low - 1];
+      return { generatedLine, generatedColumn, originalSource, originalLine, originalColumn, name };
+    }
+    findOrigin(lineNumber, columnNumber) {
+      const entry = this.findEntry(lineNumber - 1, columnNumber - 1);
+      if (entry.originalSource === undefined) return {};
+      return {
+        name: entry.name, fileName: entry.originalSource,
+        lineNumber: entry.originalLine + lineNumber - entry.generatedLine,
+        columnNumber: entry.originalColumn + columnNumber - entry.generatedColumn,
+      };
+    }
+  }
+
+  const sourceMaps = new Map();
+  const sourceMapAliases = new Map();
+  const generatedSourceMaps = new Map();
+  let sourceMapsSupport;
+  function sourceMapArgumentError(name, type, value) {
+    const error = invalidArgumentValue(name, 'of type ' + type, value);
+    return Object.defineProperty(error, 'toString', {
+      value() { return `${this.name} [${this.code}]: ${this.message}`; },
+      writable: true, configurable: true,
+    });
+  }
+  function setSourceMapsSupport(enabled, options = { __proto__: null }) {
+    if (typeof enabled !== 'boolean') throw sourceMapArgumentError('enabled', 'boolean', enabled);
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw sourceMapArgumentError('options', 'object', options);
+    }
+    const { nodeModules = false, generatedCode = false } = options;
+    for (const [name, value] of [['nodeModules', nodeModules], ['generatedCode', generatedCode]]) {
+      if (typeof value !== 'boolean') throw sourceMapArgumentError('options.' + name, 'boolean', value);
+    }
+    sourceMapsSupport = Object.freeze({ __proto__: null, enabled, nodeModules, generatedCode });
+    if (enabled && Error.prepareStackTrace === undefined) Error.prepareStackTrace = prepareMappedStack;
+    else if (!enabled && Error.prepareStackTrace === prepareMappedStack) delete Error.prepareStackTrace;
+  }
+  function getSourceMapsSupport() { return sourceMapsSupport; }
+  const inNodeModules = (name) => /(?:^|[/\\])node_modules[/\\]/.test(name);
+  function sourceMapKey(name) {
+    if (!path.isAbsolute(name) && /^[a-z][a-z\d+.-]*:/i.test(name)) {
+      return new builtins.url.URL(name).href;
+    }
+    return moduleURL(path.resolve(name));
+  }
+
+  function cacheCompiledSourceMap(filename, source, compiled, generated = false) {
+    if (sourceMapsSupport.enabled && (!generated || sourceMapsSupport.generatedCode)) {
+      const directives = host('sourceMapDirectives', compiled);
+      if (directives) cacheSourceMap(filename, source, directives[0], directives[1], generated);
+    }
+  }
+  function cacheSourceMap(filename, source, reference, sourceURL, generated = false) {
+    if (!sourceMapsSupport.enabled || typeof reference !== 'string' ||
+        (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return;
+    try {
+      const alias = typeof sourceURL === 'string' && sourceURL !== filename ? sourceMapKey(sourceURL) : undefined;
+      if (generated && !alias) return;
+      const file = generated ? alias : sourceMapKey(filename);
+      const url = new builtins.url.URL(reference, file);
+      const inline = url.protocol === 'data:';
+      let text;
+      if (inline) {
+        const comma = reference.indexOf(',');
+        if (comma < 0 || !/^data:application\/json(?:;|$)/i.test(reference.slice(0, comma))) return;
+        text = decodeURIComponent(reference.slice(comma + 1));
+        if (/;base64$/i.test(reference.slice(0, comma))) text = Buffer.from(text, 'base64').toString();
+      } else {
+        if (url.protocol !== 'file:') return;
+        text = readText(moduleFilename(url.href));
+      }
+      const payload = JSON.parse(text.replace(/^\uFEFF/, ''));
+      const base = inline ? file : url;
+      function resolveSources(map) {
+        if (Array.isArray(map.sections)) {
+          for (const section of map.sections) resolveSources(section.map);
+        } else {
+          const root = map.sourceRoot ? new builtins.url.URL(map.sourceRoot.replace(/\/?$/, '/'), base) : base;
+          map.sources = map.sources.map((source) => new builtins.url.URL(source, root).href);
+          map.sourceRoot = '';
+        }
+      }
+      resolveSources(payload);
+      const lineLengths = source.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.length);
+      const map = new SourceMap(payload, { lineLengths });
+      if (generated) {
+        generatedSourceMaps.set(file, map);
+      } else {
+        sourceMaps.set(file, map);
+        if (alias) sourceMapAliases.set(alias, map);
+      }
+    } catch {}
+  }
+  function findSourceMap(filename) {
+    return lookupSourceMap(filename);
+  }
+  function lookupSourceMap(filename, generatedOnly = false) {
+    if (typeof filename !== 'string' || filename.startsWith('node:') ||
+        (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return undefined;
+    try {
+      const key = sourceMapKey(filename);
+      if (generatedOnly) return generatedSourceMaps.get(key);
+      return sourceMaps.get(key) ?? sourceMapAliases.get(key) ?? generatedSourceMaps.get(key);
+    } catch { return undefined; }
+  }
+  function prepareMappedStack(error, sites) {
+    return [String(error), ...sites.map((site) => {
+      const raw = String(site);
+      const filename = site.getScriptNameOrSourceURL();
+      const line = site.getLineNumber(), column = site.getColumnNumber();
+      const scriptFile = site.getFileName();
+      const evalMap = (scriptFile === '[eval]' || site.isEval()) ? lookupSourceMap(filename, true) : undefined;
+      const map = evalMap ?? findSourceMap(scriptFile) ?? findSourceMap(filename);
+      const entry = map?.findEntry(line - 1, column - 1);
+      if (entry?.originalSource === undefined) return '    at ' + raw;
+      const file = entry.originalSource.startsWith('file:') ? moduleFilename(entry.originalSource) : entry.originalSource;
+      return '    at ' + raw.replace(`${filename}:${line}:${column}`,
+        `${file}:${entry.originalLine + 1}:${entry.originalColumn + 1}`);
+    })].join('\n');
+  }
+  const enableSourceMaps = execArgv.lastIndexOf('--enable-source-maps') > execArgv.lastIndexOf('--no-enable-source-maps');
+  setSourceMapsSupport(enableSourceMaps, enableSourceMaps ? { nodeModules: true, generatedCode: true } : undefined);
+  Object.defineProperty(process, 'sourceMapsEnabled', {
+    get: () => sourceMapsSupport.enabled, enumerable: true, configurable: true,
+  });
+  process.setSourceMapsEnabled = function setSourceMapsEnabled(enabled) {
+    setSourceMapsSupport(enabled, { nodeModules: enabled, generatedCode: enabled });
+  };
+
+  let stripTypeScriptWarned = false;
+  function stripTypeScriptTypes(code, options = {}) {
+    validateRequest(code, 'code');
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw moduleError('ERR_INVALID_ARG_TYPE', 'The "options" argument must be of type object', TypeError);
+    }
+    const { mode = 'strip', sourceMap = false, sourceUrl } = options;
+    if (mode !== 'strip' && mode !== 'transform') {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.mode" property must be "strip" or "transform"', TypeError);
+    }
+    if (typeof sourceMap !== 'boolean') {
+      throw moduleError('ERR_INVALID_ARG_TYPE', 'The "options.sourceMap" property must be of type boolean', TypeError);
+    }
+    if (sourceUrl !== undefined) validateRequest(sourceUrl, 'options.sourceUrl');
+    if (sourceMap && mode === 'strip') {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.sourceMap" property requires transform mode', TypeError);
+    }
+    if (!stripTypeScriptWarned) {
+      stripTypeScriptWarned = true;
+      process.emitWarning('stripTypeScriptTypes is an experimental feature and might change at any time', 'ExperimentalWarning');
+    }
+    const [result, map] = host('stripTypeScript', code, sourceUrl, mode === 'transform', sourceMap);
+    if (map !== undefined) {
+      const { version, names, mappings } = JSON.parse(map);
+      const sourceMap = { version, sources: [sourceUrl ?? ''], names, mappings };
+      return result + '\n\n//# sourceMappingURL=data:application/json;base64,' +
+        Buffer.from(JSON.stringify(sourceMap)).toString('base64');
+    }
+    return sourceUrl ? result + '\n\n//# sourceURL=' + sourceUrl : result;
+  }
   const moduleBuiltin = {
-    createRequire, isBuiltin, registerHooks, wrap, wrapper,
+    createRequire, isBuiltin, registerHooks, stripTypeScriptTypes, wrap, wrapper,
+    SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport,
     runMain(filename = argv[1]) { return load(filename, null); },
     _nodeModulePaths: nodeModulePaths,
     _resolveLookupPaths: (request, parent) => lookupPaths(request, parent?.path),
@@ -944,6 +1266,12 @@
         path.join(prefix, 'lib', 'node')];
       moduleBuiltin.globalPaths = globalPaths.slice();
     },
+  };
+  process.loadEnvFile = (path = '.env') => {
+    const values = host('parseEnv', builtins.fs.readFileSync(path, 'utf8'));
+    for (const [name, value] of Object.entries(values)) {
+      if (!Object.hasOwn(process.env, name)) process.env[name] = value;
+    }
   };
   builtins.module = moduleBuiltin;
   moduleBuiltin.Module = moduleBuiltin;
@@ -1008,13 +1336,15 @@
           throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename +
             '. Use dynamic import() which is available in all CommonJS modules.');
         }
-        const source = descriptor ? descriptor.source : readText(filename);
+        let source = descriptor ? descriptor.source : readText(filename);
+        if (!descriptor && isTypeScript(filename)) source = stripModuleTypes(source, filename);
         loadedCommonJSSources.set(module, source);
         const body = source.replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
         const compiled = moduleBuiltin.wrap === wrap && moduleBuiltin.wrapper === wrapper &&
           wrapper[0] === wrapperHeader && wrapper[1] === wrapperFooter
           ? host('compile', id, body)
           : host('compile', id, 'return ' + moduleBuiltin.wrap(body).trimStart())();
+        cacheCompiledSourceMap(id, source, compiled);
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;
@@ -1222,18 +1552,43 @@
           }
         }
         const compiled = host('compile', filename, print ? 'return eval(' + JSON.stringify(name) + ');' : name);
+        cacheCompiledSourceMap(filename, name, print ? name : compiled, true);
         const result = invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
         if (print) builtins.console.log(result);
         return result;
       }
       case 'testCLI': return testBuiltin.commandLine(argv.slice(1));
-      case 'isModule': return isModule(name);
+      case 'isModule': {
+        if (!isTypeScript(name)) return isModule(name);
+        const format = host('resolveModule', 'format', name);
+        if (moduleHooks.length) {
+          const descriptor = moduleSource(name, format === 'module' ? 'import' : 'require', format, {});
+          if (descriptor.format === 'module') {
+            if (format !== undefined) hookedEntryModule = { name, descriptor };
+            return true;
+          }
+          preparsedCommonJS.set(name, descriptor);
+          return false;
+        }
+        if (format !== undefined) return format === 'module';
+        const source = stripModuleTypes(readText(name), name);
+        if (host('detectModule', name, source)) return true;
+        preparsedCommonJS.set(name, { format: 'commonjs', source });
+        return false;
+      }
       case 'resolveImport': return resolveModule(name, referrer.referrer, 'import', referrer.attributes);
       case 'loadImport': {
-        const descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        let descriptor;
+        if (hookedEntryModule?.name === name) {
+          descriptor = hookedEntryModule.descriptor;
+          hookedEntryModule = undefined;
+        } else {
+          descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        }
         validateImport(descriptor.format, referrer.attributes);
         return descriptor;
       }
+      case 'cacheModuleSourceMap': return cacheSourceMap(name, referrer[0], referrer[1], referrer[2]);
       case 'validateImport': return validateImport(referrer.format, referrer.attributes);
       case 'requireModuleError': throw moduleError(name, 'Cannot synchronously require ES module ' + referrer);
       case 'resolveImportMeta': return resolveImport(name, referrer, TypeError);

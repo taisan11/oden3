@@ -10,17 +10,31 @@ use v8::{Global, Local, PinScope, Value};
 
 static NEXT_THREAD_ID: AtomicU32 = AtomicU32::new(1);
 
+type Chunks = tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>;
+
 pub struct WorkerControl {
     terminated: AtomicBool,
     handle: Mutex<Option<v8::IsolateHandle>>,
+    stdout: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+    preserve_symlinks: Option<bool>,
 }
 
 impl WorkerControl {
-    pub fn new() -> Self {
+    fn new(preserve_symlinks: Option<bool>) -> Self {
         Self {
             terminated: AtomicBool::new(false),
             handle: Mutex::new(None),
+            stdout: Mutex::new(None),
+            preserve_symlinks,
         }
+    }
+
+    pub fn write_stdout(&self, bytes: &[u8]) -> bool {
+        self.stdout
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|sender| sender.send(bytes.to_vec()).is_ok())
     }
 
     pub fn set_handle(&self, handle: v8::IsolateHandle) {
@@ -46,6 +60,7 @@ impl WorkerControl {
 #[derive(Default)]
 pub struct Workers {
     controls: Arc<Mutex<HashMap<u32, Arc<WorkerControl>>>>,
+    stdout: HashMap<u32, Arc<tokio::sync::Mutex<Chunks>>>,
 }
 
 impl Drop for Workers {
@@ -71,21 +86,46 @@ pub fn dispatch<'s>(
             let id = scope.get_slot::<Runtime>()?.thread_id;
             Some(v8::Integer::new_from_unsigned(scope, id).into())
         }
+        "preserveSymlinks" => {
+            let preserve = scope
+                .get_slot::<Runtime>()?
+                .worker_control
+                .as_ref()
+                .and_then(|control| control.preserve_symlinks);
+            Some(match preserve {
+                Some(preserve) => v8::Boolean::new(scope, preserve).into(),
+                None => v8::undefined(scope).into(),
+            })
+        }
         "start" => {
             let source = string(scope, args.get(2))?;
             let is_eval = args.get(3).is_true();
-            let inherit_exec_argv = args.get(4).is_true();
+            let explicit_exec_argv = match v8::Local::<v8::Array>::try_from(args.get(4)) {
+                Ok(array) => {
+                    let mut flags = Vec::new();
+                    for index in 0..array.length() {
+                        let item = array.get_index(scope, index)?;
+                        let flag = string(scope, item)?;
+                        if flag != "--" {
+                            flags.push(flag);
+                        }
+                    }
+                    Some(flags)
+                }
+                Err(_) => None,
+            };
+            let capture_stdout = args.get(5).is_true();
+            let preserve_symlinks = args.get(6);
+            let preserve_symlinks = preserve_symlinks
+                .is_boolean()
+                .then(|| preserve_symlinks.is_true());
             let thread_id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
             let (abort_on_uncaught, expose_internals, exec_argv, controls) = {
                 let runtime = scope.get_slot::<Runtime>()?;
                 (
                     runtime.abort_on_uncaught_exception,
                     runtime.expose_internals,
-                    if inherit_exec_argv {
-                        runtime.exec_argv.clone()
-                    } else {
-                        Vec::new()
-                    },
+                    explicit_exec_argv.unwrap_or_else(|| runtime.exec_argv.clone()),
                     runtime.workers.controls.clone(),
                 )
             };
@@ -103,7 +143,16 @@ pub fn dispatch<'s>(
                 (vec![exec_path, path], None)
             };
 
-            let control = Arc::new(WorkerControl::new());
+            let control = Arc::new(WorkerControl::new(preserve_symlinks));
+            if capture_stdout {
+                let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+                *control.stdout.lock().unwrap() = Some(sender);
+                scope
+                    .get_slot_mut::<Runtime>()?
+                    .workers
+                    .stdout
+                    .insert(thread_id, Arc::new(tokio::sync::Mutex::new(receiver)));
+            }
             controls.lock().unwrap().insert(thread_id, control.clone());
 
             let resolver = v8::PromiseResolver::new(scope)?;
@@ -116,6 +165,7 @@ pub fn dispatch<'s>(
                     let (tx, rx) = tokio::sync::oneshot::channel();
                     let worker_control = control.clone();
                     std::thread::spawn(move || {
+                        let stdout_control = worker_control.clone();
                         let result = crate::run_isolate(
                             argv,
                             eval_code,
@@ -126,6 +176,7 @@ pub fn dispatch<'s>(
                             thread_id,
                             Some(worker_control),
                         );
+                        stdout_control.stdout.lock().unwrap().take();
                         let _ = tx.send(result);
                     });
                     let result = rx
@@ -150,6 +201,32 @@ pub fn dispatch<'s>(
 
             let id_val: Local<Value> = v8::Integer::new_from_unsigned(scope, thread_id).into();
             Some(v8::Array::new_with_elements(scope, &[id_val, promise.into()]).into())
+        }
+        "stdoutRead" => {
+            let thread_id = args.get(2).uint32_value(scope)?;
+            let runtime = scope.get_slot::<Runtime>()?;
+            let Some(receiver) = runtime.workers.stdout.get(&thread_id).cloned() else {
+                return Some(v8::null(scope).into());
+            };
+            let resolver = v8::PromiseResolver::new(scope)?;
+            let promise = resolver.get_promise(scope);
+            let global = Global::new(scope, resolver);
+            scope.get_slot_mut::<Runtime>()?.io.submit(
+                global,
+                async move { (thread_id, receiver.lock().await.recv().await) },
+                |scope, (thread_id, chunk)| match chunk {
+                    Some(bytes) => Some(Ok(crate::host::byte_array(scope, bytes)?)),
+                    None => {
+                        scope
+                            .get_slot_mut::<Runtime>()?
+                            .workers
+                            .stdout
+                            .remove(&thread_id);
+                        Some(Ok(v8::null(scope).into()))
+                    }
+                },
+            );
+            Some(promise.into())
         }
         "terminate" => {
             let thread_id = args.get(2).uint32_value(scope)?;

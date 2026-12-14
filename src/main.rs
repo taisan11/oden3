@@ -14,6 +14,7 @@ mod host_resources;
 #[cfg(unix)]
 mod posix_process;
 mod subprocess;
+mod typescript;
 
 use std::{
     path::{Path, PathBuf, Prefix},
@@ -49,6 +50,7 @@ struct CliOptions {
     script: Option<std::ffi::OsString>,
     rest: Vec<std::ffi::OsString>,
     package_run: Option<Option<String>>,
+    env_files: Vec<(String, bool)>,
 }
 
 fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptions), String> {
@@ -62,6 +64,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         script: None,
         rest: Vec::new(),
         package_run: None,
+        env_files: Vec::new(),
     };
     let mut parsing_flags = true;
     while let Some(arg) = args.next() {
@@ -91,7 +94,12 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             opts.exec_argv.push(text.into_owned());
         } else if matches!(
             text.as_ref(),
-            "--use-env-proxy" | "--no-use-env-proxy" | "--pending-deprecation" | "--preserve-symlinks"
+            "--use-env-proxy"
+                | "--no-use-env-proxy"
+                | "--pending-deprecation"
+                | "--preserve-symlinks"
+                | "--enable-source-maps"
+                | "--no-enable-source-maps"
         ) || text.starts_with("--title=")
             || text.starts_with("--redirect-warnings=")
         {
@@ -104,6 +112,20 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             opts.exec_argv.push(module.to_string_lossy().into_owned());
         } else if text.starts_with("--require=") {
             opts.exec_argv.push(text.into_owned());
+        } else if let Some((flag, path)) = ["--env-file", "--env-file-if-exists"]
+            .into_iter()
+            .find_map(|flag| Some((flag, text.strip_prefix(flag)?.strip_prefix('=')?)))
+        {
+            opts.env_files.push((path.to_owned(), flag != "--env-file"));
+            opts.exec_argv.push(text.into_owned());
+        } else if matches!(text.as_ref(), "--env-file" | "--env-file-if-exists") {
+            let Some(path) = args.next() else {
+                return Err(format!("{text} requires an argument"));
+            };
+            let path = path.to_string_lossy().into_owned();
+            opts.env_files.push((path.clone(), text != "--env-file"));
+            opts.exec_argv.push(text.into_owned());
+            opts.exec_argv.push(path);
         } else if matches!(text.as_ref(), "--title" | "--redirect-warnings") {
             let Some(value) = args
                 .next()
@@ -126,6 +148,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             opts.exec_argv.push(text.into_owned());
         } else if text.starts_with("--max-old-space-size=")
             || text.starts_with("--max-semi-space-size=")
+            || text.starts_with("--stack-trace-limit=")
             || text == "--perf-basic-prof"
         {
             opts.exec_argv.push(text.into_owned());
@@ -174,6 +197,7 @@ pub(crate) struct Runtime {
     web: builtins::web::Web,
     vm: builtins::vm::Vm,
     workers: builtins::worker_threads::Workers,
+    process_io: builtins::process_io::ProcessIo,
     crypto: builtins::crypto::Crypto,
     dgram: builtins::net::dgram::Dgram,
     dns: builtins::net::dns::Dns,
@@ -279,6 +303,7 @@ pub(crate) fn run_isolate(
         dns: Default::default(),
         net: Default::default(),
         http2: Default::default(),
+        process_io: Default::default(),
         zlib: Default::default(),
         modules: esm::Modules::default(),
         children: Default::default(),
@@ -342,6 +367,21 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    for (path, optional) in &opts.env_files {
+        match std::fs::read_to_string(path) {
+            Ok(source) => dotenv::parse(&source, |name, value| {
+                if std::env::var_os(name).is_none() {
+                    // SAFETY: no other threads exist before the runtime starts.
+                    unsafe { std::env::set_var(name, value) };
+                }
+            }),
+            Err(_) if *optional => {}
+            Err(_) => {
+                eprintln!("oden3: {path}: not found");
+                return ExitCode::from(9);
+            }
+        }
+    }
     if let Some(name) = opts.package_run {
         initialize_v8();
         return ExitCode::from(cli::run_package_script(
@@ -359,7 +399,9 @@ fn main() -> ExitCode {
         let script = if script.to_str().is_some_and(is_test_cli) {
             script.into()
         } else {
-            let looks_like_flag = script.to_str().is_some_and(|script| script.starts_with('-'));
+            let looks_like_flag = script
+                .to_str()
+                .is_some_and(|script| script.starts_with('-'));
             match std::path::absolute(script).and_then(|path| {
                 if looks_like_flag {
                     canonical_path(&path)

@@ -7,6 +7,7 @@ pub mod http2;
 pub mod napi;
 pub mod net;
 pub mod path;
+pub mod process_io;
 pub mod querystring;
 pub mod resolver;
 pub mod serve;

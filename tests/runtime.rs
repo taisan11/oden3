@@ -5393,6 +5393,54 @@ fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
 }
 
 #[test]
+fn node_test_cli_discovers_typescript() {
+    let f = Fixture::new();
+    for (file, label) in [
+        ("tests/entry.test.ts", "ts"),
+        ("tests/test-entry.mts", "mts"),
+        ("test/nested/entry.cts", "cts"),
+        ("tests/test-.ts", "empty-suffix"),
+        ("tests/entry_test.mts", "underscore"),
+        ("tests/test.cts", "exact"),
+    ] {
+        f.write(
+            file,
+            &format!(r#"const label: string = "{label}"; console.log("discovered " + label);"#),
+        );
+    }
+    f.write("tests/ignored.ts", "throw Error('unmatched script ran');");
+    for file in [
+        "tests/test.setup.ts",
+        "tests/test_config.ts",
+        "tests/.hidden.test.ts",
+        ".hidden/test-entry.ts",
+        "test/.hidden/entry.ts",
+    ] {
+        f.write(file, "throw Error('unmatched script ran');");
+    }
+    let output = f.run(&["--test"]);
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    for label in ["ts", "mts", "cts", "empty-suffix", "underscore", "exact"] {
+        assert!(stdout(&output).contains(&format!("discovered {label}")), "{}", stdout(&output));
+    }
+}
+
+#[test]
+fn node_test_cli_discovers_tests_in_a_parent_directory() {
+    let f = Fixture::new();
+    f.write("child/.keep", "");
+    f.write("tests/entry.test.ts", "const value: number = 42; console.log('found', value);");
+    f.write("tests/.hidden.test.ts", "throw Error('hidden file ran');");
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(f.0.join("child"))
+        .args(["--test", "../tests"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).contains("found 42"), "{}", stdout(&output));
+}
+
+#[test]
 fn node_test_cli_timeout_applies_per_test_not_per_file() {
     let f = Fixture::new();
     f.write(
@@ -5842,6 +5890,66 @@ fn commonjs_wrapper_can_start_with_a_newline() {
 }
 
 #[test]
+fn typescript_modules_and_type_stripping() {
+    let f = Fixture::new();
+    f.write("types.ts", "export type Value = number;");
+    f.write(
+        "esm.mts",
+        "import type { Value } from './types.ts'; export const result: Value = 42;",
+    );
+    f.write("cjs.cts", "const n: number = 42; exports.result = n;");
+    f.write("ambiguous.ts", "const n: number = 42; module.exports = n;");
+    f.write("cjs-entry.ts", "const n: number = 41; console.log(n + 1);");
+    f.write(
+        "entry.ts",
+        "import { result } from './esm.mts'; import cjs from './cjs.cts'; console.log(result, cjs.result);",
+    );
+    f.write("scoped/package.json", r#"{"type":"module"}"#);
+    f.write(
+        "scoped/entry.ts",
+        "const n: number = 42; console.log(import.meta.url.endsWith('/entry.ts'), n);",
+    );
+    for (entry, expected) in [
+        ("cjs-entry.ts", "42\n"),
+        ("entry.ts", "42 42\n"),
+        ("scoped/entry.ts", "true 42\n"),
+    ] {
+        let output = f.run(&[entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), expected);
+    }
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { stripTypeScriptTypes } = require('node:module');
+      assert.equal(process.features.typescript, 'strip');
+      assert.equal(require('./cjs.cts').result, 42);
+      assert.equal(require('./ambiguous.ts'), 42);
+      assert.equal(require('./esm.mts').result, 42);
+      assert.equal(stripTypeScriptTypes('const x: number = 1;'), 'const x         = 1;');
+      assert.equal(stripTypeScriptTypes('const x: number = 1;', { sourceUrl: 'foo.ts' }),
+        'const x         = 1;\n\n//# sourceURL=foo.ts');
+      assert.throws(() => stripTypeScriptTypes({}), { code: 'ERR_INVALID_ARG_TYPE' });
+      assert.throws(() => stripTypeScriptTypes('', { mode: 'invalid' }), { code: 'ERR_INVALID_ARG_VALUE' });
+      assert.throws(() => stripTypeScriptTypes('', { sourceMap: true }), { code: 'ERR_INVALID_ARG_VALUE' });
+      assert.throws(() => stripTypeScriptTypes('enum N { A }'),
+        { name: 'SyntaxError', code: 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX' });
+      assert.throws(() => stripTypeScriptTypes('const a: ='),
+        { name: 'SyntaxError', code: 'ERR_INVALID_TYPESCRIPT_SYNTAX' });
+      const result = stripTypeScriptTypes('enum N { A }; globalThis.answer = N.A;', {
+        mode: 'transform', sourceMap: true, sourceUrl: '日本語.ts',
+      });
+      eval(result);
+      assert.equal(globalThis.answer, 0);
+      const inline = /sourceMappingURL=data:application\/json;base64,([^\n]+)/.exec(result)[1];
+      const map = JSON.parse(Buffer.from(inline, 'base64').toString());
+      assert.deepEqual(map.sources, ['日本語.ts']);
+      assert.ok(map.mappings.length > 0);
+    "#,
+    );
+}
+
+#[test]
 fn module_builtin_create_require() {
     let f = Fixture::new();
     f.write("peer/value.js", "module.exports = { id: 42 };");
@@ -5874,6 +5982,127 @@ fn module_builtin_create_require() {
       assert.strictEqual(req.resolve('shared'), path.join(__dirname, 'extra', 'shared', 'index.js'));
     "#,
     );
+}
+
+#[test]
+fn module_source_maps() {
+    let f = Fixture::new();
+    let map = r#"{"version":3,"sources":["original.ts"],"names":["original"],"mappings":"AASEA"}"#;
+    f.write(
+        "entry.cjs",
+        "module.exports = new Error('mapped'); //# sourceMappingURL=entry.cjs.map\n//# sourceURL=https://example.test/entry.cjs\n",
+    );
+    f.write("entry.cjs.map", map);
+    f.write(
+        "entry.mjs",
+        &format!("export default new Error('mapped'); //# sourceMappingURL=data:application/json,{map}\n//# sourceURL=https://example.test/entry.mjs\n"),
+    );
+    f.write(
+        "alias.mjs",
+        "export default new Error('alias');\n//# sourceMappingURL=alias.mjs.map\n",
+    );
+    f.write("alias.mjs.map", &map.replace("original.ts", "alias.ts"));
+    f.write(
+        "literal.cjs",
+        "module.exports = `\n//# sourceMappingURL=entry.cjs.map\n`;\n",
+    );
+    f.write(
+        "last.cjs",
+        "module.exports = 42; //# sourceMappingURL=missing.map\n//# sourceMappingURL=entry.cjs.map\n",
+    );
+    f.write(
+        "node_modules/pkg/index.js",
+        "module.exports = 42;\n//# sourceMappingURL=../../entry.cjs.map\n",
+    );
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import Module, { SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport } from 'node:module';
+        import { appendFileSync } from 'node:fs';
+        import { fileURLToPath } from 'node:url';
+        const require = Module.createRequire(import.meta.url);
+        const payload = { version: 3, sources: ['original.ts'], names: ['original'], mappings: 'AASEA,C;AACA' };
+        const lengths = [32, 36];
+        const sm = new SourceMap(payload, { lineLengths: lengths });
+        assert.deepStrictEqual(sm.payload, payload);
+        assert.notStrictEqual(sm.payload, payload);
+        assert.deepStrictEqual(sm.lineLengths, lengths);
+        assert.notStrictEqual(sm.lineLengths, lengths);
+        assert.deepStrictEqual(sm.findOrigin(1, 1), {
+          name: 'original', fileName: 'original.ts', lineNumber: 10, columnNumber: 3
+        });
+        assert.deepStrictEqual(sm.findOrigin(1, 2), {});
+        assert.strictEqual(sm.findEntry(1, 5).originalLine, 10);
+        assert.strictEqual(process.versions.modules, String(process.config.variables.node_module_version));
+        assert.strictEqual(getSourceMapsSupport().enabled, true);
+        assert.strictEqual(process.sourceMapsEnabled, true);
+        assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')), undefined);
+
+        setSourceMapsSupport(true);
+        require('pkg');
+        assert.strictEqual(getSourceMapsSupport().nodeModules, false);
+        assert.strictEqual(findSourceMap(require.resolve('pkg')), undefined);
+        const error = require('./entry.cjs');
+        require('./literal.cjs');
+        require('./last.cjs');
+        assert.strictEqual(findSourceMap(require.resolve('./literal.cjs')), undefined);
+        assert.strictEqual(findSourceMap(require.resolve('./last.cjs')).findEntry(0, 0).name, 'original');
+        const esm = new URL('./entry.mjs', import.meta.url);
+        const esmError = (await import(esm.href)).default;
+        const original = new URL('./original.ts', import.meta.url);
+        assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap('https://example.test/entry.mjs'), findSourceMap(esm.href));
+        assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')).findEntry(0, 0).name, 'original');
+        assert.strictEqual(findSourceMap('https://example.test/entry.cjs'), findSourceMap(require.resolve('./entry.cjs')));
+        const alias = new URL('./alias.mjs', import.meta.url);
+        const aliasSource = new URL('./alias.ts', import.meta.url);
+        appendFileSync(fileURLToPath(alias), '//# sourceURL=' + esm.href + '\n');
+        const aliasError = (await import(alias.href)).default;
+        assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap(alias.href).findEntry(0, 0).originalSource, aliasSource.href);
+        assert.ok(aliasError.stack.includes(fileURLToPath(aliasSource) + ':10:3'), aliasError.stack);
+        assert.ok(error.stack.includes(fileURLToPath(original) + ':10:3)'), error.stack);
+        assert.ok(esmError.stack.includes(fileURLToPath(original) + ':10:3'), esmError.stack);
+        process.setSourceMapsEnabled(false);
+        assert.strictEqual(getSourceMapsSupport().enabled, false);
+        assert.strictEqual(process.sourceMapsEnabled, false);
+        "#,
+    );
+    let output = f.run(&["--enable-source-maps", "main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let eval = format!(
+        "console.log(new Error('mapped').stack);\n//# sourceURL=https://example.test/eval.js\n//# sourceMappingURL=data:application/json,{map}"
+    );
+    let output = f.run(&["--enable-source-maps", "-e", &eval]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("https://example.test/original.ts:10:3"),
+        "{}",
+        stdout(&output)
+    );
+    f.write("cli-eval.map", &map.replace("original.ts", "cli-eval.ts"));
+    let eval_with_preload = r#"
+        const assert = require('node:assert/strict');
+        const stack = new Error('eval').stack;
+        const preloadStack = require('./entry.cjs').stack;
+        const map = require('node:module').findSourceMap(require.resolve('./entry.cjs'));
+        assert.ok(stack.includes('cli-eval.ts:10:3'), stack);
+        assert.ok(preloadStack.includes('original.ts:10:3'), preloadStack);
+        assert.ok(map.payload.sources[0].endsWith('/original.ts'));
+        //# sourceURL=./entry.cjs
+        //# sourceMappingURL=cli-eval.map
+    "#;
+    for flag in ["-e", "-pe"] {
+        let output = f.run(&[
+            "--enable-source-maps",
+            "-r",
+            "./entry.cjs",
+            flag,
+            eval_with_preload,
+        ]);
+        assert!(output.status.success(), "{flag}: {}", stderr(&output));
+    }
 }
 
 #[test]
@@ -6644,6 +6873,108 @@ fn synchronous_module_hooks_chain_and_load_sources() {
     "#);
     let output = f.run(&["main.cjs"]);
     assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
+fn synchronous_load_hooks_run_before_typescript_entry_stripping() {
+    let f = Fixture::new();
+    f.write("package.json", r#"{"type":"module"}"#);
+    f.write("hook.cjs", r#"
+        const { registerHooks } = require('node:module');
+        registerHooks({
+            load(url, context, nextLoad) {
+                const format = url.endsWith('/entry.ts') ? 'module' :
+                    url.endsWith('/entry.cts') ? 'commonjs' : undefined;
+                if (format === undefined) return nextLoad(url, context);
+                console.log('load', format);
+                return { format, source: 'console.log("hooked")', shortCircuit: true };
+            },
+        });
+    "#);
+    for (entry, format) in [("entry.ts", "module"), ("entry.cts", "commonjs")] {
+        f.write(entry, "enum NeedsTransformation { Value }");
+        let output = f.run(&["--require", "./hook.cjs", entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), format!("load {format}\nhooked\n"));
+    }
+}
+
+#[test]
+fn synchronous_load_hooks_reload_ambiguous_typescript_es_module_entries() {
+    let f = Fixture::new();
+    f.write("entry.ts", "export const value: number = 42;");
+    f.write("hook.cjs", r#"
+        require('node:module').registerHooks({
+            load(url, context, nextLoad) {
+                if (!url.endsWith('/entry.ts')) return nextLoad(url, context);
+                if (context.conditions.includes('require')) {
+                    console.log('require load');
+                    return nextLoad(url, context);
+                }
+                if (!context.conditions.includes('import')) throw Error('missing import condition');
+                return {
+                    format: 'module',
+                    source: 'console.log("import load")',
+                    shortCircuit: true,
+                };
+            },
+        });
+    "#);
+    let output = f.run(&["--require", "./hook.cjs", "entry.ts"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "require load\nimport load\n");
+}
+
+#[test]
+fn synchronous_load_hooks_get_typescript_entry_conditions() {
+    let f = Fixture::new();
+    f.write("package.json", r#"{"type":"commonjs"}"#);
+    f.write("hook.cjs", r#"
+        const assert = require('node:assert/strict');
+        require('node:module').registerHooks({
+            load(url, context, nextLoad) {
+                if (url.endsWith('/entry.cts') || url.endsWith('/entry.ts')) {
+                    assert.ok(context.conditions.includes('require'));
+                    assert.ok(!context.conditions.includes('import'));
+                } else if (url.endsWith('/entry.mts')) {
+                    assert.ok(context.conditions.includes('import'));
+                    assert.ok(!context.conditions.includes('require'));
+                }
+                return nextLoad(url, context);
+            },
+        });
+    "#);
+    for entry in ["entry.cts", "entry.ts", "entry.mts"] {
+        f.write(entry, "const value: number = 42; console.log(value);");
+        let output = f.run(&["--require", "./hook.cjs", entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "42\n");
+    }
+}
+
+#[test]
+fn synchronous_load_hooks_can_return_typescript_sources() {
+    let f = Fixture::new();
+    f.write("hook.cjs", r#"
+        require('node:module').registerHooks({
+            load(url, context, nextLoad) {
+                const format = url.endsWith('/entry.cts') ? 'commonjs-typescript' :
+                    url.endsWith('/entry.mts') ? 'module-typescript' : undefined;
+                if (format === undefined) return nextLoad(url, context);
+                return {
+                    format,
+                    source: 'const value: number = 42; console.log(value);',
+                    shortCircuit: true,
+                };
+            },
+        });
+    "#);
+    for entry in ["entry.cts", "entry.mts"] {
+        f.write(entry, "throw Error('original source ran');");
+        let output = f.run(&["--require", "./hook.cjs", entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "42\n");
+    }
 }
 
 #[test]
