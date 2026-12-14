@@ -7254,11 +7254,13 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         assert.strictEqual(read.toString('hex'), '00656c6c00');
         assert.strictEqual(fs.writeSync(fd, 'O', 4), 1);
         assert(fs.fstatSync(fd) instanceof fs.Stats);
+        assert.strictEqual(fs.fstatSync(fd, { bigint: true }).size, 5n);
         fs.closeSync(fd);
         assert.throws(() => fs.fstatSync(fd), {code: 'EBADF', syscall: 'fstat'});
         const handle = await p.open(file, 'a+');
         await handle.appendFile('!');
         assert.strictEqual((await handle.stat()).size, 6);
+        assert.strictEqual((await handle.stat({ bigint: true })).size, 6n);
         assert.strictEqual((await handle.read({position: 4, length: 2})).buffer.subarray(0, 2).toString(), 'O!');
         await handle.sync();
         await handle.close();
@@ -7270,6 +7272,7 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         await p.truncate(file, 5);
         await p.utimes(file, 100, new Date(200000));
         assert.strictEqual((await p.stat(file)).mtimeMs, 200000);
+        assert.strictEqual((await p.stat(file, { bigint: true })).mtimeMs, 200000n);
         await p.access(file, fs.constants.R_OK);
         await p.chmod(file, '600');
         if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
@@ -7282,6 +7285,7 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
           const link = join(dir, 'link');
           fs.symlinkSync('item', link);
           assert(fs.lstatSync(link).isSymbolicLink());
+          assert(fs.lstatSync(link, { bigint: true }).isSymbolicLink());
           assert.strictEqual(fs.readlinkSync(link), 'item');
           assert.strictEqual(fs.realpathSync(link), fs.realpathSync(file));
           await p.unlink(link);

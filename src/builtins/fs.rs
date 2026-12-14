@@ -137,6 +137,7 @@ impl Target {
 
 enum Output {
     Unit,
+    Boolean(bool),
     Bytes(Vec<u8>),
     Text(String),
     Count(usize),
@@ -315,12 +316,24 @@ fn link(from: &Path, to: &Path, directory: bool) -> io::Result<()> {
     }
 }
 
-fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -> io::Result<()> {
+struct CopyOptions {
+    recursive: bool,
+    force: bool,
+    exclusive: bool,
+    shallow: bool,
+}
+
+fn copy(
+    from: &Path,
+    to: &Path,
+    options: &CopyOptions,
+    conflict: &mut Option<PathBuf>,
+) -> io::Result<bool> {
     let source = fs::symlink_metadata(from)?;
     let kind = source.file_type();
     let dest = fs::symlink_metadata(to).ok();
     if kind.is_dir() {
-        if !recursive {
+        if !options.recursive {
             return Err(io::Error::from(io::ErrorKind::IsADirectory));
         }
         if dest.as_ref().is_some_and(|meta| !meta.is_dir()) {
@@ -341,15 +354,16 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             }
         }
         fs::create_dir_all(to)?;
-        for entry in fs::read_dir(from)? {
-            let entry = entry?;
-            copy(
-                &entry.path(),
-                &to.join(entry.file_name()),
-                recursive,
-                force,
-                exclusive,
-            )?;
+        if !options.shallow {
+            for entry in fs::read_dir(from)? {
+                let entry = entry?;
+                copy(
+                    &entry.path(),
+                    &to.join(entry.file_name()),
+                    options,
+                    conflict,
+                )?;
+            }
         }
     } else {
         if let Some(dest) = &dest {
@@ -370,12 +384,16 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
                     return Err(io::Error::from(io::ErrorKind::InvalidInput));
                 }
             }
-            if exclusive {
-                return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+            if !options.force {
+                if options.exclusive {
+                    *conflict = Some(to.to_owned());
+                    return Err(io::Error::from(io::ErrorKind::AlreadyExists));
+                }
+                return Ok(false);
             }
-            if !force {
-                return Ok(());
-            }
+        }
+        if let Some(parent) = to.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)?;
         }
         let source_link = kind.is_symlink().then(|| fs::read_link(from)).transpose()?;
         let link_directory = source_link.is_some() && from.is_dir();
@@ -406,7 +424,7 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             if let Some((mut file, permissions)) = file {
                 let mut dest = create_copy_destination(to, &permissions)?;
                 io::copy(&mut file, &mut dest)?;
-                return dest.set_permissions(permissions);
+                return dest.set_permissions(permissions).map(|_| false);
             }
         }
         if let Some(source_link) = source_link {
@@ -417,7 +435,7 @@ fn copy(from: &Path, to: &Path, recursive: bool, force: bool, exclusive: bool) -
             return Err(io::Error::from(io::ErrorKind::Unsupported));
         }
     }
-    Ok(())
+    Ok(kind.is_dir())
 }
 
 fn create_copy_destination(path: &Path, permissions: &fs::Permissions) -> io::Result<File> {
@@ -554,6 +572,7 @@ fn finish<'s>(
     };
     let value = match output {
         Output::Unit => v8::undefined(scope).into(),
+        Output::Boolean(value) => v8::Boolean::new(scope, value).into(),
         Output::Bytes(data) => byte_array(scope, data)?,
         Output::Text(text) => js_string(scope, &text),
         Output::Count(count) => v8::Number::new(scope, count as f64).into(),
@@ -704,6 +723,7 @@ pub fn dispatch<'s>(
     let recursive = args.get(8).is_true();
     let flag = args.get(9).is_true();
     let exclusive = args.get(10).is_true();
+    let shallow = args.get(11).is_true();
     let bigint = args.get(4).is_true();
     let syscall = match op.as_str() {
         "readFile" => "open",
@@ -714,7 +734,8 @@ pub fn dispatch<'s>(
     .to_owned();
     let path = target.path().map(Path::to_owned);
     let job = move || {
-        let execute = || -> io::Result<Output> {
+        let mut conflict = None;
+        let mut execute = || -> io::Result<Output> {
             let p = path.as_deref().unwrap_or(Path::new(""));
             let d = dest.as_deref().unwrap_or(Path::new(""));
             match op.as_str() {
@@ -824,7 +845,24 @@ pub fn dispatch<'s>(
                         copy_file(p, d).map(|_| Output::Unit)
                     }
                 }
-                "cp" => copy(p, d, recursive, flag, exclusive).map(|_| Output::Unit),
+                "cp" => copy(
+                    p,
+                    d,
+                    &CopyOptions {
+                        recursive,
+                        force: flag,
+                        exclusive,
+                        shallow,
+                    },
+                    &mut conflict,
+                )
+                .map(|directory| {
+                    if shallow {
+                        Output::Boolean(directory)
+                    } else {
+                        Output::Unit
+                    }
+                }),
                 "symlink" => link(p, d, flag).map(|_| Output::Unit),
                 "readlink" => fs::read_link(p).map(path_text),
                 "realpath" => realpath(p).map(path_text),
@@ -846,7 +884,9 @@ pub fn dispatch<'s>(
         let result = execute();
         result.map_err(|cause| Error {
             op: syscall,
-            path: path.map(|path| path.to_string_lossy().into_owned()),
+            path: conflict
+                .or(path)
+                .map(|path| path.to_string_lossy().into_owned()),
             dest: dest.map(|path| path.to_string_lossy().into_owned()),
             cause,
         })

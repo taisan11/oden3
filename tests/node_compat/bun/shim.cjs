@@ -1,12 +1,14 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { AsyncLocalStorage } = require('node:async_hooks');
 const { spawnSync } = require('node:child_process');
 const { readFile } = require('node:fs/promises');
 const { setTimeout: sleep } = require('node:timers/promises');
 const { fileURLToPath, pathToFileURL } = require('node:url');
 const { format, inspect } = require('node:util');
 const nodeTest = require('node:test');
+const pendingAssertions = new AsyncLocalStorage();
 
 function registerWith(register, wrap) {
   const run = (name, fn, timeout) =>
@@ -25,9 +27,25 @@ function registerWith(register, wrap) {
   return run;
 }
 
-const test = registerWith(nodeTest.test, fn => fn?.length
-  ? (_context, done) => fn(done)
-  : fn && (() => fn()));
+function trackAssertion(result) {
+  const pending = pendingAssertions.getStore();
+  if (pending && typeof result?.then === 'function') {
+    result.catch(() => {});
+    pending.push(result);
+  }
+  return result;
+}
+
+const test = registerWith(nodeTest.test, fn => fn && (async () => {
+  const pending = [];
+  await pendingAssertions.run(pending, () => fn.length
+    ? new Promise((resolve, reject) => {
+        const result = fn(error => error == null ? resolve() : reject(error));
+        Promise.resolve(result).catch(reject);
+      })
+    : fn());
+  await Promise.all(pending);
+}));
 const describe = registerWith(nodeTest.describe, fn => fn && (() => fn()));
 const hook = register => (fn, timeout) => register(fn.length
   ? (_context, done) => fn(done)
@@ -112,14 +130,20 @@ function expect(actual) {
     toThrow(expected) {
       assert.strictEqual(typeof actual, 'function');
       if (typeof expected === 'string') {
-        assert.throws(actual, error => String(error?.message ?? error).includes(expected));
+        const text = expected;
+        expected = error => String(error?.message ?? error).includes(text);
       } else if (expected instanceof RegExp) {
-        assert.throws(actual, error => expected.test(String(error?.message ?? error)));
+        const pattern = expected;
+        expected = error => pattern.test(String(error?.message ?? error));
       } else if (expected?.[matchingObject]) {
-        assert.throws(actual, error => { matchObject(error, expected[matchingObject]); return true; });
-      } else {
-        assert.throws(actual, expected);
+        const object = expected[matchingObject];
+        expected = error => { matchObject(error, object); return true; };
       }
+      let result;
+      try { result = actual(); }
+      catch (error) { return assert.throws(() => { throw error; }, expected); }
+      if (typeof result?.then === 'function') return assert.rejects(result, expected);
+      assert.throws(() => {}, expected);
     },
     toThrowWithCode(code) { assert.throws(actual, { code }); },
   };
@@ -131,7 +155,14 @@ function expect(actual) {
       const match = find(target, key);
       if (typeof match !== 'function') return undefined;
       return (...args) => {
-        try { match(...args); }
+        try {
+          const result = match(...args);
+          if (typeof result?.then === 'function') {
+            return trackAssertion(result.then(() => assert.fail('Expected not ' + key), error => {
+              if (!(error instanceof assert.AssertionError)) throw error;
+            }));
+          }
+        }
         catch (error) {
           if (error instanceof assert.AssertionError) return;
           throw error;
@@ -144,7 +175,7 @@ function expect(actual) {
     matchers[kind] = new Proxy(matchers, {
       get(target, key) {
         if (typeof find(target, key) !== 'function') return undefined;
-        return (...args) => Promise.resolve(actual).then(
+        return (...args) => trackAssertion(Promise.resolve(actual).then(
           value => {
             assert.strictEqual(kind, 'resolves', 'Expected promise to reject');
             return expect(value)[key](...args);
@@ -153,11 +184,16 @@ function expect(actual) {
             assert.strictEqual(kind, 'rejects', 'Expected promise to resolve: ' + error);
             const throws = key === 'toThrow' || key === 'toThrowError' || key === 'toThrowWithCode';
             return expect(throws ? () => { throw error; } : error)[key](...args);
-          });
+          }));
       },
     });
   }
-  return matchers;
+  return new Proxy(matchers, {
+    get(target, key) {
+      const match = find(target, key);
+      return typeof match === 'function' ? (...args) => trackAssertion(match(...args)) : match;
+    },
+  });
 }
 
 expect.unreachable = () => assert.fail('Unreachable');
@@ -186,7 +222,16 @@ const Bun = {
   },
 };
 
-const mock = fn => nodeTest.mock.fn(fn);
+function mock(fn) {
+  const wrapped = nodeTest.mock.fn(fn);
+  const context = wrapped.mock;
+  const { get: calls } = Object.getOwnPropertyDescriptor(context, 'calls') ??
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(context), 'calls');
+  Object.defineProperty(context, 'calls', {
+    get() { return calls.call(context).map(call => call.arguments); },
+  });
+  return wrapped;
+}
 const jest = { fn: mock };
 const spyOn = (object, property) => nodeTest.mock.method(object, property);
 module.exports = { describe, test, it: test, expect, beforeAll, afterAll, beforeEach, afterEach, mock, jest, spyOn, Bun };
