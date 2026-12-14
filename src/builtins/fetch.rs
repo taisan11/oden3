@@ -247,7 +247,11 @@ fn bypass_proxy(rules: &str, hostname: &str, port: u16) -> bool {
         })
 }
 
-async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
+async fn send(
+    client: &OnceCell<Client>,
+    dns: crate::builtins::net::dns::Resolver,
+    input: Request,
+) -> Result<Head> {
     let proxied;
     let configured = input.proxies.is_some();
     let client = if let Some((http, https, bypass)) = input.proxies {
@@ -263,6 +267,7 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         let http = parse(&http)?;
         let https = parse(&https)?;
         proxied = Client::builder()
+            .dns_resolver(dns)
             .redirect(reqwest::redirect::Policy::none())
             .user_agent("node")
             .no_proxy()
@@ -284,6 +289,7 @@ async fn send(client: &OnceCell<Client>, input: Request) -> Result<Head> {
         client
             .get_or_try_init(|| async {
                 Client::builder()
+                    .dns_resolver(dns)
                     .redirect(reqwest::redirect::Policy::none())
                     .user_agent(concat!("oden3/", env!("CARGO_PKG_VERSION")))
                     .no_proxy()
@@ -562,12 +568,13 @@ pub fn dispatch<'s>(
             runtime.fetch.uploads.insert(id, upload);
         }
         let client = runtime.fetch.client.clone();
+        let dns = runtime.dns.resolver.clone();
         runtime.io.submit(
             resolver,
             async move {
                 let head = tokio::select! {
                     _ = cancel.cancelled() => Err("Fetch aborted".into()),
-                    result = send(&client, input) => result,
+                    result = send(&client, dns, input) => result,
                 };
                 (id, head)
             },

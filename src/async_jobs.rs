@@ -83,6 +83,10 @@ impl Jobs {
         self.runtime.handle().clone()
     }
 
+    pub fn block_on<F: Future>(&self, future: F) -> F::Output {
+        self.runtime.block_on(future)
+    }
+
     pub fn len(&self) -> usize {
         self.promises.len()
     }

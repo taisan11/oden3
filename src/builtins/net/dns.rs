@@ -3,29 +3,173 @@ use crate::{
     host::{byte_array, set_str, string},
     js_string,
 };
+use hickory_resolver::{
+    Hosts, NameServerPool, PoolContext, TlsConfig, TokioResolver,
+    config::{NameServerConfig, ResolveHosts, ResolverOpts, ServerOrderingStrategy},
+    net::{
+        DnsError as HickoryDnsError, NetError,
+        runtime::TokioRuntimeProvider,
+        xfer::{DnsHandle, FirstAnswer},
+    },
+    proto::{
+        op::{DnsRequestOptions, Query, ResponseCode},
+        rr::{Name, RData, RecordType},
+    },
+};
 use std::{
+    collections::VecDeque,
     ffi::{CStr, CString},
+    io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    net::{TcpStream, UdpSocket},
-    sync::Semaphore,
-    time,
-};
+use tokio::sync::Semaphore;
 use v8::{Global, Local, PinScope, Value};
 
 pub struct Dns {
+    pub resolver: Resolver,
+    record_resolvers: VecDeque<(Vec<String>, RecordResolver)>,
     lookup_sem: Arc<Semaphore>,
 }
 
 impl Default for Dns {
     fn default() -> Self {
         Self {
+            resolver: Resolver::default(),
+            record_resolvers: VecDeque::new(),
             lookup_sem: Arc::new(Semaphore::new(4)),
         }
+    }
+}
+
+type RecordResolver = NameServerPool<TokioRuntimeProvider>;
+
+impl Dns {
+    fn records(&mut self, servers: Vec<String>) -> Result<RecordResolver, NetError> {
+        const MAX_CONFIGS: usize = 8;
+        let servers = if servers.is_empty() {
+            system_servers()
+        } else {
+            servers
+        };
+        if let Some(index) = self
+            .record_resolvers
+            .iter()
+            .position(|(s, _)| *s == servers)
+        {
+            let entry = self.record_resolvers.remove(index).unwrap();
+            let resolver = entry.1.clone();
+            self.record_resolvers.push_front(entry);
+            return Ok(resolver);
+        }
+        let name_servers = servers
+            .iter()
+            .filter_map(|server| parse_server_addr(server))
+            .map(|addr| {
+                let mut config = NameServerConfig::udp_and_tcp(addr.ip());
+                for connection in &mut config.connections {
+                    connection.port = addr.port();
+                }
+                config
+            });
+        let mut options = ResolverOpts::default();
+        options.timeout = Duration::from_secs(3);
+        options.num_concurrent_reqs = 1;
+        options.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
+        let resolver = NameServerPool::from_config(
+            name_servers,
+            Arc::new(PoolContext::new(options, TlsConfig::new()?)),
+            TokioRuntimeProvider::default(),
+        );
+        self.record_resolvers
+            .push_front((servers, resolver.clone()));
+        self.record_resolvers.truncate(MAX_CONFIGS);
+        Ok(resolver)
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Resolver(Arc<OnceLock<ResolverState>>);
+
+struct ResolverState {
+    hosts: Arc<Hosts>,
+    resolver: Result<TokioResolver, NetError>,
+}
+
+impl Resolver {
+    async fn addresses(&self, hostname: &str, family: i32) -> Result<Vec<IpAddr>, NetError> {
+        if let Ok(ip) = hostname.parse() {
+            return Ok(vec![ip]);
+        }
+        let ascii =
+            to_ascii_hostname(hostname).map_err(|_| NetError::Message("invalid hostname"))?;
+        let name = Name::from_ascii(&ascii)?;
+        let state = self.0.get_or_init(|| {
+            let hosts = Arc::new(Hosts::from_system().unwrap_or_default());
+            let resolver = TokioResolver::builder_tokio().and_then(|mut builder| {
+                builder.options_mut().use_hosts_file = ResolveHosts::Never;
+                let mut resolver = builder.build()?;
+                resolver.set_hosts(hosts.clone());
+                Ok(resolver)
+            });
+            ResolverState { hosts, resolver }
+        });
+        let mut result = Vec::new();
+        for kind in [RecordType::AAAA, RecordType::A] {
+            if let Some(lookup) = state.hosts.lookup_static_host(&Query::query(name.clone(), kind)) {
+                result.extend(lookup.answers().iter().filter_map(|r| r.data.ip_addr()));
+            }
+        }
+        if !result.is_empty() {
+            result.retain(|ip| family == 0 || (family == 4) == ip.is_ipv4());
+            return Ok(result);
+        }
+        let resolver = state.resolver.as_ref().map_err(Clone::clone)?;
+        match family {
+            4 | 6 => {
+                let kind = if family == 4 {
+                    RecordType::A
+                } else {
+                    RecordType::AAAA
+                };
+                let lookup = resolver.lookup(name, kind).await?;
+                Ok(lookup
+                    .answers()
+                    .iter()
+                    .filter_map(|r| r.data.ip_addr())
+                    .collect())
+            }
+            _ => Ok(resolver.lookup_ip(name).await?.iter().collect()),
+        }
+    }
+
+    pub async fn socket_addrs(&self, hostname: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
+        let addrs: Vec<_> = self
+            .addresses(hostname, 0)
+            .await
+            .map_err(io::Error::other)?
+            .into_iter()
+            .map(|ip| SocketAddr::new(ip, port))
+            .collect();
+        if addrs.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::AddrNotAvailable,
+                "no addresses found",
+            ));
+        }
+        Ok(addrs)
+    }
+}
+
+impl reqwest::dns::Resolve for Resolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let resolver = self.clone();
+        Box::pin(async move {
+            let addrs: reqwest::dns::Addrs =
+                Box::new(resolver.socket_addrs(name.as_str(), 0).await?.into_iter());
+            Ok(addrs)
+        })
     }
 }
 
@@ -166,7 +310,7 @@ fn parse_server_addr(server: &str) -> Option<SocketAddr> {
 }
 
 #[cfg(unix)]
-fn do_lookup(
+fn system_lookup(
     hostname: String,
     family: i32,
     hints_flags: i32,
@@ -268,7 +412,7 @@ fn do_lookup(
 }
 
 #[cfg(not(unix))]
-fn do_lookup(
+fn system_lookup(
     hostname: String,
     family: i32,
     _hints_flags: i32,
@@ -346,422 +490,195 @@ fn do_lookup_service(address: String, port: u16) -> Result<(String, String), Dns
     Ok((address, port.to_string()))
 }
 
-fn rrtype_info(rrtype: &str) -> Option<(u16, &'static str)> {
+fn rrtype_info(rrtype: &str) -> Option<(RecordType, &'static str)> {
     Some(match rrtype {
-        "A" => (1, "queryA"),
-        "NS" => (2, "queryNs"),
-        "CNAME" => (5, "queryCname"),
-        "SOA" => (6, "querySoa"),
-        "PTR" => (12, "queryPtr"),
-        "MX" => (15, "queryMx"),
-        "TXT" => (16, "queryTxt"),
-        "AAAA" => (28, "queryAaaa"),
-        "SRV" => (33, "querySrv"),
-        "NAPTR" => (35, "queryNaptr"),
-        "TLSA" => (52, "queryTlsa"),
-        "ANY" => (255, "queryAny"),
-        "CAA" => (257, "queryCaa"),
+        "A" => (RecordType::A, "queryA"),
+        "NS" => (RecordType::NS, "queryNs"),
+        "CNAME" => (RecordType::CNAME, "queryCname"),
+        "SOA" => (RecordType::SOA, "querySoa"),
+        "PTR" => (RecordType::PTR, "queryPtr"),
+        "MX" => (RecordType::MX, "queryMx"),
+        "TXT" => (RecordType::TXT, "queryTxt"),
+        "AAAA" => (RecordType::AAAA, "queryAaaa"),
+        "SRV" => (RecordType::SRV, "querySrv"),
+        "NAPTR" => (RecordType::NAPTR, "queryNaptr"),
+        "TLSA" => (RecordType::TLSA, "queryTlsa"),
+        "ANY" => (RecordType::ANY, "queryAny"),
+        "CAA" => (RecordType::CAA, "queryCaa"),
         _ => return None,
     })
 }
 
-fn build_query(name: &str, qtype: u16, id: u16) -> Result<Vec<u8>, ()> {
-    let mut buf = Vec::with_capacity(64);
-    buf.extend_from_slice(&id.to_be_bytes());
-    buf.extend_from_slice(&0x0100u16.to_be_bytes()); // RD=1
-    buf.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT=1
-    buf.extend_from_slice(&0u16.to_be_bytes()); // ANCOUNT=0
-    buf.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT=0
-    buf.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT=1 (EDNS0 OPT)
-
-    let trimmed = name.trim_end_matches('.');
-    if !trimmed.is_empty() {
-        for label in trimmed.split('.') {
-            let bytes = label.as_bytes();
-            if bytes.is_empty() || bytes.len() > 63 {
-                return Err(());
-            }
-            buf.push(bytes.len() as u8);
-            buf.extend_from_slice(bytes);
-        }
+fn record_from_hickory(record: &hickory_resolver::proto::rr::Record) -> Option<Record> {
+    fn domain(name: &Name) -> String {
+        let mut name = name.clone();
+        name.set_fqdn(false);
+        name.to_ascii()
     }
-    buf.push(0);
-    buf.extend_from_slice(&qtype.to_be_bytes());
-    buf.extend_from_slice(&1u16.to_be_bytes()); // QCLASS=IN
 
-    // EDNS0 OPT record (4096 byte UDP payload)
-    buf.push(0);
-    buf.extend_from_slice(&41u16.to_be_bytes());
-    buf.extend_from_slice(&4096u16.to_be_bytes());
-    buf.extend_from_slice(&0u32.to_be_bytes());
-    buf.extend_from_slice(&0u16.to_be_bytes());
-    Ok(buf)
+    let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    Some(match &record.data {
+        RData::A(ip) => Record::A {
+            address: ip.0.to_string(),
+            ttl: record.ttl,
+        },
+        RData::AAAA(ip) => Record::Aaaa {
+            address: ip.0.to_string(),
+            ttl: record.ttl,
+        },
+        RData::CNAME(name) => Record::Cname(domain(&name.0)),
+        RData::NS(name) => Record::Ns(domain(&name.0)),
+        RData::PTR(name) => Record::Ptr(domain(&name.0)),
+        RData::MX(mx) => Record::Mx {
+            exchange: domain(&mx.exchange),
+            priority: mx.preference,
+        },
+        RData::TXT(txt) => Record::Txt(txt.txt_data.iter().map(|chunk| text(chunk)).collect()),
+        RData::SOA(soa) => Record::Soa {
+            nsname: domain(&soa.mname),
+            hostmaster: domain(&soa.rname),
+            serial: soa.serial,
+            refresh: soa.refresh as u32,
+            retry: soa.retry as u32,
+            expire: soa.expire as u32,
+            minttl: soa.minimum,
+        },
+        RData::SRV(srv) => Record::Srv {
+            name: domain(&srv.target),
+            port: srv.port,
+            priority: srv.priority,
+            weight: srv.weight,
+        },
+        RData::NAPTR(naptr) => Record::Naptr {
+            flags: text(&naptr.flags),
+            service: text(&naptr.services),
+            regexp: text(&naptr.regexp),
+            replacement: domain(&naptr.replacement),
+            order: naptr.order,
+            preference: naptr.preference,
+        },
+        RData::TLSA(tlsa) => Record::Tlsa {
+            cert_usage: tlsa.cert_usage.into(),
+            selector: tlsa.selector.into(),
+            match_type: tlsa.matching.into(),
+            data: tlsa.cert_data.clone(),
+        },
+        RData::CAA(caa) => Record::Caa {
+            critical: caa.flags(),
+            tag: caa.tag.clone(),
+            value: text(&caa.value),
+        },
+        _ => return None,
+    })
 }
 
-fn read_name(packet: &[u8], mut offset: usize) -> Result<(String, usize), ()> {
-    let mut labels = Vec::new();
-    let mut jumped = false;
-    let mut end_offset = offset;
-    let mut jumps = 0;
-
-    loop {
-        if offset >= packet.len() {
-            return Err(());
-        }
-        let len = packet[offset];
-        if len == 0 {
-            if !jumped {
-                end_offset = offset + 1;
-            }
-            break;
-        }
-        if (len & 0xC0) == 0xC0 {
-            if offset + 1 >= packet.len() {
-                return Err(());
-            }
-            let ptr = (((len & 0x3F) as usize) << 8) | (packet[offset + 1] as usize);
-            if !jumped {
-                end_offset = offset + 2;
-                jumped = true;
-            }
-            offset = ptr;
-            jumps += 1;
-            if jumps > 64 {
-                return Err(());
-            }
-        } else {
-            let len = len as usize;
-            offset += 1;
-            if offset + len > packet.len() {
-                return Err(());
-            }
-            let label = String::from_utf8_lossy(&packet[offset..offset + len]).into_owned();
-            labels.push(label);
-            offset += len;
-        }
+fn response_code(error: &NetError) -> Option<ResponseCode> {
+    match error {
+        NetError::Dns(HickoryDnsError::ResponseCode(code)) => Some(*code),
+        NetError::Dns(HickoryDnsError::NoRecordsFound(records)) => Some(records.response_code),
+        _ => None,
     }
-    Ok((labels.join("."), end_offset))
 }
 
-fn read_char_string(packet: &[u8], offset: usize) -> Result<(String, usize), ()> {
-    if offset >= packet.len() {
-        return Err(());
+fn lookup_error(error: NetError) -> &'static str {
+    match response_code(&error) {
+        Some(ResponseCode::NXDomain | ResponseCode::NoError) => "ENOTFOUND",
+        Some(ResponseCode::ServFail) => "EAI_AGAIN",
+        _ => match error {
+            NetError::Proto(_) | NetError::Message("invalid hostname") => "ENOTFOUND",
+            NetError::Timeout | NetError::Io(_) | NetError::NoConnections => "EAI_AGAIN",
+            _ => "EAI_FAIL",
+        },
     }
-    let len = packet[offset] as usize;
-    let start = offset + 1;
-    let end = start + len;
-    if end > packet.len() {
-        return Err(());
-    }
-    Ok((
-        String::from_utf8_lossy(&packet[start..end]).into_owned(),
-        end,
-    ))
 }
 
-fn parse_response(
-    packet: &[u8],
-    expected_id: u16,
-    qtype: u16,
-    syscall: &'static str,
-    hostname: &str,
-) -> Result<Vec<Record>, DnsError> {
-    if packet.len() < 12 {
-        return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
+async fn do_lookup(
+    resolver: Resolver,
+    sem: Arc<Semaphore>,
+    hostname: String,
+    family: i32,
+    hints: i32,
+    order: String,
+) -> Result<Vec<(String, u8)>, DnsError> {
+    if let Ok(ip) = hostname.parse::<IpAddr>() {
+        return Ok(vec![(ip.to_string(), if ip.is_ipv4() { 4 } else { 6 })]);
     }
-    let id = u16::from_be_bytes([packet[0], packet[1]]);
-    if id != expected_id {
-        return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
+    if hints != 0 {
+        let _permit = sem.acquire_owned().await;
+        return tokio::task::spawn_blocking(move || system_lookup(hostname, family, hints, order))
+            .await
+            .unwrap_or_else(|_| Err(DnsError::new("EAI_FAIL", "getaddrinfo", None)));
     }
-    let flags = u16::from_be_bytes([packet[2], packet[3]]);
-    let rcode = flags & 0x000F;
-    match rcode {
-        0 => {}
-        1 => return Err(DnsError::new("EFORMERR", syscall, Some(hostname.to_string()))),
-        2 => return Err(DnsError::new("ESERVFAIL", syscall, Some(hostname.to_string()))),
-        3 => return Err(DnsError::new("ENOTFOUND", syscall, Some(hostname.to_string()))),
-        4 => return Err(DnsError::new("ENOTIMP", syscall, Some(hostname.to_string()))),
-        5 => return Err(DnsError::new("EREFUSED", syscall, Some(hostname.to_string()))),
-        _ => return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string()))),
-    }
-
-    let qdcount = u16::from_be_bytes([packet[4], packet[5]]) as usize;
-    let ancount = u16::from_be_bytes([packet[6], packet[7]]) as usize;
-
-    let mut offset = 12;
-    for _ in 0..qdcount {
-        let (_, next) = read_name(packet, offset)
-            .map_err(|_| DnsError::new("EBADRESP", syscall, Some(hostname.to_string())))?;
-        if next + 4 > packet.len() {
-            return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
-        }
-        offset = next + 4;
-    }
-
-    let mut records = Vec::new();
-    for _ in 0..ancount {
-        let (_, next) = read_name(packet, offset)
-            .map_err(|_| DnsError::new("EBADRESP", syscall, Some(hostname.to_string())))?;
-        if next + 10 > packet.len() {
-            return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
-        }
-        let rtype = u16::from_be_bytes([packet[next], packet[next + 1]]);
-        let _rclass = u16::from_be_bytes([packet[next + 2], packet[next + 3]]);
-        let ttl = be_u32(packet, next + 4);
-        let rdlen = u16::from_be_bytes([packet[next + 8], packet[next + 9]]) as usize;
-        let rdata_start = next + 10;
-        let rdata_end = rdata_start + rdlen;
-        if rdata_end > packet.len() {
-            return Err(DnsError::new("EBADRESP", syscall, Some(hostname.to_string())));
-        }
-        offset = rdata_end;
-
-        if qtype != 255 && rtype != qtype {
-            continue;
-        }
-
-        match rtype {
-            1 if rdlen == 4 => {
-                let ip = Ipv4Addr::new(
-                    packet[rdata_start],
-                    packet[rdata_start + 1],
-                    packet[rdata_start + 2],
-                    packet[rdata_start + 3],
-                );
-                records.push(Record::A {
-                    address: ip.to_string(),
-                    ttl,
-                });
-            }
-            28 if rdlen == 16 => {
-                let mut octets = [0u8; 16];
-                octets.copy_from_slice(&packet[rdata_start..rdata_end]);
-                records.push(Record::Aaaa {
-                    address: Ipv6Addr::from(octets).to_string(),
-                    ttl,
-                });
-            }
-            2 => {
-                if let Ok((name, _)) = read_name(packet, rdata_start) {
-                    records.push(Record::Ns(name));
-                }
-            }
-            5 => {
-                if let Ok((name, _)) = read_name(packet, rdata_start) {
-                    records.push(Record::Cname(name));
-                }
-            }
-            12 => {
-                if let Ok((name, _)) = read_name(packet, rdata_start) {
-                    records.push(Record::Ptr(name));
-                }
-            }
-            15 if rdlen >= 2 => {
-                let priority = u16::from_be_bytes([packet[rdata_start], packet[rdata_start + 1]]);
-                if let Ok((exchange, _)) = read_name(packet, rdata_start + 2) {
-                    records.push(Record::Mx { exchange, priority });
-                }
-            }
-            16 => {
-                let mut pos = rdata_start;
-                let mut chunks = Vec::new();
-                while pos < rdata_end {
-                    if let Ok((s, next_pos)) = read_char_string(packet, pos) {
-                        chunks.push(s);
-                        pos = next_pos;
-                    } else {
-                        break;
-                    }
-                }
-                records.push(Record::Txt(chunks));
-            }
-            6 => {
-                if let Ok((nsname, p1)) = read_name(packet, rdata_start)
-                    && let Ok((hostmaster, p2)) = read_name(packet, p1)
-                    && p2 + 20 <= rdata_end
-                {
-                    let serial = be_u32(packet, p2);
-                    let refresh = be_u32(packet, p2 + 4);
-                    let retry = be_u32(packet, p2 + 8);
-                    let expire = be_u32(packet, p2 + 12);
-                    let minttl = be_u32(packet, p2 + 16);
-                    records.push(Record::Soa {
-                        nsname,
-                        hostmaster,
-                        serial,
-                        refresh,
-                        retry,
-                        expire,
-                        minttl,
-                    });
-                }
-            }
-            33 if rdlen >= 6 => {
-                let priority = u16::from_be_bytes([packet[rdata_start], packet[rdata_start + 1]]);
-                let weight =
-                    u16::from_be_bytes([packet[rdata_start + 2], packet[rdata_start + 3]]);
-                let port = u16::from_be_bytes([packet[rdata_start + 4], packet[rdata_start + 5]]);
-                if let Ok((name, _)) = read_name(packet, rdata_start + 6) {
-                    records.push(Record::Srv {
-                        name,
-                        port,
-                        priority,
-                        weight,
-                    });
-                }
-            }
-            35 if rdlen >= 4 => {
-                let order = u16::from_be_bytes([packet[rdata_start], packet[rdata_start + 1]]);
-                let preference =
-                    u16::from_be_bytes([packet[rdata_start + 2], packet[rdata_start + 3]]);
-                if let Ok((flags, p1)) = read_char_string(packet, rdata_start + 4)
-                    && let Ok((service, p2)) = read_char_string(packet, p1)
-                    && let Ok((regexp, p3)) = read_char_string(packet, p2)
-                    && let Ok((replacement, _)) = read_name(packet, p3)
-                {
-                    records.push(Record::Naptr {
-                        flags,
-                        service,
-                        regexp,
-                        replacement,
-                        order,
-                        preference,
-                    });
-                }
-            }
-            52 if rdlen >= 3 => {
-                records.push(Record::Tlsa {
-                    cert_usage: packet[rdata_start],
-                    selector: packet[rdata_start + 1],
-                    match_type: packet[rdata_start + 2],
-                    data: packet[rdata_start + 3..rdata_end].to_vec(),
-                });
-            }
-            257 if rdlen >= 2 => {
-                let critical = packet[rdata_start];
-                let tag_len = packet[rdata_start + 1] as usize;
-                let tag_end = rdata_start + 2 + tag_len;
-                if tag_end <= rdata_end {
-                    let tag = String::from_utf8_lossy(&packet[rdata_start + 2..tag_end]).into_owned();
-                    let value = String::from_utf8_lossy(&packet[tag_end..rdata_end]).into_owned();
-                    records.push(Record::Caa {
-                        critical,
-                        tag,
-                        value,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if records.is_empty() {
-        return Err(DnsError::new("ENODATA", syscall, Some(hostname.to_string())));
-    }
-    Ok(records)
-}
-
-async fn query_tcp(server: SocketAddr, query: &[u8]) -> std::io::Result<Vec<u8>> {
-    let mut stream = time::timeout(Duration::from_secs(3), TcpStream::connect(server))
+    let ips = resolver
+        .addresses(&hostname, family)
         .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout"))??;
-    let len = (query.len() as u16).to_be_bytes();
-    stream.write_all(&len).await?;
-    stream.write_all(query).await?;
-    let mut rlen = [0u8; 2];
-    time::timeout(Duration::from_secs(3), stream.read_exact(&mut rlen))
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout"))??;
-    let resp_len = u16::from_be_bytes(rlen) as usize;
-    let mut resp = vec![0u8; resp_len];
-    time::timeout(Duration::from_secs(3), stream.read_exact(&mut resp))
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout"))??;
-    Ok(resp)
-}
-
-async fn query_server(server: SocketAddr, query: &[u8]) -> std::io::Result<Vec<u8>> {
-    let bind_addr: SocketAddr = if server.is_ipv6() {
-        ([0u16; 8], 0).into()
-    } else {
-        ([0u8; 4], 0).into()
-    };
-    let sock = UdpSocket::bind(bind_addr).await?;
-    sock.connect(server).await?;
-    let mut buf = vec![0u8; 4096];
-    for _ in 0..2 {
-        sock.send(query).await?;
-        match time::timeout(Duration::from_millis(2000), sock.recv(&mut buf)).await {
-            Ok(Ok(n)) if n >= 12 => {
-                let flags = u16::from_be_bytes([buf[2], buf[3]]);
-                if (flags & 0x0200) != 0 {
-                    // TC bit set: retry over TCP
-                    return query_tcp(server, query).await;
-                }
-                buf.truncate(n);
-                return Ok(buf);
-            }
-            Ok(Err(e)) => return Err(e),
-            _ => continue,
+        .map_err(|error| {
+            DnsError::new(lookup_error(error), "getaddrinfo", Some(hostname.clone()))
+        })?;
+    let mut out = Vec::with_capacity(ips.len());
+    for ip in ips {
+        let entry = (ip.to_string(), if ip.is_ipv4() { 4 } else { 6 });
+        if !out.contains(&entry) {
+            out.push(entry);
         }
     }
-    Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "timeout"))
+    if out.is_empty() {
+        return Err(DnsError::new("ENOTFOUND", "getaddrinfo", Some(hostname)));
+    }
+    match order.as_str() {
+        "ipv4first" => out.sort_by_key(|(_, family)| *family),
+        "ipv6first" => out.sort_by_key(|(_, family)| std::cmp::Reverse(*family)),
+        _ => {}
+    }
+    Ok(out)
+}
+
+fn query_error(error: NetError) -> &'static str {
+    match response_code(&error) {
+        Some(ResponseCode::NoError) => "ENODATA",
+        Some(ResponseCode::NXDomain) => "ENOTFOUND",
+        Some(ResponseCode::FormErr) => "EFORMERR",
+        Some(ResponseCode::ServFail) => "ESERVFAIL",
+        Some(ResponseCode::NotImp) => "ENOTIMP",
+        Some(ResponseCode::Refused) => "EREFUSED",
+        _ => match error {
+            NetError::Timeout => "ETIMEOUT",
+            NetError::Io(error) if error.kind() == io::ErrorKind::TimedOut => "ETIMEOUT",
+            NetError::Io(_) | NetError::NoConnections => "ECONNREFUSED",
+            _ => "EBADRESP",
+        },
+    }
 }
 
 async fn do_resolve(
+    resolver: Result<RecordResolver, NetError>,
     hostname: String,
     rrtype: String,
-    servers: Vec<String>,
     syscall_override: Option<&'static str>,
 ) -> Result<(Vec<Record>, String), DnsError> {
     let (qtype, default_syscall) = rrtype_info(&rrtype)
         .ok_or_else(|| DnsError::new("EINVAL", "query", Some(hostname.clone())))?;
     let syscall = syscall_override.unwrap_or(default_syscall);
-    let ascii = to_ascii_hostname(&hostname)
-        .map_err(|_| DnsError::new("ENOTFOUND", syscall, Some(hostname.clone())))?;
-
-    let mut id_bytes = [0u8; 2];
-    let _ = getrandom::fill(&mut id_bytes);
-    let id = u16::from_be_bytes(id_bytes);
-    let query = build_query(&ascii, qtype, id)
-        .map_err(|_| DnsError::new("EBADNAME", syscall, Some(hostname.clone())))?;
-
-    let server_list = if servers.is_empty() {
-        system_servers()
-    } else {
-        servers
-    };
-
-    let mut last_err = DnsError::new("ETIMEOUT", syscall, Some(hostname.clone()));
-    for server in &server_list {
-        let Some(addr) = parse_server_addr(server) else {
-            continue;
-        };
-        match query_server(addr, &query).await {
-            Ok(resp) => {
-                return parse_response(&resp, id, qtype, syscall, &hostname)
-                    .map(|recs| (recs, rrtype));
-            }
-            Err(e) => {
-                let code = match e.kind() {
-                    std::io::ErrorKind::ConnectionRefused => "ECONNREFUSED",
-                    std::io::ErrorKind::TimedOut => "ETIMEOUT",
-                    _ => "ECONNREFUSED",
-                };
-                last_err = DnsError::new(code, syscall, Some(hostname.clone()));
-            }
-        }
+    let error = |code| DnsError::new(code, syscall, Some(hostname.clone()));
+    let ascii = to_ascii_hostname(&hostname).map_err(|_| error("ENOTFOUND"))?;
+    let mut name = Name::from_ascii(&ascii).map_err(|_| error("EBADNAME"))?;
+    name.set_fqdn(true);
+    let response = resolver
+        .map_err(|err| error(query_error(err)))?
+        .lookup(Query::query(name, qtype), DnsRequestOptions::default())
+        .first_answer()
+        .await
+        .map_err(|err| error(query_error(err)))?;
+    let records: Vec<_> = response
+        .answers
+        .iter()
+        .filter(|record| qtype == RecordType::ANY || qtype == record.record_type())
+        .filter_map(record_from_hickory)
+        .collect();
+    if records.is_empty() {
+        return Err(error("ENODATA"));
     }
-    Err(last_err)
-}
-
-fn be_u32(packet: &[u8], offset: usize) -> u32 {
-    u32::from_be_bytes([
-        packet[offset],
-        packet[offset + 1],
-        packet[offset + 2],
-        packet[offset + 3],
-    ])
+    Ok((records, rrtype))
 }
 
 fn record_to_v8<'s>(
@@ -913,17 +830,10 @@ pub fn dispatch<'s>(
             let global = Global::new(scope, resolver);
             let runtime = scope.get_slot_mut::<Runtime>()?;
             let sem = runtime.dns.lookup_sem.clone();
+            let dns = runtime.dns.resolver.clone();
             runtime.io.submit(
                 global,
-                async move {
-                    let _permit = sem.acquire_owned().await;
-                    match tokio::task::spawn_blocking(move || do_lookup(hostname, family, hints, order))
-                        .await
-                    {
-                        Ok(res) => res,
-                        Err(_) => Err(DnsError::new("EAI_FAIL", "getaddrinfo", None)),
-                    }
-                },
+                do_lookup(dns, sem, hostname, family, hints, order),
                 |scope, result| match result {
                     Ok(addrs) => {
                         let mut elems = Vec::with_capacity(addrs.len());
@@ -993,11 +903,13 @@ pub fn dispatch<'s>(
             } else {
                 None
             };
-            scope.get_slot_mut::<Runtime>()?.io.submit(
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            let dns = runtime.dns.records(servers);
+            runtime.io.submit(
                 global,
                 async move {
                     (
-                        do_resolve(hostname, rrtype, servers, syscall_override).await,
+                        do_resolve(dns, hostname, rrtype, syscall_override).await,
                         ttl,
                     )
                 },

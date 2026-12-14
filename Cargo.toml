@@ -19,6 +19,7 @@ faster-hex = { version = "0.10", default-features = false, features = ["std"] }
 flate2 = "1.1"
 globset = "0.4.21"
 getrandom = "0.4.4"
+hickory-resolver = "0.26.4"
 hmac = "0.12"
 http = "1"
 http-body = "1"
