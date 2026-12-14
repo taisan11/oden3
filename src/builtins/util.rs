@@ -84,6 +84,8 @@ struct Inspector<'s> {
     width: f64,
     colors: bool,
     show_proxy: bool,
+    break_length: f64,
+    split_strings: bool,
     remaining: usize,
     active: Vec<Local<'s, Value>>,
     refs: Vec<Local<'s, Value>>,
@@ -154,8 +156,23 @@ impl<'s> Inspector<'s> {
             item = proxy.get_target(scope);
         }
         if let Ok(string) = Local::<v8::String>::try_from(item) {
-            let text = quoted(&code_units(scope, string));
-            return self.style(scope, item, text);
+            let text = code_units(scope, string);
+            if self.split_strings
+                && text.len() > 16
+                && text.len() as f64 > self.break_length - (level * 2 + 4) as f64
+                && text.contains(&10)
+            {
+                let mut out = Vec::new();
+                for line in text.split_inclusive(|&unit| unit == 10) {
+                    if !out.is_empty() {
+                        append(&mut out, " +\n");
+                        out.extend(std::iter::repeat_n(32, (level + 1) * 2));
+                    }
+                    out.extend(self.style(scope, item, quoted(line))?);
+                }
+                return Some(out);
+            }
+            return self.style(scope, item, quoted(&text));
         }
         let reference =
             |items: &[Local<'s, Value>]| items.iter().position(|value| value.strict_equals(item));
@@ -313,6 +330,8 @@ pub fn dispatch<'s>(
             width: args.get(6).number_value(scope)?,
             colors: args.get(7).boolean_value(scope),
             show_proxy: args.get(8).boolean_value(scope),
+            break_length: args.get(9).number_value(scope)?,
+            split_strings: args.get(10).boolean_value(scope),
             remaining: 16_384,
             active: Vec::new(),
             refs: Vec::new(),

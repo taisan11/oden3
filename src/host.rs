@@ -833,7 +833,8 @@ fn invoke<'s>(
                 if column >= end - start {
                     return Some(v8::undefined(scope).into());
                 }
-                let text = crate::builtins::js_units(scope, &source[start..end])?;
+                let limit = source.len().min(end + 4096);
+                let text = crate::builtins::js_units(scope, &source[start..limit])?;
                 let column = v8::Integer::new_from_unsigned(scope, column as u32).into();
                 return Some(v8::Array::new_with_elements(scope, &[text, column]).into());
             }
