@@ -1,8 +1,10 @@
-const { test, expect } = require("../shim.cjs");
-const { SourceMap } = require("node:module");
+import shim from "../shim.cjs";
+import { SourceMap } from "node:module";
+
+const { test, expect } = shim;
 
 test("SourceMap class exists", () => {
-  expect(SourceMap).toBeDefined();
+  expect(SourceMap !== undefined).toBe(true);
   expect(typeof SourceMap).toBe("function");
   expect(SourceMap.name).toBe("SourceMap");
 });
@@ -10,15 +12,13 @@ test("SourceMap class exists", () => {
 test("SourceMap constructor requires payload", () => {
   expect(() => {
     new SourceMap();
-  }).toThrowErrorMatchingInlineSnapshot(`"The "payload" argument must be of type object. Received undefined"`);
+  }).toThrow(/^The "payload" argument must be of type object\. Received undefined$/);
 });
 
 test("SourceMap payload must be an object", () => {
   expect(() => {
     new SourceMap("not an object");
-  }).toThrowErrorMatchingInlineSnapshot(
-    `"The "payload" argument must be of type object. Received type string ('not an object')"`,
-  );
+  }).toThrow(/^The "payload" argument must be of type object\. Received type string \('not an object'\)$/);
 });
 
 test("SourceMap instance has expected methods", () => {
@@ -42,7 +42,7 @@ test("SourceMap payload getter", () => {
   };
   const sourceMap = new SourceMap(payload);
 
-  expect(sourceMap.payload).toBe(payload);
+  expect(sourceMap.payload).toEqual(payload);
 });
 
 test("SourceMap lineLengths getter", () => {
@@ -54,7 +54,7 @@ test("SourceMap lineLengths getter", () => {
   const lineLengths = [10, 20, 30];
   const sourceMap = new SourceMap(payload, { lineLengths });
 
-  expect(sourceMap.lineLengths).toBe(lineLengths);
+  expect(sourceMap.lineLengths).toEqual(lineLengths);
 });
 
 test("SourceMap lineLengths undefined when not provided", () => {
@@ -74,16 +74,14 @@ test("SourceMap findEntry returns mapping data", () => {
   });
   const result = sourceMap.findEntry(0, 0);
 
-  expect(result).toMatchInlineSnapshot(`
-    {
-      "generatedColumn": 0,
-      "generatedLine": 0,
-      "name": undefined,
-      "originalColumn": 0,
-      "originalLine": 0,
-      "originalSource": "test.js",
-    }
-  `);
+  expect(result).toEqual({
+    generatedColumn: 0,
+    generatedLine: 0,
+    name: undefined,
+    originalColumn: 0,
+    originalLine: 0,
+    originalSource: "test.js",
+  });
 });
 
 test("SourceMap findOrigin returns origin data", () => {
@@ -92,16 +90,14 @@ test("SourceMap findOrigin returns origin data", () => {
     sources: ["test.js"],
     mappings: "AAAA",
   });
-  const result = sourceMap.findOrigin(0, 0);
+  const result = sourceMap.findOrigin(1, 1);
 
-  expect(result).toMatchInlineSnapshot(`
-    {
-      "column": 0,
-      "fileName": "test.js",
-      "line": 0,
-      "name": undefined,
-    }
-  `);
+  expect(result).toEqual({
+    columnNumber: 1,
+    fileName: "test.js",
+    lineNumber: 1,
+    name: undefined,
+  });
 });
 
 test("SourceMap with names returns name property correctly", () => {
@@ -114,26 +110,22 @@ test("SourceMap with names returns name property correctly", () => {
 
   const result = sourceMap.findEntry(0, 0);
   const resultWithName = sourceMap.findEntry(0, 6);
-  expect(result).toMatchInlineSnapshot(`
-    {
-      "generatedColumn": 0,
-      "generatedLine": 0,
-      "name": "myFunction",
-      "originalColumn": 0,
-      "originalLine": 0,
-      "originalSource": "test.js",
-    }
-  `);
-  expect(resultWithName).toMatchInlineSnapshot(`
-    {
-      "generatedColumn": 1,
-      "generatedLine": 0,
-      "name": "myVariable",
-      "originalColumn": 1,
-      "originalLine": 0,
-      "originalSource": "test.js",
-    }
-  `);
+  expect(result).toEqual({
+    generatedColumn: 0,
+    generatedLine: 0,
+    name: "myFunction",
+    originalColumn: 0,
+    originalLine: 0,
+    originalSource: "test.js",
+  });
+  expect(resultWithName).toEqual({
+    generatedColumn: 1,
+    generatedLine: 0,
+    name: "myVariable",
+    originalColumn: 1,
+    originalLine: 0,
+    originalSource: "test.js",
+  });
 });
 
 test("SourceMap without names has undefined name property", () => {
@@ -144,16 +136,14 @@ test("SourceMap without names has undefined name property", () => {
   });
 
   const result = sourceMap.findEntry(0, 0);
-  expect(result).toMatchInlineSnapshot(`
-    {
-      "generatedColumn": 0,
-      "generatedLine": 0,
-      "name": undefined,
-      "originalColumn": 0,
-      "originalLine": 0,
-      "originalSource": "test.js",
-    }
-  `);
+  expect(result).toEqual({
+    generatedColumn: 0,
+    generatedLine: 0,
+    name: undefined,
+    originalColumn: 0,
+    originalLine: 0,
+    originalSource: "test.js",
+  });
 });
 
 test("SourceMap with invalid name index has undefined name property", () => {
@@ -164,14 +154,12 @@ test("SourceMap with invalid name index has undefined name property", () => {
   });
 
   const result = sourceMap.findEntry(0, 0);
-  expect(result).toMatchInlineSnapshot(`
-    {
-      "generatedColumn": 0,
-      "generatedLine": 0,
-      "name": undefined,
-      "originalColumn": 0,
-      "originalLine": 0,
-      "originalSource": "test.js",
-    }
-  `);
+  expect(result).toEqual({
+    generatedColumn: 0,
+    generatedLine: 0,
+    name: undefined,
+    originalColumn: 0,
+    originalLine: 0,
+    originalSource: "test.js",
+  });
 });

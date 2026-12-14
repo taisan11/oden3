@@ -16,14 +16,16 @@ pub struct WorkerControl {
     terminated: AtomicBool,
     handle: Mutex<Option<v8::IsolateHandle>>,
     stdout: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Vec<u8>>>>,
+    preserve_symlinks: Option<bool>,
 }
 
 impl WorkerControl {
-    pub fn new() -> Self {
+    fn new(preserve_symlinks: Option<bool>) -> Self {
         Self {
             terminated: AtomicBool::new(false),
             handle: Mutex::new(None),
             stdout: Mutex::new(None),
+            preserve_symlinks,
         }
     }
 
@@ -84,6 +86,17 @@ pub fn dispatch<'s>(
             let id = scope.get_slot::<Runtime>()?.thread_id;
             Some(v8::Integer::new_from_unsigned(scope, id).into())
         }
+        "preserveSymlinks" => {
+            let preserve = scope
+                .get_slot::<Runtime>()?
+                .worker_control
+                .as_ref()
+                .and_then(|control| control.preserve_symlinks);
+            Some(match preserve {
+                Some(preserve) => v8::Boolean::new(scope, preserve).into(),
+                None => v8::undefined(scope).into(),
+            })
+        }
         "start" => {
             let source = string(scope, args.get(2))?;
             let is_eval = args.get(3).is_true();
@@ -102,6 +115,10 @@ pub fn dispatch<'s>(
                 Err(_) => None,
             };
             let capture_stdout = args.get(5).is_true();
+            let preserve_symlinks = args.get(6);
+            let preserve_symlinks = preserve_symlinks
+                .is_boolean()
+                .then(|| preserve_symlinks.is_true());
             let thread_id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
             let (abort_on_uncaught, expose_internals, exec_argv, controls) = {
                 let runtime = scope.get_slot::<Runtime>()?;
@@ -126,7 +143,7 @@ pub fn dispatch<'s>(
                 (vec![exec_path, path], None)
             };
 
-            let control = Arc::new(WorkerControl::new());
+            let control = Arc::new(WorkerControl::new(preserve_symlinks));
             if capture_stdout {
                 let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
                 *control.stdout.lock().unwrap() = Some(sender);

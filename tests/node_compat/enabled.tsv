@@ -392,6 +392,10 @@ node	node/parallel/test-process-exec-argv.js
 node	node/parallel/test-process-external-stdio-close-spawn.js
 node	node/parallel/test-process-remove-all-signal-listeners.js
 node	node/parallel/test-process-setsourcemapsenabled.js
+node	node/parallel/test-module-version.js
+node	node/parallel/test-require-symlink.js
+bun-esm	bun/module/module-sourcemap.test.js
+bun-esm	bun/module/sourcemap.test.js
 node-win32	node/parallel/test-module-readonly.js
 node-win32	node/parallel/test-path-win32-normalize-device-names.js
 node-win32	node/parallel/test-require-long-path.js

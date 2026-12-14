@@ -168,7 +168,8 @@ fn load<'s>(
     let kind = get(scope, descriptor, "format")?.to_rust_string_lossy(scope);
     let mut synthetic_exports = Vec::new();
     let module = if kind == "module" {
-        let text = get(scope, descriptor, "source")?.to_rust_string_lossy(scope);
+        let original = get(scope, descriptor, "source")?;
+        let text = original.to_rust_string_lossy(scope);
         let text = text.trim_start_matches('\u{feff}');
         let text = if text.starts_with("#!") {
             text.find(['\r', '\n']).map_or("", |end| &text[end..])
@@ -178,7 +179,15 @@ fn load<'s>(
         let code = v8::String::new(scope, text)?;
         let origin = origin(scope, name, true)?;
         let mut source = v8::script_compiler::Source::new(code, Some(&origin));
-        v8::script_compiler::compile_module(scope, &mut source)?
+        let module = v8::script_compiler::compile_module(scope, &mut source)?;
+        let script = module.get_unbound_module_script(scope);
+        let reference = script.get_source_mapping_url(scope);
+        if reference.is_string() {
+            let alias = script.get_source_url(scope);
+            let context = v8::Array::new_with_elements(scope, &[original, reference, alias]);
+            bridge_value(scope, "cacheModuleSourceMap", name, context.into())?;
+        }
+        module
     } else {
         let mut export_names = vec![v8::String::new(scope, "default")?];
         let keys = match kind.as_str() {

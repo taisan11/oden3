@@ -26,10 +26,9 @@ node	node/parallel/test-module-loading-deprecated.js	missing-fixture	Error: Cann
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
 node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	AssertionError: <ref *1> {
 node	node/parallel/test-module-parent-setter-deprecation.js	behavior-mismatch	called 0 times; expected 1
-node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
-node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
+node	node/parallel/test-module-strip-types.js	platform-or-upstream-skip	Upstream skipped: Requires Amaro
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
-node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
+node	node/parallel/test-process-config.js	missing-fixture	Upstream skipped: config.gypi does not exist.
 node	node/parallel/test-process-dlopen-error-message-crash.js	platform-or-upstream-skip	Upstream skipped: addon not found
 node	node/parallel/test-process-env-allowed-flags-are-documented.js	missing-fixture	Error: Cannot find module '../common/crypto' from
 node	node/parallel/test-process-env-sideeffects.js	upstream-harness	TypeError: common.skipIfInspectorDisabled is not a function
@@ -38,7 +37,6 @@ node	node/parallel/test-process-execve-abort.js	behavior-mismatch	AssertionError
 node	node/parallel/test-process-execve-permission-fail.js	unsupported-feature	AssertionError: process.execve should not have been allowed.
 node	node/parallel/test-process-load-env-file.js	missing-api	should check for permissions
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
-node	node/parallel/test-require-symlink.js	behavior-mismatch	AssertionError: 'INCORRECT_VERSION' strictEqual 'CORRECT_VERSION'
 node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	AssertionError: 0 strictEqual 1
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
 node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatch	AssertionError: undefined strictEqual
@@ -69,10 +67,8 @@ direct	bun/fs/fs-stats-truncate.test.ts	typescript	SyntaxError: Cannot use impor
 direct	bun/fs/fs.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 direct	bun/fs/glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/fs/promises.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'tempDirWithFiles
-bun-esm	bun/module/module-sourcemap.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'bunEnv
 direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
 direct	bun/path/matches-glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/process/process-nexttick.test.js	upstream-harness	Async tests are not supported by this shim
