@@ -41,7 +41,7 @@ fn is_module_fixture(fixture: &str) -> bool {
 }
 
 impl Workspace {
-    fn new(source: &Path, fixture: &str) -> Self {
+    fn new(source: &Path, module_fixture: bool) -> Self {
         let path = std::env::temp_dir().join(format!(
             "oden3-compat-{}-{}",
             std::process::id(),
@@ -57,7 +57,7 @@ impl Workspace {
             if entry.file_name() == "node-main" {
                 continue;
             }
-            let target = if entry.file_name() == "node" && is_module_fixture(fixture) {
+            let target = if entry.file_name() == "node" && module_fixture {
                 workspace.0.join("test")
             } else {
                 workspace.0.join(entry.file_name())
@@ -69,7 +69,7 @@ impl Workspace {
                 fs::copy(entry.path(), target).unwrap();
             }
         }
-        if is_module_fixture(fixture) {
+        if module_fixture {
             let upstream = source.join("node-main/test");
             for relative in MODULE_FIXTURES {
                 let from = upstream.join(relative);
@@ -216,7 +216,7 @@ fn upstream_compatibility() {
             assert!(fixtures.insert(fixture), "duplicate fixture: {fixture}");
             assert!(root.join(fixture).is_file(), "missing fixture: {fixture}");
 
-            let workspace = Workspace::new(&root, fixture);
+            let workspace = Workspace::new(&root, is_module_fixture(fixture));
             match run(&workspace.0, runner, fixture) {
                 None if !expected_failure => {
                     println!("PASS  {fixture}");
@@ -258,7 +258,7 @@ fn timer_web_platform_tests() {
 fn run_web_platform_tests(group: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
     let wpt = root.join("node-main/test/fixtures/wpt");
-    let workspace = Workspace::new(&root);
+    let workspace = Workspace::new(&root, false);
     fs::copy(
         wpt.join("resources/testharness.js"),
         workspace.0.join("testharness.cjs"),
