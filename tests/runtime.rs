@@ -8894,6 +8894,28 @@ fn dns_hostname_resolution() {
 }
 
 #[test]
+#[cfg(windows)]
+fn dns_lookup_without_system_root() {
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .env_remove("SystemRoot")
+        .args([
+            "-e",
+            r#"
+            const timeout = setTimeout(() => { throw new Error('DNS lookup did not settle'); }, 5000);
+            require('node:dns').lookup('localhost', (err, address) => {
+              clearTimeout(timeout);
+              if (err) throw err;
+              console.log(address);
+            });
+            "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(matches!(stdout(&output).trim(), "127.0.0.1" | "::1"));
+}
+
+#[test]
 fn network_dns_dgram_ipc_and_tls_basics() {
     let f = Fixture::new();
     f.write(

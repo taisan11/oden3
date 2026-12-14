@@ -97,6 +97,14 @@ struct ResolverState {
     resolver: Result<TokioResolver, NetError>,
 }
 
+fn system_hosts() -> Hosts {
+    #[cfg(windows)]
+    if std::env::var_os("SystemRoot").is_none() {
+        return Hosts::default();
+    }
+    Hosts::from_system().unwrap_or_default()
+}
+
 impl Resolver {
     async fn addresses(&self, hostname: &str, family: i32) -> Result<Vec<IpAddr>, NetError> {
         if let Ok(ip) = hostname.parse() {
@@ -106,7 +114,7 @@ impl Resolver {
             to_ascii_hostname(hostname).map_err(|_| NetError::Message("invalid hostname"))?;
         let name = Name::from_ascii(&ascii)?;
         let state = self.0.get_or_init(|| {
-            let hosts = Arc::new(Hosts::from_system().unwrap_or_default());
+            let hosts = Arc::new(system_hosts());
             let resolver = TokioResolver::builder_tokio().and_then(|mut builder| {
                 builder.options_mut().use_hosts_file = ResolveHosts::Never;
                 let mut resolver = builder.build()?;
