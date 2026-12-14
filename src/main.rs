@@ -654,6 +654,10 @@ fn run(
             && promise.state() == v8::PromiseState::Rejected
         {
             let error = promise.result(scope);
+            if !scope.get_slot::<Runtime>()?.is_main_thread {
+                scope.throw_exception(error);
+                return None;
+            }
             report_error(scope, error);
             return Some(1);
         }

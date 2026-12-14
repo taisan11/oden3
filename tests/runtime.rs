@@ -5190,6 +5190,30 @@ fn eval_workers_honor_input_type() {
 }
 
 #[test]
+fn esm_eval_workers_emit_runtime_errors_before_exit() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "--input-type=module",
+        "-e",
+        r#"
+        import assert from 'node:assert/strict';
+        import { Worker } from 'node:worker_threads';
+        const worker = new Worker("await Promise.resolve(); throw new Error('worker boom');", { eval: true });
+        const errors = [];
+        worker.on('error', error => errors.push(error));
+        worker.on('exit', code => {
+          assert.strictEqual(code, 1);
+          assert.strictEqual(errors.length, 1);
+          assert.match(errors[0].message, /worker boom/);
+          console.log('error before exit');
+        });
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "error before exit\n");
+}
+
+#[test]
 fn worker_exec_argv_can_disable_inherited_preloads() {
     let f = Fixture::new();
     f.write(
