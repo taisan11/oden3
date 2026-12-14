@@ -94,6 +94,7 @@ node	node/parallel/test-assert-calltracker-report.js
 node	node/parallel/test-assert-calltracker-verify.js
 node	node/parallel/test-assert-deep-with-error.js
 node	node/parallel/test-assert-fail.js
+node	node/parallel/test-assert-first-line.js
 node	node/parallel/test-assert-if-error.js
 node	node/parallel/test-assert-typedarray-deepequal.js
 node	node/parallel/test-buffer-ascii.js

@@ -2259,39 +2259,151 @@
     }
   }
 
+  const comparisonHeaders = {
+    strictEqual: 'Expected values to be strictly equal:',
+    deepStrictEqual: 'Expected values to be strictly deep-equal:',
+    partialDeepStrictEqual: 'Expected values to be partially and strictly deep-equal:',
+  };
+  const comparisonInspect = {
+    compact: false, depth: Infinity, maxArrayLength: Infinity, customInspect: false, colors: false,
+    [omitInspectStack]: true,
+  };
+  const referenceValue = (value) => value !== null && (typeof value === 'object' || typeof value === 'function');
+  function comparisonDiff(left, right) {
+    const equalLine = (a, b) => a === b || a === b + ',' || a + ',' === b;
+    let first = 0;
+    let last = 0;
+    while (first < left.length && first < right.length && equalLine(left[first], right[first])) first++;
+    while (last < left.length - first && last < right.length - first &&
+        equalLine(left.at(-last - 1), right.at(-last - 1))) last++;
+    const a = left.slice(first, left.length - last);
+    const b = right.slice(first, right.length - last);
+    const stride = b.length + 1;
+    const size = (a.length + 1) * stride;
+    const common = size <= 1_000_000 ? new Uint32Array(size) : null;
+    if (common) {
+      for (let i = a.length - 1; i >= 0; i--) {
+        for (let j = b.length - 1; j >= 0; j--) {
+          const index = i * stride + j;
+          common[index] = equalLine(a[i], b[j]) ? 1 + common[index + stride + 1] :
+            Math.max(common[index + stride], common[index + 1]);
+        }
+      }
+    }
+    const lines = [];
+    const same = (a, b) => lines.push(['  ', a.length >= b.length ? a : b]);
+    for (let i = 0; i < first; i++) same(left[i], right[i]);
+    for (let i = 0, j = 0; i < a.length || j < b.length;) {
+      if (i < a.length && j < b.length && equalLine(a[i], b[j])) {
+        same(a[i++], b[j++]);
+      } else if (i < a.length && (j === b.length || !common ||
+          common[(i + 1) * stride + j] >= common[i * stride + j + 1])) {
+        lines.push(['+ ', a[i++]]);
+      } else {
+        lines.push(['- ', b[j++]]);
+      }
+    }
+    for (let i = last; i > 0; i--) same(left.at(-i), right.at(-i));
+    const output = [];
+    let skipped = false;
+    for (let i = 0; i < lines.length;) {
+      let end = i;
+      while (end < lines.length && lines[end][0] === '  ') end++;
+      if (end < lines.length && end - i > 6) {
+        output.push(...lines.slice(i, i + 4).map((line) => line.join('')), '...', lines[end - 1].join(''));
+        skipped = true;
+        i = end;
+      } else {
+        output.push(lines[i++].join(''));
+      }
+    }
+    return '+ actual - expected\n' + (skipped ? '... Skipped lines\n' : '') + '\n' + output.join('\n');
+  }
+  function assertionMessage(actual, expected, operator, message) {
+    const compares = Object.hasOwn(comparisonHeaders, operator);
+    if (message != null && !compares) return String(message);
+    const a = inspect(actual, comparisonInspect);
+    if (operator === 'notStrictEqual' || operator === 'notDeepStrictEqual') {
+      const header = operator === 'notDeepStrictEqual' ? 'Expected "actual" not to be strictly deep-equal to:' :
+        referenceValue(actual) ? 'Expected "actual" not to be reference-equal to "expected":' :
+          'Expected "actual" to be strictly unequal to:';
+      return header + (a.length <= 5 ? ' ' : '\n\n') + a + (a.includes('\n') ? '\n' : '');
+    }
+    const b = inspect(expected, comparisonInspect);
+    if (compares) {
+      const bothReferences = referenceValue(actual) && referenceValue(expected);
+      const header = message ?? (operator === 'strictEqual' && bothReferences ?
+        'Expected "actual" to be reference-equal to "expected":' : comparisonHeaders[operator]);
+      if (a === b && bothReferences) return 'Values have same structure but are not reference-equal:\n\n' + a + '\n';
+      const shortLength = (value, text) => text.length - (typeof value === 'string' ? 2 : 0);
+      if (!bothReferences && !a.includes('\n') && !b.includes('\n') &&
+          shortLength(actual, a) + shortLength(expected, b) <= 12 && (actual !== 0 || expected !== 0)) {
+        return header + '\n\n' + a + ' !== ' + b + '\n';
+      }
+      let diff = comparisonDiff(a.split('\n'), b.split('\n'));
+      if (typeof actual === 'string' && typeof expected === 'string' && a.length + b.length <= 80) {
+        let index = 0;
+        while (index < a.length && a[index] === b[index]) index++;
+        if (index >= 3) diff += '\n' + ' '.repeat(index + 2) + '^';
+      }
+      return header + '\n' + diff + '\n';
+    }
+    if (operator === 'deepEqual') return 'Expected values to be loosely deep-equal:\n\n' + a + '\n\nshould loosely deep-equal\n\n' + b;
+    if (operator === 'notDeepEqual') return a === b ? 'Expected "actual" not to be loosely deep-equal to:\n\n' + a :
+      'Expected values not to be loosely deep-equal:\n\n' + a + '\n\nshould not loosely deep-equal\n\n' + b;
+    if (operator === 'fail') return 'Failed';
+    const shorten = (text) => text.length > 512 ? text.slice(0, 509) + '...' : text;
+    return shorten(inspect(actual, { customInspect: false })) + ' ' + operator +
+      ' ' + shorten(inspect(expected, { customInspect: false }));
+  }
   class AssertionError extends Error {
-    constructor({ message, actual, expected, operator } = {}) {
-      const options = { customInspect: false };
-      super(message ?? (operator === 'fail' ? 'Failed' :
-        operator === 'deepStrictEqual' && types.isNativeError(actual) && types.isNativeError(expected) ?
-          errorComparisonMessage(actual, expected) : inspect(actual, options) + ' ' + operator + ' ' + inspect(expected, options)));
+    constructor(options) {
+      if (options === null || typeof options !== 'object') {
+        throw invalidArgumentValue('options', 'of type object', options);
+      }
+      const { message, actual, expected, operator, stackStartFn, stackStartFunction } = options;
+      super(assertionMessage(actual, expected, operator, message));
       this.name = 'AssertionError';
       this.code = 'ERR_ASSERTION';
       Object.assign(this, { actual, expected, operator, generatedMessage: message == null });
+      Error.captureStackTrace(this, stackStartFn ?? stackStartFunction ?? AssertionError);
     }
-  }
-  function errorComparisonMessage(actual, expected) {
-    const options = { compact: false, depth: Infinity, customInspect: false, [omitInspectStack]: true };
-    const left = inspect(actual, options).split('\n');
-    const right = inspect(expected, options).split('\n');
-    let start = 0, end = 0;
-    while (start < left.length && start < right.length && left[start] === right[start]) start++;
-    while (end < left.length - start && end < right.length - start &&
-      left.at(-end - 1) === right.at(-end - 1)) end++;
-    const lines = [
-      ...left.slice(0, start).map((line) => '  ' + line),
-      ...left.slice(start, left.length - end).map((line) => '+ ' + line),
-      ...right.slice(start, right.length - end).map((line) => '- ' + line),
-      ...(end ? left.slice(-end).map((line) => '  ' + line) : []),
-    ];
-    return 'Expected values to be strictly deep-equal:\n+ actual - expected\n\n' + lines.join('\n') + '\n';
   }
   function assertion(actual, expected, operator, message) {
     if (types.isNativeError(message)) throw message;
     throw new AssertionError({ message, actual, expected, operator });
   }
+  function assertionExpression() {
+    const location = host('assertSource', 3);
+    if (!location) return;
+    const [line, column] = location;
+    const start = column - (line.slice(0, column).match(/(?:[$_\p{ID_Start}][$_\p{ID_Continue}]*\s*\??\.\s*)+$/u)?.[0].length ?? 0);
+    const text = line.slice(start);
+    const opening = text.indexOf('(');
+    if (opening < 0 || !/^[$_\p{ID_Start}][$_\p{ID_Continue}.?\s]*$/u.test(text.slice(0, opening))) return;
+    for (let end = text.indexOf(')', opening + 1), attempts = 0;
+      end !== -1 && attempts < 32; end = text.indexOf(')', end + 1), attempts++) {
+      const expression = text.slice(0, end + 1);
+      if (host('isExpression', '(' + expression + ')')) return expression;
+    }
+  }
+  function checkOk(caller, count, value, message) {
+    if (value) return;
+    if (types.isNativeError(message)) throw message;
+    const generated = message == null;
+    if (count === 0) {
+      message = 'No value argument passed to `assert.ok()`';
+    } else if (generated) {
+      const expression = assertionExpression();
+      if (expression) message = 'The expression evaluated to a falsy value:\n\n  ' + expression + '\n';
+    }
+    const error = new AssertionError({ message, actual: value, expected: true, operator: '==' });
+    error.generatedMessage = generated;
+    Error.captureStackTrace(error, caller);
+    throw error;
+  }
   function ok(value, message) {
-    if (!value) assertion(value, true, '==', message);
+    checkOk(ok, arguments.length, value, message);
   }
   const strictEqual = (a, b, message) => { if (!Object.is(a, b)) assertion(a, b, 'strictEqual', message); };
   const notStrictEqual = (a, b, message) => { if (Object.is(a, b)) assertion(a, b, 'notStrictEqual', message); };
@@ -2492,7 +2604,9 @@
     doesNotMatch(value, regexp, message) { matchString(value, regexp, message, true); },
     fail(message) { assertion(undefined, undefined, 'fail', message); },
   });
-  const assertStrict = Object.assign((value, message) => ok(value, message), assert, {
+  const assertStrict = Object.assign(function strict(value, message) {
+    checkOk(strict, arguments.length, value, message);
+  }, assert, {
     equal: strictEqual, notEqual: notStrictEqual, deepEqual: deepStrictEqual, notDeepEqual: notDeepStrictEqual,
   });
   assert.strict = assertStrict;
