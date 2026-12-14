@@ -780,6 +780,17 @@ fn invoke<'s>(
             let code = args.get(2).to_string(scope)?;
             compile_commonjs(scope, &filename, code)?
         }
+        "sourceMapURL" => {
+            if let Ok(function) = Local::<v8::Function>::try_from(value) {
+                function.get_script_origin(scope).source_map_url()?
+            } else {
+                v8::tc_scope!(let scope, scope);
+                let code = Local::<v8::String>::try_from(value).ok()?;
+                v8::Script::compile(scope, code, None)
+                    .map(|script| script.get_unbound_script(scope).get_source_mapping_url(scope))
+                    .unwrap_or_else(|| v8::undefined(scope).into())
+            }
+        }
         "kind" => {
             let path = string(scope, value)?;
             let kind = fs::metadata(path).map_or(0, |meta| {

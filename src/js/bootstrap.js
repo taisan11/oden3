@@ -1105,13 +1105,14 @@
   function getSourceMapsSupport() { return sourceMapsSupport; }
   const inNodeModules = (name) => /(?:^|[/\\])node_modules[/\\]/.test(name);
 
-  function cacheSourceMap(filename, source, generated = false) {
-    if (!sourceMapsSupport.enabled || (generated && !sourceMapsSupport.generatedCode) ||
+  function cacheCompiledSourceMap(filename, source, compiled, generated = false) {
+    if (sourceMapsSupport.enabled && (!generated || sourceMapsSupport.generatedCode)) {
+      cacheSourceMap(filename, source, host('sourceMapURL', compiled), generated);
+    }
+  }
+  function cacheSourceMap(filename, source, reference, generated = false) {
+    if (!sourceMapsSupport.enabled || typeof reference !== 'string' ||
         (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return;
-    const directives = /^\s*\/[/\*]#\s+sourceMappingURL=([^\s]+?)(?:\s*\*\/)?[ \t]*$/gm;
-    let reference;
-    for (const [, url] of source.matchAll(directives)) reference = url;
-    if (!reference) return;
     try {
       const sourceURL = generated && [...source.matchAll(/^\s*\/\/#\s+sourceURL=(\S+)[ \t]*$/gm)].at(-1)?.[1];
       if (generated && !sourceURL) return;
@@ -1203,9 +1204,7 @@
   function loadSelected(id, parent, descriptor) {
     switch (descriptor.format) {
       case 'builtin': return builtins[resolve(id, process.cwd()).slice(5)];
-      case 'module':
-        cacheSourceMap(id, descriptor.source);
-        return host('requireModule', id, descriptor);
+      case 'module': return host('requireModule', id, descriptor);
       case 'json':
       case 'commonjs':
       case 'addon': return load(id, parent, false, descriptor);
@@ -1267,7 +1266,7 @@
           wrapper[0] === wrapperHeader && wrapper[1] === wrapperFooter
           ? host('compile', id, body)
           : host('compile', id, 'return ' + moduleBuiltin.wrap(body).trimStart())();
-        cacheSourceMap(id, source);
+        cacheCompiledSourceMap(id, source, compiled);
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;
@@ -1475,7 +1474,7 @@
           }
         }
         const compiled = host('compile', filename, print ? 'return eval(' + JSON.stringify(name) + ');' : name);
-        cacheSourceMap(filename, name, true);
+        cacheCompiledSourceMap(filename, name, print ? name : compiled, true);
         const result = invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
         if (print) builtins.console.log(result);
         return result;
@@ -1486,9 +1485,9 @@
       case 'loadImport': {
         const descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
         validateImport(descriptor.format, referrer.attributes);
-        if (descriptor.format === 'module') cacheSourceMap(name, descriptor.source);
         return descriptor;
       }
+      case 'cacheModuleSourceMap': return cacheSourceMap(name, referrer[0], referrer[1]);
       case 'validateImport': return validateImport(referrer.format, referrer.attributes);
       case 'requireModuleError': throw moduleError(name, 'Cannot synchronously require ES module ' + referrer);
       case 'resolveImportMeta': return resolveImport(name, referrer, TypeError);

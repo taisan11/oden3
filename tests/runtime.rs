@@ -5882,12 +5882,20 @@ fn module_source_maps() {
     let map = r#"{"version":3,"sources":["original.ts"],"names":["original"],"mappings":"AASEA"}"#;
     f.write(
         "entry.cjs",
-        "module.exports = new Error('mapped');\n//# sourceMappingURL=entry.cjs.map\n",
+        "module.exports = new Error('mapped'); //# sourceMappingURL=entry.cjs.map\n",
     );
     f.write("entry.cjs.map", map);
     f.write(
         "entry.mjs",
-        &format!("export default 42;\n//# sourceMappingURL=data:application/json,{map}\n"),
+        &format!("export default 42; //# sourceMappingURL=data:application/json,{map}\n"),
+    );
+    f.write(
+        "literal.cjs",
+        "module.exports = `\n//# sourceMappingURL=entry.cjs.map\n`;\n",
+    );
+    f.write(
+        "last.cjs",
+        "module.exports = 42; //# sourceMappingURL=missing.map\n//# sourceMappingURL=entry.cjs.map\n",
     );
     f.write(
         "node_modules/pkg/index.js",
@@ -5922,6 +5930,10 @@ fn module_source_maps() {
         assert.strictEqual(getSourceMapsSupport().nodeModules, false);
         assert.strictEqual(findSourceMap(require.resolve('pkg')), undefined);
         const error = require('./entry.cjs');
+        require('./literal.cjs');
+        require('./last.cjs');
+        assert.strictEqual(findSourceMap(require.resolve('./literal.cjs')), undefined);
+        assert.strictEqual(findSourceMap(require.resolve('./last.cjs')).findEntry(0, 0).name, 'original');
         const esm = new URL('./entry.mjs', import.meta.url);
         assert.strictEqual((await import(esm.href)).default, 42);
         const original = new URL('./original.ts', import.meta.url);
