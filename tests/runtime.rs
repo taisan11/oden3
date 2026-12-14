@@ -8794,6 +8794,22 @@ fn readline_async_iterator_receives_input_errors() {
 }
 
 #[test]
+fn rejection_handlers_drain_next_ticks_before_exit() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      process.once('beforeExit', () => Promise.reject(new Error('boom')));
+      process.once('uncaughtException', (error, origin) => {
+        assert.strictEqual(error.message, 'boom');
+        assert.strictEqual(origin, 'unhandledRejection');
+        process.nextTick(() => console.log('tick'));
+      });
+    "#,
+    );
+    assert_eq!(stdout(&output), "tick\n");
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(

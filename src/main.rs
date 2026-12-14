@@ -686,7 +686,9 @@ fn run(
             if let Some(status) = run_entry_step(scope, step, nil, &[entry_rejection, error], "") {
                 return status;
             }
+            continue;
         }
+        let had_rejections = !scope.get_slot::<Runtime>()?.rejections.is_empty();
         while !scope.get_slot::<Runtime>().unwrap().rejections.is_empty() {
             let UnhandledRejection {
                 promise,
@@ -731,7 +733,7 @@ fn run(
             }
             continue;
         }
-        if step.call(scope, nil, &[destroy])?.is_true() {
+        if had_rejections || step.call(scope, nil, &[destroy])?.is_true() {
             continue;
         }
 
