@@ -29,9 +29,9 @@ bun-esm	bun/url/url-parse-ipv6.test.ts	missing-api	url.parse is not a function
 bun-esm	bun/url/url-relative.test.js	missing-api	url.resolveObject is not a function
 bun-esm	bun/url/url.test.ts	missing-api	does not provide an export named 'parse'
 bun-esm	bun/util/bun-inspect.test.ts	missing-builtin-or-dependency	Cannot import module 'strip-ansi'
-bun-esm	bun/util/custom-inspect.test.js	behavior-mismatch	'{[Symbol(nodejs.util.inspect.custom)]:512}' strictEqual '{Symbol(nodejs.util.inspect.custom):512}'
+bun-esm	bun/util/custom-inspect.test.js	behavior-mismatch	+ '{[Symbol(nodejs.util.inspect.custom)]:512}'
 bun-esm	bun/util/mime-api.test.ts	missing-api	does not provide an export named 'MIMEParams'
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	+ 'DataView {}'
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/util/test-aborted.test.ts	missing-api	does not provide an export named 'aborted'
 bun-esm	bun/util/test-util-types.test.js	missing-api	Missing isEventTarget
