@@ -85,7 +85,7 @@ function invalidArgTypeHelper(value) {
 }
 
 function verifyCalls() {
-  for (const check of immutableChecks) check();
+  for (let i = 0; i < immutableChecks.length; i++) immutableChecks[i]();
   for (const { actual, expected, name } of calls) {
     assert.strictEqual(actual, expected, name + ' called ' + actual + ' times; expected ' + expected);
   }
