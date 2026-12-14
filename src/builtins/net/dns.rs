@@ -406,14 +406,13 @@ mod tests {
             (silent.local_addr().unwrap(), answering),
         ] {
             let hosts = Arc::new(Hosts::default());
+            let mut options = ResolverOpts::default();
+            options.timeout = Duration::from_millis(500);
             let resolvers = address_resolvers(
                 ResolverConfig::from_name_servers(
                     [primary, secondary].map(name_server_config).to_vec(),
                 ),
-                ResolverOpts {
-                    timeout: Duration::from_millis(500),
-                    ..ResolverOpts::default()
-                },
+                options,
                 &hosts,
             );
             let state = ResolverState { hosts, resolvers };
