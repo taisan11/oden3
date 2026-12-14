@@ -1693,7 +1693,8 @@
       let remove;
       if (signal.aborted) queueMicrotask(listener);
       else {
-        remove = webEvents.onAbort(signal, () => listener.call(signal, new Event('abort')));
+        signal.addEventListener('abort', listener, { once: true, [webEvents.kResistStopPropagation]: true });
+        remove = () => signal.removeEventListener('abort', listener);
       }
       return { __proto__: null, [Symbol.dispose]() { remove?.(); } };
     },

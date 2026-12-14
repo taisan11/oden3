@@ -8751,6 +8751,29 @@ fn filesystem_utimes_does_not_open_fifo_for_reading() {
 }
 
 #[test]
+fn add_abort_listener_exceptions_do_not_stop_notification() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { addAbortListener } = require('node:events');
+      const controller = new AbortController();
+      const seen = [];
+      process.on('uncaughtException', (error) => seen.push(error.message));
+      controller.signal.addEventListener('abort', (event) => event.stopImmediatePropagation());
+      addAbortListener(controller.signal, () => { throw Error('listener'); });
+      addAbortListener(controller.signal, (event) => {
+        assert.strictEqual(event.target, controller.signal);
+        seen.push('notified');
+      });
+      controller.abort();
+      process.on('exit', () => {
+        assert.deepStrictEqual(seen.sort(), ['listener', 'notified']);
+      });
+    "#,
+    );
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(
