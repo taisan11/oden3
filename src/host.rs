@@ -1130,6 +1130,10 @@ fn resource_error<'s>(
         Some(libc::EACCES) => "EACCES",
         #[cfg(unix)]
         Some(libc::ENOENT) => "ENOENT",
+        #[cfg(windows)]
+        Some(87) if matches!(syscall, "uv_os_getpriority" | "uv_os_setpriority") => "ESRCH",
+        #[cfg(windows)]
+        Some(5) => "EACCES",
         _ if error.kind() == io::ErrorKind::Unsupported => "ENOSYS",
         _ => crate::builtins::net::io_error_code(&error),
     };
@@ -1141,7 +1145,18 @@ fn resource_error<'s>(
         "ENOSYS" => "function not implemented",
         _ => "I/O error",
     };
-    let errno = v8::Integer::new(scope, -error.raw_os_error().unwrap_or(1));
+    #[cfg(windows)]
+    let errno_val = match code {
+        "ESRCH" => -4040,
+        "EACCES" => -4092,
+        "EPERM" => -4048,
+        "ENOENT" => -4058,
+        "ENOSYS" => -4054,
+        _ => -error.raw_os_error().unwrap_or(1),
+    };
+    #[cfg(not(windows))]
+    let errno_val = -error.raw_os_error().unwrap_or(1);
+    let errno = v8::Integer::new(scope, errno_val);
     let text = format!("A system error occurred: {syscall} returned {code} ({message})");
     let error = coded_error(
         scope,
@@ -1310,6 +1325,168 @@ fn network_interfaces<'s>(scope: &mut PinScope<'s, '_>) -> Option<Local<'s, Valu
                 let arr = v8::Array::new_with_elements(scope, &entries).into();
                 let k = js_string(scope, &name);
                 result.set(scope, k, arr)?;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::c_void;
+        use std::net::{Ipv4Addr, Ipv6Addr};
+
+        #[repr(C)]
+        struct SocketAddress {
+            lp_sockaddr: *const u8,
+            i_sockaddr_length: i32,
+        }
+        #[repr(C)]
+        struct IpAdapterUnicastAddress {
+            length: u32,
+            flags: u32,
+            next: *const IpAdapterUnicastAddress,
+            address: SocketAddress,
+            prefix_origin: u32,
+            suffix_origin: u32,
+            dad_state: u32,
+            valid_lifetime: u32,
+            preferred_lifetime: u32,
+            lease_lifetime: u32,
+            on_link_prefix_length: u8,
+        }
+        #[repr(C)]
+        struct IpAdapterAddresses {
+            length: u32,
+            if_index: u32,
+            next: *const IpAdapterAddresses,
+            adapter_name: *const u8,
+            first_unicast_address: *const IpAdapterUnicastAddress,
+            first_anycast_address: *const c_void,
+            first_multicast_address: *const c_void,
+            first_dns_server_address: *const c_void,
+            dns_suffix: *const u16,
+            description: *const u16,
+            friendly_name: *const u16,
+            physical_address: [u8; 8],
+            physical_address_length: u32,
+            flags: u32,
+            mtu: u32,
+            if_type: u32,
+            oper_status: u32,
+        }
+        #[link(name = "iphlpapi")]
+        unsafe extern "system" {
+            fn GetAdaptersAddresses(
+                family: u32,
+                flags: u32,
+                reserved: *mut c_void,
+                addresses: *mut c_void,
+                size: *mut u32,
+            ) -> u32;
+        }
+        let mut size = 16384u32;
+        let mut buf = vec![0u8; size as usize];
+        let mut status = unsafe {
+            GetAdaptersAddresses(
+                0,
+                0x0e,
+                std::ptr::null_mut(),
+                buf.as_mut_ptr().cast(),
+                &mut size,
+            )
+        };
+        if status == 111 {
+            buf.resize(size as usize, 0);
+            status = unsafe {
+                GetAdaptersAddresses(
+                    0,
+                    0x0e,
+                    std::ptr::null_mut(),
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+        }
+        if status == 0 {
+            let mut adapter = buf.as_ptr() as *const IpAdapterAddresses;
+            while !adapter.is_null() {
+                let a = unsafe { &*adapter };
+                adapter = a.next;
+                if a.oper_status != 1 || a.friendly_name.is_null() {
+                    continue;
+                }
+                let mut len = 0usize;
+                while unsafe { *a.friendly_name.add(len) } != 0 {
+                    len += 1;
+                }
+                let name = String::from_utf16_lossy(unsafe {
+                    std::slice::from_raw_parts(a.friendly_name, len)
+                });
+                let internal = a.if_type == 24;
+                let mac = if a.physical_address_length == 6 {
+                    let m = &a.physical_address[..6];
+                    format!(
+                        "{:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
+                        m[0], m[1], m[2], m[3], m[4], m[5]
+                    )
+                } else {
+                    "00:00:00:00:00:00".to_string()
+                };
+                let mut entries: Vec<Local<'s, Value>> = Vec::new();
+                let mut unicast = a.first_unicast_address;
+                while !unicast.is_null() {
+                    let u = unsafe { &*unicast };
+                    unicast = u.next;
+                    if u.address.lp_sockaddr.is_null() {
+                        continue;
+                    }
+                    let family = unsafe { *(u.address.lp_sockaddr as *const u16) };
+                    let prefix = u.on_link_prefix_length as u32;
+                    let (address, netmask, family_str, scope_id) = if family == 2 {
+                        let bytes =
+                            unsafe { std::slice::from_raw_parts(u.address.lp_sockaddr.add(4), 4) };
+                        let addr = Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
+                        let mask_u32 = if prefix == 0 {
+                            0u32
+                        } else {
+                            !0u32 << (32 - prefix.min(32))
+                        };
+                        let mask = Ipv4Addr::from(mask_u32);
+                        (addr.to_string(), mask.to_string(), "IPv4", None)
+                    } else if family == 23 {
+                        let bytes: [u8; 16] =
+                            unsafe { *(u.address.lp_sockaddr.add(8) as *const [u8; 16]) };
+                        let scope_id = unsafe { *(u.address.lp_sockaddr.add(24) as *const u32) };
+                        let addr = Ipv6Addr::from(bytes);
+                        let mask_u128 = if prefix == 0 {
+                            0u128
+                        } else {
+                            !0u128 << (128 - prefix.min(128))
+                        };
+                        let mask = Ipv6Addr::from(mask_u128);
+                        (addr.to_string(), mask.to_string(), "IPv6", Some(scope_id))
+                    } else {
+                        continue;
+                    };
+                    let entry = v8::Object::new(scope);
+                    set_str(scope, entry, "address", &address)?;
+                    set_str(scope, entry, "netmask", &netmask)?;
+                    set_str(scope, entry, "family", family_str)?;
+                    set_str(scope, entry, "mac", &mac)?;
+                    let k = js_string(scope, "internal");
+                    let v = v8::Boolean::new(scope, internal).into();
+                    entry.set(scope, k, v)?;
+                    if let Some(scope_id) = scope_id {
+                        let k = js_string(scope, "scopeid");
+                        let v = v8::Integer::new_from_unsigned(scope, scope_id).into();
+                        entry.set(scope, k, v)?;
+                    }
+                    set_str(scope, entry, "cidr", &format!("{address}/{prefix}"))?;
+                    entries.push(entry.into());
+                }
+                if !entries.is_empty() {
+                    let arr = v8::Array::new_with_elements(scope, &entries).into();
+                    let k = js_string(scope, &name);
+                    result.set(scope, k, arr)?;
+                }
             }
         }
     }

@@ -501,7 +501,84 @@ pub(super) fn priority(pid: i32, priority: Option<i32>) -> io::Result<i32> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+pub(super) fn priority(pid: i32, priority: Option<i32>) -> io::Result<i32> {
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const PROCESS_SET_INFORMATION: u32 = 0x0200;
+    const IDLE_PRIORITY_CLASS: u32 = 0x0000_0040;
+    const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
+    const NORMAL_PRIORITY_CLASS: u32 = 0x0000_0020;
+    const ABOVE_NORMAL_PRIORITY_CLASS: u32 = 0x0000_8000;
+    const HIGH_PRIORITY_CLASS: u32 = 0x0000_0080;
+    const REALTIME_PRIORITY_CLASS: u32 = 0x0000_0100;
+
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+        fn GetPriorityClass(process: *mut std::ffi::c_void) -> u32;
+        fn SetPriorityClass(process: *mut std::ffi::c_void, class: u32) -> i32;
+        fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+    }
+
+    if pid < 0 {
+        return Err(io::Error::from_raw_os_error(87));
+    }
+    let access = if priority.is_some() {
+        PROCESS_SET_INFORMATION
+    } else {
+        PROCESS_QUERY_LIMITED_INFORMATION
+    };
+    let (handle, owned) = if pid == 0 {
+        (unsafe { GetCurrentProcess() }, false)
+    } else {
+        let handle = unsafe { OpenProcess(access, 0, pid as u32) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        (handle, true)
+    };
+    let result = if let Some(value) = priority {
+        let class = if !(-20..=19).contains(&value) {
+            Err(io::Error::from(io::ErrorKind::InvalidInput))
+        } else if value < -14 {
+            Ok(REALTIME_PRIORITY_CLASS)
+        } else if value < -7 {
+            Ok(HIGH_PRIORITY_CLASS)
+        } else if value < 0 {
+            Ok(ABOVE_NORMAL_PRIORITY_CLASS)
+        } else if value < 10 {
+            Ok(NORMAL_PRIORITY_CLASS)
+        } else if value < 19 {
+            Ok(BELOW_NORMAL_PRIORITY_CLASS)
+        } else {
+            Ok(IDLE_PRIORITY_CLASS)
+        };
+        class.and_then(|class| {
+            if unsafe { SetPriorityClass(handle, class) } == 0 {
+                Err(io::Error::last_os_error())
+            } else {
+                Ok(0)
+            }
+        })
+    } else {
+        match unsafe { GetPriorityClass(handle) } {
+            0 => Err(io::Error::last_os_error()),
+            REALTIME_PRIORITY_CLASS => Ok(-20),
+            HIGH_PRIORITY_CLASS => Ok(-14),
+            ABOVE_NORMAL_PRIORITY_CLASS => Ok(-7),
+            NORMAL_PRIORITY_CLASS => Ok(0),
+            BELOW_NORMAL_PRIORITY_CLASS => Ok(10),
+            IDLE_PRIORITY_CLASS => Ok(19),
+            _ => Ok(0),
+        }
+    };
+    if owned {
+        unsafe { CloseHandle(handle) };
+    }
+    result
+}
+
+#[cfg(not(any(unix, windows)))]
 pub(super) fn priority(_: i32, _: Option<i32>) -> io::Result<i32> {
     Err(io::ErrorKind::Unsupported.into())
 }
