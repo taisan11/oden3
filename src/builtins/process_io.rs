@@ -15,7 +15,6 @@ pub struct ProcessIo {
     reset: std::collections::HashMap<i32, libc::sigaction>,
     stdin: Option<Arc<std::sync::Mutex<StdinRequests>>>,
     stdin_job: Option<usize>,
-    stdin_unref: bool,
 }
 
 #[cfg(unix)]
@@ -152,8 +151,8 @@ pub fn dispatch<'s>(
             let global = Global::new(scope, resolver);
             let finish: Finish<Vec<u8>> =
                 |scope, bytes| Some(Ok(crate::host::byte_array(scope, bytes)?));
+            let refed = args.get(2).is_true();
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            let refed = !runtime.process_io.stdin_unref;
             let id = runtime.io.submit_with_ref(
                 global,
                 refed,
@@ -166,7 +165,6 @@ pub fn dispatch<'s>(
         "stdinRef" => {
             let refed = args.get(2).is_true();
             let runtime = scope.get_slot_mut::<Runtime>()?;
-            runtime.process_io.stdin_unref = !refed;
             if let Some(id) = runtime.process_io.stdin_job {
                 runtime.io.set_ref(id, refed);
             }

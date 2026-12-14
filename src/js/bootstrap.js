@@ -456,7 +456,7 @@
     const previous = process.stdin;
     const stdin = new builtins.stream.Readable({
       read() {
-        host('processIo', 'stdinRead').then((chunk) => {
+        host('processIo', 'stdinRead', wantsInput()).then((chunk) => {
           if (chunk === null || chunk.byteLength === 0) this.push(null);
           else this.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
         });
@@ -464,9 +464,18 @@
     });
     stdin.fd = 0;
     if (previous.isTTY) stdin.isTTY = true;
-    stdin.on('pause', () => host('processIo', 'stdinRef', false));
-    stdin.on('resume', () => host('processIo', 'stdinRef', true));
-    stdin.on('close', () => host('processIo', 'stdinRef', false));
+    const wantsInput = () => !stdin.destroyed &&
+      (stdin.readableFlowing !== false || stdin.listenerCount('readable') > 0);
+    const updateRef = () => host('processIo', 'stdinRef', wantsInput());
+    stdin.on('pause', updateRef);
+    stdin.on('resume', updateRef);
+    stdin.on('close', updateRef);
+    stdin.on('newListener', (name) => {
+      if (name === 'readable') host('processIo', 'stdinRef', !stdin.destroyed);
+    });
+    stdin.on('removeListener', (name) => {
+      if (name === 'readable') updateRef();
+    });
     process.stdin = stdin;
     if (process.platform !== 'win32') {
       const signals = builtins.os.constants.signals;
