@@ -1,3 +1,7 @@
+import { createRequire, registerHooks } from 'node:module';
+import { dirname, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import shim from './bun/shim.cjs';
 
 const filename = resolve(process.argv[2]);
 const fixtureRoot = pathToFileURL(resolve('bun') + sep).href;
