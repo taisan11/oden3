@@ -1653,6 +1653,10 @@
       const name = typedArrayName.call(item);
       if (name) return '[' + (Buffer.isBuffer(item) ? 'Buffer' : name) + ']';
       const constructor = inspectConstructor(item, depth);
+      if (types.isAnyArrayBuffer(item)) {
+        const name = types.isSharedArrayBuffer(item) ? 'SharedArrayBuffer' : 'ArrayBuffer';
+        return '[' + (constructor && constructor !== name ? constructor + ' [' + name + ']' : name) + ']';
+      }
       const empty = !Reflect.ownKeys(item).some((key) =>
         (key !== 'length' || !Array.isArray(item)) && (showHidden || Object.prototype.propertyIsEnumerable.call(item, key)));
       if (Array.isArray(item)) {

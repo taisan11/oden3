@@ -8578,6 +8578,9 @@ fn buffer_inspect_and_assert_compatibility() {
         const detached = new ArrayBuffer(4);
         detached.transfer();
         assert.strictEqual(inspect(detached), 'ArrayBuffer { (detached), byteLength: 0 }');
+        assert.strictEqual(inspect({ b: detached }, { depth: 0 }), '{ b: [ArrayBuffer] }');
+        assert.strictEqual(inspect({ b: new ArrayBuffer(2) }, { depth: 0 }), '{ b: [ArrayBuffer] }');
+        assert.strictEqual(inspect({ b: new SharedArrayBuffer(2) }, { depth: 0 }), '{ b: [SharedArrayBuffer] }');
         assert.strictEqual(inspect({ [inspect.custom](depth, options, render) {
           assert.strictEqual(depth, 0);
           assert.strictEqual(render, inspect);

@@ -197,13 +197,13 @@ impl<'s> Inspector<'s> {
             let text = units(scope, scalar)?;
             return self.style(scope, item, text);
         }
-        let scalar = self.info(scope, 5, item)?;
-        if !scalar.is_undefined() {
-            return units(scope, scalar);
-        }
         if level >= 512 || self.remaining == 0 || level as f64 > self.depth {
             let placeholder = self.info(scope, 1, item)?;
             return units(scope, placeholder);
+        }
+        let scalar = self.info(scope, 5, item)?;
+        if !scalar.is_undefined() {
+            return units(scope, scalar);
         }
         self.active.push(item);
         let info: Local<v8::Array> = self.info(scope, 3, item)?.try_into().ok()?;
