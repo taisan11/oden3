@@ -21,8 +21,9 @@ use std::{
     ffi::{CStr, CString},
     io,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
-    sync::{Arc, OnceLock},
-    time::Duration,
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime},
 };
 use tokio::sync::Semaphore;
 use v8::{Global, Local, PinScope, Value};
@@ -94,10 +95,13 @@ fn name_server_config(addr: SocketAddr) -> NameServerConfig {
     config
 }
 
-async fn try_servers<S, T>(
-    servers: &[S],
-    mut query: impl AsyncFnMut(&S) -> Result<T, NetError>,
-) -> Result<T, NetError> {
+async fn try_servers<'a, S, T, F>(
+    servers: &'a [S],
+    mut query: impl FnMut(&'a S) -> F,
+) -> Result<T, NetError>
+where
+    F: Future<Output = Result<T, NetError>>,
+{
     let mut last_error = NetError::NoConnections;
     for server in servers {
         match query(server).await {
@@ -114,7 +118,16 @@ async fn try_servers<S, T>(
 }
 
 #[derive(Clone, Default)]
-pub struct Resolver(Arc<OnceLock<ResolverState>>);
+pub struct Resolver(Arc<Mutex<Option<ResolverSnapshot>>>);
+
+type FileStamp = Option<(SystemTime, u64)>;
+type DnsFileStamps = [FileStamp; 2];
+
+struct ResolverSnapshot {
+    checked_at: Instant,
+    stamps: DnsFileStamps,
+    state: Arc<ResolverState>,
+}
 
 struct ResolverState {
     hosts: Arc<Hosts>,
@@ -131,7 +144,7 @@ fn address_resolvers(
     if servers.len() > 1 {
         options.attempts = 0;
     }
-    let build = |servers| {
+    let build = |servers| -> Result<_, NetError> {
         let config = ResolverConfig::from_parts(domain.clone(), search.clone(), servers);
         let mut resolver =
             TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
@@ -143,15 +156,54 @@ fn address_resolvers(
     if servers.is_empty() {
         return Ok(vec![build(servers)?]);
     }
-    servers.into_iter().map(|server| build(vec![server])).collect()
+    servers
+        .into_iter()
+        .map(|server| build(vec![server]))
+        .collect()
 }
 
-fn system_hosts() -> Hosts {
+fn system_hosts_path() -> Option<PathBuf> {
+    #[cfg(unix)]
+    let path = Some("/etc/hosts".into());
     #[cfg(windows)]
-    if std::env::var_os("SystemRoot").is_none() {
-        return Hosts::default();
+    let path = std::env::var_os("SystemRoot")
+        .map(|root| PathBuf::from(root).join("System32\\drivers\\etc\\hosts"));
+    #[cfg(not(any(unix, windows)))]
+    let path = None;
+    path
+}
+
+fn file_stamp(path: &Path) -> FileStamp {
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((metadata.modified().ok()?, metadata.len()))
+}
+
+fn file_stamps(hosts: Option<&Path>) -> DnsFileStamps {
+    [
+        hosts.and_then(file_stamp),
+        #[cfg(unix)]
+        file_stamp(Path::new("/etc/resolv.conf")),
+        #[cfg(not(unix))]
+        None,
+    ]
+}
+
+fn system_address_resolvers(hosts: &Arc<Hosts>) -> Result<Vec<TokioResolver>, NetError> {
+    let (config, options) = hickory_resolver::system_conf::read_system_conf()?;
+    address_resolvers(config, options, hosts)
+}
+
+fn load_resolver_state(hosts_path: Option<&Path>) -> ResolverState {
+    let mut hosts = Hosts::default();
+    if let Some(path) = hosts_path
+        && let Ok(file) = std::fs::File::open(path)
+        && hosts.read_hosts_conf(file).is_err()
+    {
+        hosts = Hosts::default();
     }
-    Hosts::from_system().unwrap_or_default()
+    let hosts = Arc::new(hosts);
+    let resolvers = system_address_resolvers(&hosts);
+    ResolverState { hosts, resolvers }
 }
 
 fn parse_legacy_ipv4(hostname: &str) -> Option<Ipv4Addr> {
@@ -187,6 +239,32 @@ fn parse_legacy_ipv4(hostname: &str) -> Option<Ipv4Addr> {
 }
 
 impl Resolver {
+    fn state(&self, hosts_path: impl FnOnce() -> Option<PathBuf>) -> Arc<ResolverState> {
+        let mut snapshot = self.0.lock().unwrap();
+        let now = Instant::now();
+        if let Some(current) = snapshot.as_ref()
+            && now.duration_since(current.checked_at) < Duration::from_secs(1)
+        {
+            return current.state.clone();
+        }
+        let hosts_path = hosts_path();
+        let stamps = file_stamps(hosts_path.as_deref());
+        if let Some(current) = snapshot.as_mut()
+            && current.stamps == stamps
+            && current.state.resolvers.is_ok()
+        {
+            current.checked_at = now;
+            return current.state.clone();
+        }
+        let state = Arc::new(load_resolver_state(hosts_path.as_deref()));
+        *snapshot = Some(ResolverSnapshot {
+            checked_at: now,
+            stamps,
+            state: state.clone(),
+        });
+        state
+    }
+
     async fn addresses(&self, hostname: &str, family: i32) -> Result<Vec<IpAddr>, NetError> {
         if let Ok(ip) = hostname.parse() {
             return Ok(vec![ip]);
@@ -201,16 +279,21 @@ impl Resolver {
         let ascii =
             to_ascii_hostname(hostname).map_err(|_| NetError::Message("invalid hostname"))?;
         let name = Name::from_ascii(&ascii)?;
-        let state = self.0.get_or_init(|| {
-            let hosts = Arc::new(system_hosts());
-            let resolvers = hickory_resolver::system_conf::read_system_conf()
-                .map_err(NetError::from)
-                .and_then(|(config, options)| address_resolvers(config, options, &hosts));
-            ResolverState { hosts, resolvers }
-        });
+        let state = self.state(system_hosts_path);
+        Self::lookup_addresses(&state, name, family).await
+    }
+
+    async fn lookup_addresses(
+        state: &ResolverState,
+        name: Name,
+        family: i32,
+    ) -> Result<Vec<IpAddr>, NetError> {
         let mut result = Vec::new();
         for kind in [RecordType::AAAA, RecordType::A] {
-            if let Some(lookup) = state.hosts.lookup_static_host(&Query::query(name.clone(), kind)) {
+            if let Some(lookup) = state
+                .hosts
+                .lookup_static_host(&Query::query(name.clone(), kind))
+            {
                 result.extend(lookup.answers().iter().filter_map(|r| r.data.ip_addr()));
             }
         }
@@ -219,21 +302,26 @@ impl Resolver {
             return Ok(result);
         }
         let resolvers = state.resolvers.as_ref().map_err(Clone::clone)?;
-        try_servers(resolvers, async |resolver| match family {
-            4 | 6 => {
-                let kind = if family == 4 {
-                    RecordType::A
-                } else {
-                    RecordType::AAAA
-                };
-                let lookup = resolver.lookup(name.clone(), kind).await?;
-                Ok(lookup
-                    .answers()
-                    .iter()
-                    .filter_map(|r| r.data.ip_addr())
-                    .collect())
+        try_servers(resolvers, |resolver| {
+            let name = name.clone();
+            async move {
+                match family {
+                    4 | 6 => {
+                        let kind = if family == 4 {
+                            RecordType::A
+                        } else {
+                            RecordType::AAAA
+                        };
+                        let lookup = resolver.lookup(name, kind).await?;
+                        Ok(lookup
+                            .answers()
+                            .iter()
+                            .filter_map(|r| r.data.ip_addr())
+                            .collect())
+                    }
+                    _ => Ok(resolver.lookup_ip(name).await?.iter().collect()),
+                }
             }
-            _ => Ok(resolver.lookup_ip(name.clone()).await?.iter().collect()),
         })
         .await
     }
@@ -328,14 +416,42 @@ mod tests {
                 },
                 &hosts,
             );
-            let resolver = Resolver(Arc::new(OnceLock::from(ResolverState { hosts, resolvers })));
+            let state = ResolverState { hosts, resolvers };
             for family in [4, 0] {
                 assert_eq!(
-                    resolver.addresses("review.test.", family).await.unwrap(),
+                    Resolver::lookup_addresses(
+                        &state,
+                        Name::from_ascii("review.test.").unwrap(),
+                        family,
+                    )
+                    .await
+                    .unwrap(),
                     [IpAddr::from(expected)]
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn shared_lookup_reloads_hosts_after_check_interval() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hosts");
+        let resolver = Resolver::default();
+        let name = Name::from_ascii("reload.test.").unwrap();
+        let lookup = async || {
+            let state = resolver.state(|| Some(path.clone()));
+            Resolver::lookup_addresses(&state, name.clone(), 4)
+                .await
+                .unwrap()
+        };
+        let initial = Ipv4Addr::new(192, 0, 2, 1);
+        let updated = Ipv4Addr::new(192, 0, 2, 22);
+        std::fs::write(&path, format!("{initial} reload.test\n")).unwrap();
+        assert_eq!(lookup().await, [IpAddr::from(initial)]);
+        std::fs::write(&path, format!("{updated} reload.test\n")).unwrap();
+        assert_eq!(lookup().await, [IpAddr::from(initial)]);
+        resolver.0.lock().unwrap().as_mut().unwrap().checked_at -= Duration::from_secs(1);
+        assert_eq!(lookup().await, [IpAddr::from(updated)]);
     }
 }
 
@@ -831,11 +947,10 @@ async fn do_resolve(
     name.set_fqdn(true);
     let resolver = resolver.map_err(|err| error(query_error(err)))?;
     let query = Query::query(name, qtype);
-    let response = try_servers(&resolver, async |server| {
+    let response = try_servers(&resolver, |server| {
         server
             .lookup(query.clone(), DnsRequestOptions::default())
             .first_answer()
-            .await
     })
     .await
     .map_err(|err| error(query_error(err)))?;
