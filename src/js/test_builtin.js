@@ -520,24 +520,23 @@
     const files = new Set();
     const script = /\.[cm]?[jt]s$/;
     const testName = /^(?:test|test-[\s\S]*|[\s\S]*[._-]test)\.[cm]?[jt]s$/;
-    function walk(directory, inTest, accept) {
+    function walk(directory, inTest, accept, skipHidden = false) {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+        if (skipHidden && entry.name.startsWith('.')) continue;
         const filename = path.join(directory, entry.name);
         if (entry.isDirectory() && entry.name !== 'node_modules' && entry.name !== '.git') {
-          walk(filename, inTest || entry.name === 'test', accept);
+          walk(filename, inTest || entry.name === 'test', accept, skipHidden);
         } else if (entry.isFile() && accept(filename, entry.name, inTest)) {
           files.add(path.relative(cwd, filename));
         }
       }
     }
-    const defaults = (filename, base, inTest) =>
-      !path.relative(cwd, filename).split(path.sep).some(part => part.startsWith('.')) &&
-      (inTest ? script : testName).test(base);
-    if (!requested.length) walk(cwd, false, defaults);
+    const defaults = (filename, base, inTest) => (inTest ? script : testName).test(base);
+    if (!requested.length) walk(cwd, false, defaults, true);
     for (const filename of requested) {
       const absolute = path.resolve(cwd, filename);
       if (fs.existsSync(absolute)) {
-        if (fs.statSync(absolute).isDirectory()) walk(absolute, path.basename(absolute) === 'test', defaults);
+        if (fs.statSync(absolute).isDirectory()) walk(absolute, path.basename(absolute) === 'test', defaults, true);
         else files.add(path.relative(cwd, absolute));
       } else if (/[*?\[\]{]/.test(filename)) {
         let matched = false;

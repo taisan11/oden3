@@ -5426,6 +5426,21 @@ fn node_test_cli_discovers_typescript() {
 }
 
 #[test]
+fn node_test_cli_discovers_tests_in_a_parent_directory() {
+    let f = Fixture::new();
+    f.write("child/.keep", "");
+    f.write("tests/entry.test.ts", "const value: number = 42; console.log('found', value);");
+    f.write("tests/.hidden.test.ts", "throw Error('hidden file ran');");
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .current_dir(f.0.join("child"))
+        .args(["--test", "../tests"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    assert!(stdout(&output).contains("found 42"), "{}", stdout(&output));
+}
+
+#[test]
 fn node_test_cli_timeout_applies_per_test_not_per_file() {
     let f = Fixture::new();
     f.write(
