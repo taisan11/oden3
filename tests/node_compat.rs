@@ -149,9 +149,13 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         for name in [
             "COMPUTERNAME",
             "ComSpec",
+            "LOCALAPPDATA",
             "PATH",
             "SystemRoot",
+            "TEMP",
+            "TMP",
             "USERNAME",
+            "USERPROFILE",
             "windir",
         ] {
             if let Some(value) = std::env::var_os(name) {

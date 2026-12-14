@@ -24,7 +24,14 @@ use std::{
 use v8::{Global, Local, PinScope, Value};
 
 fn canonical_path(path: &Path) -> std::io::Result<PathBuf> {
-    path.canonicalize().map(display_path)
+    #[cfg(windows)]
+    {
+        builtins::fs::realpath(path)
+    }
+    #[cfg(not(windows))]
+    {
+        path.canonicalize().map(display_path)
+    }
 }
 
 fn display_path(path: PathBuf) -> PathBuf {

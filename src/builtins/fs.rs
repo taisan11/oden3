@@ -130,8 +130,20 @@ impl Target {
             flags & !(OPEN[8] | create | exclusive | truncate | append) | (flags & sync),
         );
         #[cfg(not(unix))]
-        let _ = (mode, sync);
-        open.open(self.path().ok_or_else(|| io::Error::from_raw_os_error(9))?)
+        let _ = sync;
+        let path = self.path().ok_or_else(|| io::Error::from_raw_os_error(9))?;
+        #[cfg(windows)]
+        let existed = path.exists();
+        let file = open.open(path)?;
+        #[cfg(windows)]
+        if !existed && flags & create != 0 && mode & 0o200 == 0 {
+            let mut perms = file.metadata()?.permissions();
+            perms.set_readonly(true);
+            file.set_permissions(perms)?;
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = mode;
+        Ok(file)
     }
 }
 
@@ -216,7 +228,9 @@ fn bigint_stats<'s>(scope: &mut PinScope<'s, '_>, meta: &Metadata) -> Option<Loc
         meta.blocks() as i128,
         meta.ctime() as i128 * 1_000_000_000 + meta.ctime_nsec() as i128,
     ];
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let extra = [windows_mode(meta) as i128, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    #[cfg(not(any(unix, windows)))]
     let extra = [0; 10];
     let fields = [
         meta.len() as i128,
@@ -576,7 +590,20 @@ fn finish<'s>(
                 meta.blocks() as f64,
                 meta.ctime() as f64 * 1e3 + meta.ctime_nsec() as f64 / 1e6,
             ];
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            let extra = [
+                windows_mode(&meta) as f64,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+                0.0,
+            ];
+            #[cfg(not(any(unix, windows)))]
             let extra = [0.0; 10];
             let fields = [
                 meta.len() as f64,
@@ -887,7 +914,27 @@ fn path_text(path: PathBuf) -> Output {
 }
 
 #[cfg(windows)]
-fn realpath(path: &Path) -> io::Result<PathBuf> {
+fn windows_mode(meta: &Metadata) -> u32 {
+    let ft = meta.file_type();
+    let kind_bits = if ft.is_dir() {
+        0o040000
+    } else if ft.is_symlink() {
+        0o120000
+    } else {
+        0o100000
+    };
+    let perm_bits = if ft.is_dir() {
+        0o777
+    } else if meta.permissions().readonly() {
+        0o444
+    } else {
+        0o666
+    };
+    kind_bits | perm_bits
+}
+
+#[cfg(windows)]
+pub(crate) fn realpath(path: &Path) -> io::Result<PathBuf> {
     use std::path::Component;
 
     let mut pending = std::path::absolute(path)?;
