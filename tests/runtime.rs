@@ -5393,6 +5393,27 @@ fn node_test_cli_discovers_and_filters_files_with_multiple_reporters() {
 }
 
 #[test]
+fn node_test_cli_discovers_typescript() {
+    let f = Fixture::new();
+    for (file, label) in [
+        ("tests/entry.test.ts", "ts"),
+        ("tests/test-entry.mts", "mts"),
+        ("test/nested/entry.cts", "cts"),
+    ] {
+        f.write(
+            file,
+            &format!(r#"const label: string = "{label}"; console.log("discovered " + label);"#),
+        );
+    }
+    f.write("tests/ignored.ts", "throw Error('unmatched script ran');");
+    let output = f.run(&["--test"]);
+    assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
+    for label in ["ts", "mts", "cts"] {
+        assert!(stdout(&output).contains(&format!("discovered {label}")), "{}", stdout(&output));
+    }
+}
+
+#[test]
 fn node_test_cli_timeout_applies_per_test_not_per_file() {
     let f = Fixture::new();
     f.write(

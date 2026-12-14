@@ -518,8 +518,8 @@
   function findFiles(requested, cwd) {
     const { fs, path } = builtins;
     const files = new Set();
-    const script = /\.[cm]?js$/;
-    const testName = /^(?:test(?:[-_.].+)?|.+[-_.]test)\.[cm]?js$/;
+    const script = /\.[cm]?[jt]s$/;
+    const testName = /^(?:test(?:[-_.].+)?|.+[-_.]test)\.[cm]?[jt]s$/;
     function walk(directory, inTest, accept) {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         const filename = path.join(directory, entry.name);
