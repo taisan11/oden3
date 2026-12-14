@@ -1,4 +1,3 @@
-bun-esm	bun/assert/assert-typedarray-deepequal.test.ts	behavior-mismatch	Missing expected exception (AssertionError)
 bun-esm	bun/buffer-concat.test.ts	behavior-mismatch	RangeError: Array buffer allocation failed
 bun-esm	bun/buffer.test.js	behavior-mismatch	with native Buffer.write > length overflow
 bun-esm	bun/events/event-emitter.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from

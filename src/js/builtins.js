@@ -2190,9 +2190,11 @@
         if (partial && left.length !== right.length) {
           const match = (a, i, b, j) => Object.is(a[i], b[j]);
           if (!orderedSubset(kind ? a : left, kind ? b : right, match)) return false;
-        } else if (host('buffer', 'compare', left, right) !== 0) {
-          if (!loose || !kind?.startsWith('Float') || a.length !== b.length) return false;
+        } else if (loose && kind?.startsWith('Float')) {
+          if (a.length !== b.length) return false;
           for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        } else if (host('buffer', 'compare', left, right) !== 0) {
+          return false;
         }
       }
       const map = types.isMap(a);

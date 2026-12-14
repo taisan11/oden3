@@ -401,6 +401,7 @@ node	node/parallel/test-require-symlink.js
 bun-esm	bun/module/module-sourcemap.test.js
 bun-esm	bun/module/sourcemap.test.js
 bun-esm	bun/assert/assert-promise.test.ts
+bun-esm	bun/assert/assert-typedarray-deepequal.test.ts
 bun-esm	bun/assert/assert.spec.ts
 bun-esm	bun/buffer-resolveObjectURL.test.ts
 bun-esm	bun/fs/promises.test.js
