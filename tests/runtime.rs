@@ -5198,8 +5198,10 @@ fn esm_eval_workers_emit_runtime_errors_before_exit() {
         r#"
         import assert from 'node:assert/strict';
         import { Worker } from 'node:worker_threads';
+        Object.freeze(Error.prototype);
+        Object.freeze(TypeError.prototype);
         const worker = new Worker(
-          "await Promise.resolve(); throw Object.assign(new TypeError('worker boom'), { code: 'ERR_WORKER_TEST' });",
+          "await Promise.resolve(); throw Object.assign(new TypeError('worker boom'), { name: 'WorkerTypeError', code: 'ERR_WORKER_TEST' });",
           { eval: true },
         );
         const errors = [];
@@ -5208,10 +5210,10 @@ fn esm_eval_workers_emit_runtime_errors_before_exit() {
           assert.strictEqual(code, 1);
           assert.strictEqual(errors.length, 1);
           assert.strictEqual(errors[0].constructor, TypeError);
-          assert.strictEqual(errors[0].name, 'TypeError');
+          assert.strictEqual(errors[0].name, 'WorkerTypeError');
           assert.strictEqual(errors[0].message, 'worker boom');
           assert.strictEqual(errors[0].code, 'ERR_WORKER_TEST');
-          assert.match(errors[0].stack, /^TypeError: worker boom\n/);
+          assert.match(errors[0].stack, /^WorkerTypeError: worker boom\n/);
           console.log('error before exit');
         });
         "#,

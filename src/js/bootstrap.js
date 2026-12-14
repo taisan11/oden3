@@ -603,15 +603,24 @@
           pump();
         }
         this._exitPromise = done.then(([exitCode, error]) => {
-          if (error != null) {
-            const [kind, name, message, code, stack] = error;
-            const err = new (workerErrorTypes[kind] ?? Error)(message);
-            if (name !== undefined && name !== err.name) err.name = name;
-            if (code !== undefined) err.code = code;
-            if (stack !== undefined) err.stack = stack;
-            if (this.listenerCount('error') > 0) this.emit('error', err);
+          try {
+            if (error != null) {
+              const [kind, name, message, code, stack] = error;
+              const err = new (workerErrorTypes[kind] ?? Error)(message);
+              if (name !== undefined && name !== err.name) {
+                Object.defineProperty(err, 'name', { value: name, writable: true, enumerable: true, configurable: true });
+              }
+              if (code !== undefined) {
+                Object.defineProperty(err, 'code', { value: code, writable: true, enumerable: true, configurable: true });
+              }
+              if (stack !== undefined) {
+                Object.defineProperty(err, 'stack', { value: stack, writable: true, configurable: true });
+              }
+              if (this.listenerCount('error') > 0) this.emit('error', err);
+            }
+          } finally {
+            this.emit('exit', exitCode);
           }
-          this.emit('exit', exitCode);
           return exitCode;
         });
       }
