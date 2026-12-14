@@ -192,6 +192,12 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
     ) {
         command.arg("--preserve-symlinks");
     }
+    if matches!(
+        fixture,
+        "bun/buffer.test.js" | "bun/util/parse_args/parse-args.test.mjs"
+    ) {
+        command.arg("--expose-gc");
+    }
     match runner {
         "node" | "node-win32" => command.arg("run-node.cjs"),
         "node-internals" => command.arg("--expose-internals").arg("run-node.cjs"),

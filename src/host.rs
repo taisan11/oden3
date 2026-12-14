@@ -103,6 +103,7 @@ fn invoke<'s>(
         "serve" => return crate::builtins::serve::dispatch(scope, args),
         "stream" => return crate::builtins::stream::dispatch(scope, args),
         "stringDecoder" => return crate::builtins::string_decoder::dispatch(scope, args),
+        "stripTypeScript" => return crate::typescript::strip(scope, args),
         "cjsLexerSource" => js_string(scope, runtime_js!("cjs_lexer.js")),
         "detectModule" => {
             let name = string(scope, value)?;

@@ -710,6 +710,7 @@
   const cache = Object.create(null);
   const preparsedCommonJS = new Map();
   const loadedCommonJSSources = new WeakMap();
+  let hookedEntryModule;
   const preserveSymlinks = execArgv.includes('--preserve-symlinks') ||
     (host('workerThreads', 'preserveSymlinks') ?? (process.env.NODE_PRESERVE_SYMLINKS === '1'));
   let main;
@@ -726,6 +727,16 @@
   }
   function isModule(filename) {
     return host('resolveModule', 'type', filename);
+  }
+  function isTypeScript(filename) {
+    return /\.[cm]?ts$/.test(filename);
+  }
+  function stripModuleTypes(source, filename) {
+    if (filename.split(path.sep).includes('node_modules')) {
+      throw moduleError('ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING',
+        'Stripping types is unsupported for files under node_modules, for "' + filename + '"');
+    }
+    return host('stripTypeScript', source, filename)[0];
   }
   function moduleError(code, message, ErrorType = Error) {
     const error = new ErrorType(message);
@@ -900,12 +911,20 @@
       }
       const kind = context.format ?? (filename.endsWith('.json') ? 'json' :
         filename.endsWith('.node') ? 'addon' : host('resolveModule', 'format', filename));
-      const source = kind === 'addon' ? null : readText(filename);
+      let source = kind === 'addon' ? null : readText(filename);
+      if (source !== null && isTypeScript(filename) && (kind === undefined || kind === 'module' || kind === 'commonjs')) {
+        source = stripModuleTypes(source, filename);
+      }
       return { format: kind ?? (host('detectModule', filename, source) ? 'module' : 'commonjs'), source };
     });
     const { source } = result;
     const text = source == null || typeof source === 'string' ? source : new TextDecoder().decode(source);
-    return { format: result.format ?? format ??
+    const kind = result.format ?? format;
+    if (kind === 'commonjs-typescript' || kind === 'module-typescript') {
+      return { format: kind === 'commonjs-typescript' ? 'commonjs' : 'module',
+        source: stripModuleTypes(text, moduleFilename(name)) };
+    }
+    return { format: kind ??
       (typeof text === 'string' && host('detectModule', name, text) ? 'module' : 'commonjs'), source: text };
   }
   function validateImport(format, attributes) {
@@ -945,6 +964,9 @@
       if (!path.isAbsolute(id)) {
         if (id.startsWith('node:')) return builtins[id.slice(5)];
         return Object.hasOwn(cache, id) ? cachedExports(id, parent) : builtins[id];
+      }
+      if (isTypeScript(id) && !Object.hasOwn(cache, id)) {
+        return loadSelected(id, parent, preparsedCommonJS.get(id) ?? moduleSource(id, 'require'));
       }
       return load(id, parent, false);
     };
@@ -1196,8 +1218,38 @@
     setSourceMapsSupport(enabled, { nodeModules: enabled, generatedCode: enabled });
   };
 
+  let stripTypeScriptWarned = false;
+  function stripTypeScriptTypes(code, options = {}) {
+    validateRequest(code, 'code');
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw moduleError('ERR_INVALID_ARG_TYPE', 'The "options" argument must be of type object', TypeError);
+    }
+    const { mode = 'strip', sourceMap = false, sourceUrl } = options;
+    if (mode !== 'strip' && mode !== 'transform') {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.mode" property must be "strip" or "transform"', TypeError);
+    }
+    if (typeof sourceMap !== 'boolean') {
+      throw moduleError('ERR_INVALID_ARG_TYPE', 'The "options.sourceMap" property must be of type boolean', TypeError);
+    }
+    if (sourceUrl !== undefined) validateRequest(sourceUrl, 'options.sourceUrl');
+    if (sourceMap && mode === 'strip') {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.sourceMap" property requires transform mode', TypeError);
+    }
+    if (!stripTypeScriptWarned) {
+      stripTypeScriptWarned = true;
+      process.emitWarning('stripTypeScriptTypes is an experimental feature and might change at any time', 'ExperimentalWarning');
+    }
+    const [result, map] = host('stripTypeScript', code, sourceUrl, mode === 'transform', sourceMap);
+    if (map !== undefined) {
+      const { version, names, mappings } = JSON.parse(map);
+      const sourceMap = { version, sources: [sourceUrl ?? ''], names, mappings };
+      return result + '\n\n//# sourceMappingURL=data:application/json;base64,' +
+        Buffer.from(JSON.stringify(sourceMap)).toString('base64');
+    }
+    return sourceUrl ? result + '\n\n//# sourceURL=' + sourceUrl : result;
+  }
   const moduleBuiltin = {
-    createRequire, isBuiltin, registerHooks, wrap, wrapper,
+    createRequire, isBuiltin, registerHooks, stripTypeScriptTypes, wrap, wrapper,
     SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport,
     runMain(filename = argv[1]) { return load(filename, null); },
     _nodeModulePaths: nodeModulePaths,
@@ -1284,7 +1336,8 @@
           throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename +
             '. Use dynamic import() which is available in all CommonJS modules.');
         }
-        const source = descriptor ? descriptor.source : readText(filename);
+        let source = descriptor ? descriptor.source : readText(filename);
+        if (!descriptor && isTypeScript(filename)) source = stripModuleTypes(source, filename);
         loadedCommonJSSources.set(module, source);
         const body = source.replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
         const compiled = moduleBuiltin.wrap === wrap && moduleBuiltin.wrapper === wrapper &&
@@ -1505,10 +1558,33 @@
         return result;
       }
       case 'testCLI': return testBuiltin.commandLine(argv.slice(1));
-      case 'isModule': return isModule(name);
+      case 'isModule': {
+        if (!isTypeScript(name)) return isModule(name);
+        const format = host('resolveModule', 'format', name);
+        if (moduleHooks.length) {
+          const descriptor = moduleSource(name, format === 'module' ? 'import' : 'require', format, {});
+          if (descriptor.format === 'module') {
+            if (format !== undefined) hookedEntryModule = { name, descriptor };
+            return true;
+          }
+          preparsedCommonJS.set(name, descriptor);
+          return false;
+        }
+        if (format !== undefined) return format === 'module';
+        const source = stripModuleTypes(readText(name), name);
+        if (host('detectModule', name, source)) return true;
+        preparsedCommonJS.set(name, { format: 'commonjs', source });
+        return false;
+      }
       case 'resolveImport': return resolveModule(name, referrer.referrer, 'import', referrer.attributes);
       case 'loadImport': {
-        const descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        let descriptor;
+        if (hookedEntryModule?.name === name) {
+          descriptor = hookedEntryModule.descriptor;
+          hookedEntryModule = undefined;
+        } else {
+          descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        }
         validateImport(descriptor.format, referrer.attributes);
         return descriptor;
       }

@@ -396,6 +396,13 @@ node	node/parallel/test-module-version.js
 node	node/parallel/test-require-symlink.js
 bun-esm	bun/module/module-sourcemap.test.js
 bun-esm	bun/module/sourcemap.test.js
+bun-esm	bun/assert/assert-promise.test.ts
+bun-esm	bun/assert/assert.spec.ts
+bun-esm	bun/buffer-resolveObjectURL.test.ts
+bun-esm	bun/fs/promises.test.js
+bun-esm	bun/path/matches-glob.test.ts
+bun-esm	bun/timers.promises/timers.promises.test.ts
+bun-esm	bun/util/parse_args/parse-args.test.mjs
 node-win32	node/parallel/test-module-readonly.js
 node-win32	node/parallel/test-path-win32-normalize-device-names.js
 node-win32	node/parallel/test-require-long-path.js
