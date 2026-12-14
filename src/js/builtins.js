@@ -2162,16 +2162,7 @@
     }
     return true;
   }
-  const comparisonCycle = Symbol();
-  function deepCompare(a, b, mode) {
-    try {
-      return compareValues(a, b, mode, [], false);
-    } catch (error) {
-      if (error !== comparisonCycle) throw error;
-      return compareValues(a, b, mode, [], true);
-    }
-  }
-  function compareValues(a, b, mode, active, trackCycles) {
+  function deepCompare(a, b, mode, active = []) {
     if (Object.is(a, b)) return true;
     const partial = mode === 'partial';
     const loose = mode === 'loose';
@@ -2181,22 +2172,12 @@
       return loose && !aObject && !bObject && typeof a !== 'function' && typeof b !== 'function' && a == b;
     }
     if (mode === 'strict' && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
-    if (trackCycles) {
-      if (active.length === 1) {
-        const [[left, right]] = active;
-        if (a === left || b === right) return a === left && b === right;
-      } else if (active.length > 1) {
-        const seen = (value) => active.some(([left, right]) => left === value || right === value);
-        const left = seen(a);
-        const right = seen(b);
-        if (left || right) return left && right;
-      }
-    } else if (active.some(([left, right]) => left === a && right === b)) {
-      throw comparisonCycle;
-    }
+    const leftCycle = active.findLastIndex(([left]) => left === a);
+    const rightCycle = active.findLastIndex(([, right]) => right === b);
+    if (leftCycle !== -1 && rightCycle !== -1) return leftCycle === rightCycle;
     active.push([a, b]);
     try {
-      const compare = (left, right) => compareValues(left, right, mode, active, trackCycles);
+      const compare = (left, right) => deepCompare(left, right, mode, active);
       const tag = Object.prototype.toString.call(a);
       if (tag !== Object.prototype.toString.call(b)) return false;
       const date = types.isDate(a);
