@@ -11,6 +11,25 @@
   const refed = Symbol('refed');
   const timerLimit = 2147483647;
   const durationWarnings = new Set();
+  const activeLegacyTimers = {};
+  const linkedlist = {
+    init(list) { list._idleNext = list._idlePrev = list; },
+    peek(list) { return list._idlePrev === list ? null : list._idlePrev; },
+    isEmpty(list) { return list._idleNext === list; },
+    remove(item) {
+      if (item._idleNext) item._idleNext._idlePrev = item._idlePrev;
+      if (item._idlePrev) item._idlePrev._idleNext = item._idleNext;
+      item._idleNext = item._idlePrev = null;
+    },
+    append(list, item) {
+      linkedlist.remove(item);
+      item._idleNext = list._idleNext;
+      item._idlePrev = list;
+      list._idleNext._idlePrev = item;
+      list._idleNext = item;
+    },
+  };
+  linkedlist.init(activeLegacyTimers);
   let timerId = 0;
   let microtaskError;
   let microtaskFailed = false;
@@ -104,7 +123,11 @@
     pending.set(id, { timer });
   }
   function removeTimeout(id) {
-    if (pending.delete(id)) host('timer', 1, id);
+    const entry = pending.get(id);
+    if (!entry) return;
+    pending.delete(id);
+    if (!(entry.timer instanceof Timeout)) linkedlist.remove(entry.timer);
+    host('timer', 1, id);
   }
   function destroyTimer(timer) {
     const resource = timerResources.get(timer);
@@ -154,6 +177,7 @@
     if (id === undefined) legacyTimers.set(timer, id = ++timerId);
     timer._destroyed = false;
     timer[refed] = keepAlive;
+    if (!(timer instanceof Timeout)) linkedlist.append(activeLegacyTimers, timer);
     queueTimeout(timer, id, timer._idleTimeout);
   }
   const timers = {
@@ -188,7 +212,7 @@
   };
 
   const { builtins, path, process, Buffer, finishExit, invalidArgumentValue, ERR_OUT_OF_RANGE, bufferBinding,
-    validateAbortOptions, abortError, setWebEvents, installFileStreams } =
+    validateAbortOptions, abortError, setWebEvents, installFileStreams, osBinding } =
     makeBuiltins(host, argv, timers, nextTick, execArgv);
   const asyncHooks = makeAsyncHooks(host, process, invalidArgumentValue);
   delete globalThis.Deno;
@@ -225,7 +249,7 @@
   builtins['test/reporters'] = testBuiltin.reporters;
   Object.assign(globalThis, timers, webTimers, {
     process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
-  const web = makeWeb(host, timers, Buffer, reportException, builtins.events);
+  const web = makeWeb(host, timers, Buffer, reportException, builtins.events, invalidArgumentValue);
   Object.assign(globalThis, web.globals);
   Object.defineProperty(globalThis, 'crypto', Object.getOwnPropertyDescriptor({
     get crypto() {
@@ -304,38 +328,87 @@
   Object.assign(builtins.util, { TextEncoder, TextDecoder });
   Object.assign(builtins.buffer, { Blob, File, atob: web.globals.atob, btoa: web.globals.btoa });
   setWebEvents(web);
-  function timerOptions(options) {
-    const signal = validateAbortOptions(options);
-    if (options.ref !== undefined && typeof options.ref !== 'boolean') {
-      throw invalidArgumentValue('options.ref', 'of type boolean', options.ref);
+  function timerArgumentError(name, expected, value) {
+    const error = invalidArgumentValue(name, expected, value);
+    Object.defineProperty(error, 'toString', {
+      value() { return this.name + ' [' + this.code + ']: ' + this.message; },
+      configurable: true, writable: true,
+    });
+    return error;
+  }
+  function validateTimerDelay(delay) {
+    if (delay !== undefined && typeof delay !== 'number') {
+      throw timerArgumentError('delay', 'of type number', delay);
     }
+  }
+  function timerOptions(options) {
+    if (options === null || typeof options !== 'object') {
+      throw timerArgumentError('options', 'of type object', options);
+    }
+    const { signal, ref = true } = options;
+    if (signal !== undefined && (signal === null || typeof signal !== 'object' ||
+        typeof signal.aborted !== 'boolean' ||
+        typeof signal.addEventListener !== 'function' || typeof signal.removeEventListener !== 'function')) {
+      throw timerArgumentError('options.signal', 'an instance of AbortSignal', signal);
+    }
+    if (typeof ref !== 'boolean') throw timerArgumentError('options.ref', 'of type boolean', ref);
     if (signal?.aborted) throw abortError(signal);
-    return signal;
+    return { signal, ref };
+  }
+  function watchTimerAbort(signal, callback) {
+    if (!signal) return;
+    signal.addEventListener('abort', callback);
+    const remove = signal instanceof AbortSignal ? web.onAbort(signal, callback) : undefined;
+    return () => {
+      remove?.();
+      signal.removeEventListener('abort', callback);
+    };
   }
   async function waitTimer(start, stop, value, options) {
-    const signal = timerOptions(options);
+    const { signal, ref } = timerOptions(options);
     return new Promise((resolve, reject) => {
       let remove;
       const handle = start(() => { remove?.(); resolve(value); });
-      if (options.ref === false) handle.unref();
-      if (signal) remove = web.onAbort(signal, () => { stop(handle); reject(abortError(signal)); });
+      if (!ref) handle.unref();
+      remove = watchTimerAbort(signal, () => {
+        remove?.();
+        stop(handle);
+        reject(abortError(signal));
+      });
     });
   }
   const timerPromises = {
-    setTimeout(delay, value, options = {}) {
+    async setTimeout(delay, value, options = {}) {
+      validateTimerDelay(delay);
       return waitTimer(callback => timers.setTimeout(callback, delay), timers.clearTimeout, value, options);
     },
     setImmediate(value, options = {}) {
       return waitTimer(timers.setImmediate, timers.clearImmediate, value, options);
     },
     async *setInterval(delay, value, options = {}) {
-      const signal = timerOptions(options);
-      const emitter = new builtins.events();
-      const events = builtins.events.on(emitter, 'tick', { signal });
-      const handle = timers.setInterval(() => emitter.emit('tick'), delay);
-      if (options.ref === false) handle.unref();
-      const remove = signal && web.onAbort(signal, () => timers.clearInterval(handle));
-      try { for await (const _ of events) yield value; }
+      validateTimerDelay(delay);
+      const { signal, ref } = timerOptions(options);
+      let ticks = 0, wake, error;
+      const handle = timers.setInterval(() => { ++ticks; wake?.(); }, delay);
+      if (!ref) handle.unref();
+      let remove;
+      remove = watchTimerAbort(signal, () => {
+        remove?.();
+        error = abortError(signal);
+        timers.clearInterval(handle);
+        wake?.();
+      });
+      try {
+        while (true) {
+          if (!ticks && !error) await new Promise(resolve => { wake = resolve; });
+          wake = undefined;
+          if (!ticks && error) throw error;
+          while (ticks > 0) {
+            --ticks;
+            yield value;
+          }
+        }
+      }
       finally { remove?.(); timers.clearInterval(handle); }
     },
   };
@@ -485,6 +558,8 @@
   const exposeInternals = host('exposeInternals');
   const internalBindings = {
     buffer: { Buffer, ...bufferBinding },
+    os: osBinding,
+    timers: { getLibuvNow: () => Math.floor(host('uptime') * 1000) },
     process_methods: {
       causeSegfault() {
         host('causeSegfault');
@@ -513,6 +588,14 @@
   };
   const internalModules = {
     'internal/errors': { codes: { ERR_OUT_OF_RANGE } },
+    'internal/event_target': web.eventTargetInternals,
+    'internal/linkedlist': linkedlist,
+    'internal/timers': {
+      setUnrefTimeout(callback, delay) { return timers.setTimeout(callback, delay).unref(); },
+    },
+    'internal/util': {
+      sleep: (milliseconds) => Atomics.wait(sleepWord, 0, 0, milliseconds),
+    },
     'internal/test/binding': {
       internalBinding(name) {
         if (Object.hasOwn(internalBindings, name)) return internalBindings[name];
@@ -520,6 +603,7 @@
       },
     },
   };
+  const sleepWord = new Int32Array(new SharedArrayBuffer(4));
   installNetwork(host, builtins, invalidArgumentValue);
   const getProxyConfig = installHttp(host, builtins, validateAbortOptions, abortError, web.onAbort);
   const objectURLs = new Map();
@@ -1048,8 +1132,19 @@
             }
           }
         }
-        const compiled = host('compile', filename, name);
-        return invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
+        let print = false;
+        for (let i = 0; i < execArgv.length; ++i) {
+          const flag = execArgv[i];
+          if (flag.startsWith('--eval=')) print = false;
+          if (['-e', '--eval', '-pe'].includes(flag)) {
+            print = flag === '-pe';
+            ++i;
+          }
+        }
+        const compiled = host('compile', filename, print ? 'return eval(' + JSON.stringify(name) + ');' : name);
+        const result = invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
+        if (print) builtins.console.log(result);
+        return result;
       }
       case 'testCLI': return testBuiltin.commandLine(argv.slice(1));
       case 'isModule': return isModule(name);

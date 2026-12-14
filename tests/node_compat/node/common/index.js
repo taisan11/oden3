@@ -5,6 +5,8 @@ const { inspect } = require('node:util');
 const path = require('node:path');
 const calls = [];
 const immutableChecks = [];
+const globals = new Map(Object.keys(globalThis).map((key) => [key, globalThis[key]]));
+const allowedGlobals = new Set();
 
 function mustNotMutateObjectDeep(original) {
   if (original === null || (typeof original !== 'object' && typeof original !== 'function')) {
@@ -87,6 +89,12 @@ function verifyCalls() {
   for (const { actual, expected, name } of calls) {
     assert.strictEqual(actual, expected, name + ' called ' + actual + ' times; expected ' + expected);
   }
+  if (allowedGlobals.size) {
+    for (const key of Object.keys(globalThis)) {
+      const value = globalThis[key];
+      assert(globals.get(key) === value || allowedGlobals.has(value), 'Unexpected global: ' + key);
+    }
+  }
 }
 
 let warningHandlers;
@@ -118,11 +126,24 @@ function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
 
 function platformTimeout(ms) { return ms; }
 
+function spawnPromisified(...args) {
+  const child = require('node:child_process').spawn(...args);
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', (data) => { stdout += data; });
+  child.stderr.setEncoding('utf8').on('data', (data) => { stderr += data; });
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code, signal) => resolve({ code, signal, stdout, stderr }));
+  });
+}
+
 const tmpdir = path.resolve(process.cwd(), 'tmp', String(process.pid));
 module.exports = {
   mustCall, mustNotCall, mustSucceed, expectsError, expectWarning, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
   mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout,
   printSkipMessage(reason) { console.log('Skipping: ' + reason); },
+  spawnPromisified,
+  allowGlobals(...values) { for (const value of values) allowedGlobals.add(value); },
   skipIf32Bits() {
     if (process.arch === 'ia32' || process.arch === 'arm') skip('32-bit platform');
   },

@@ -1,4 +1,4 @@
-(function (host, timers, Buffer, reportException, EventEmitter) {
+(function (host, timers, Buffer, reportException, EventEmitter, invalidArgumentValue) {
   'use strict';
 
   const usv = (value) => String(value).toWellFormed();
@@ -26,6 +26,9 @@
   }
 
   const kResistStopPropagation = Symbol('kResistStopPropagation');
+  const kEvents = Symbol('kEvents');
+  const kWeakHandler = Symbol('kWeakHandler');
+  const kNodeListener = Symbol('kNodeListener');
   let initEvent, dispatchEvent, dispatchTrustedEvent, abortSignal, onAbort, eventListeners, bindSearchParams, blobBytes;
   const registerClone = (object, clone) => host('web', 'registerClone', object, clone);
   function rejectClone() { throw new DOMException('Unsupported object type', 'DataCloneError'); }
@@ -133,7 +136,8 @@
     #trusted = false;
     constructor(type, init = {}) {
       if (arguments.length === 0) throw new TypeError('Event type is required');
-      this.#type = String(type);
+      this.#type = `${type}`;
+      if (init != null && !isObject(init)) throw invalidArgumentValue('options', 'of type object', init);
       this.#bubbles = Boolean(init?.bubbles);
       this.#cancelable = Boolean(init?.cancelable);
       this.#composed = Boolean(init?.composed);
@@ -175,7 +179,7 @@
     static {
       isTrustedOf = (event) => event.#trusted;
       initEvent = (event, ...args) => event.#initialize(...args);
-      dispatchEvent = (event, target, listeners, trusted) => {
+      dispatchEvent = (event, target, listeners, trusted, nodeArgs) => {
         if (event.#currentTarget !== null) throw new DOMException('Event already being dispatched', 'InvalidStateError');
         event.#trusted = trusted;
         event.#target = target;
@@ -189,11 +193,12 @@
               const record = records[index];
               if (record.capture !== capture || record.removed) continue;
               if ((stopped || event.#immediateStopped) && !record.resistStop) continue;
-              if (record.once) removeListener(listeners, event.#type, record.callback, capture);
+              const callback = getListener(record);
+              if (!callback) continue;
+              if (record.once) removeRecord(listeners, event.#type, record);
               event.#passive = record.passive;
               try {
-                if (typeof record.callback === 'function') Reflect.apply(record.callback, target, [event]);
-                else record.callback.handleEvent(event);
+                callEventListener(callback, target, record.node && nodeArgs ? nodeArgs[0] : event);
               } catch (error) {
                 reportException(error);
               } finally {
@@ -213,6 +218,7 @@
     Object.defineProperty(Event, name, { value, enumerable: true });
     Object.defineProperty(Event.prototype, name, { value, enumerable: true });
   }
+  Object.defineProperty(Event.prototype, Symbol.toStringTag, { value: 'Event', configurable: true });
   class CustomEvent extends Event {
     #detail;
     constructor(type, init = {}) {
@@ -226,6 +232,16 @@
       if (initEvent(this, String(type), Boolean(bubbles), Boolean(cancelable))) this.#detail = detail;
     }
   }
+  Object.defineProperty(CustomEvent.prototype, Symbol.toStringTag, { value: 'CustomEvent', configurable: true });
+  Object.defineProperty(Event.prototype, Symbol.for('nodejs.util.inspect.custom'), {
+    configurable: true, writable: true,
+    value(depth, options, inspect) {
+      const name = this.constructor.name;
+      if (depth < 0) return name;
+      return name + ' ' + inspect({ type: this.type, defaultPrevented: this.defaultPrevented,
+        cancelable: this.cancelable, timeStamp: this.timeStamp }, { ...options, depth });
+    },
+  });
   class ErrorEvent extends Event {
     #init;
     constructor(type, init = {}) {
@@ -293,21 +309,45 @@
     if (typeof callback === 'function' || typeof callback === 'object') return callback;
     throw new TypeError('Expected an EventListener');
   }
+  function callEventListener(callback, target, value) {
+    if (typeof callback === 'function') Reflect.apply(callback, target, [value]);
+    else callback.handleEvent(value);
+  }
+  const weakListeners = new WeakMap();
+  const collectedListeners = new FinalizationRegistry(({ listeners, type, record }) => {
+    const targetListeners = listeners.deref();
+    if (targetListeners) removeRecord(targetListeners, type, record);
+  });
+  const getListener = (record) => record.owner ? record.callback.deref() : record.callback;
   function removeListener(listeners, type, callback, capture) {
     const records = listeners.get(type);
-    const index = records?.findIndex((record) => record.callback === callback && record.capture === capture) ?? -1;
+    const record = records?.find((record) => getListener(record) === callback && record.capture === capture);
+    if (record) removeRecord(listeners, type, record);
+  }
+  function removeRecord(listeners, type, record) {
+    const records = listeners.get(type);
+    const index = records?.indexOf(record) ?? -1;
     if (index < 0) return;
-    const [record] = records.splice(index, 1);
+    records.splice(index, 1);
     record.removed = true;
     record.off?.();
+    if (record.owner) {
+      collectedListeners.unregister(record);
+      const owner = record.owner.deref();
+      if (owner) weakListeners.get(owner)?.delete(record);
+    }
     if (records.length === 0) listeners.delete(type);
+  }
+  class ListenerList extends Array {
+    get size() { return this.length; }
   }
   const globalListeners = new Map();
   let prependEventListener;
   class EventTarget {
     #listeners = new Map();
     static {
-      eventListeners = (target, type) => (target.#listeners.get(String(type)) ?? []).map(record => record.callback);
+      eventListeners = (target, type) => Array.from(EventTarget.#of(target).get(String(type)) ?? [], getListener)
+        .filter(callback => callback !== undefined);
       dispatchTrustedEvent = (target, event) => dispatchEvent(event, target, EventTarget.#of(target), true);
       prependEventListener = (target, type) => {
         const records = EventTarget.#of(target).get(type);
@@ -320,6 +360,7 @@
       if (target === globalThis) return globalListeners;
       throw new TypeError('Illegal invocation');
     }
+    get [kEvents]() { return EventTarget.#of(this); }
     addEventListener(type, callback, options = {}) {
       if (arguments.length < 2) throw new TypeError('Event type and callback are required');
       type = String(type);
@@ -333,13 +374,23 @@
       if (signal?.aborted || callback === null) return;
       const listeners = EventTarget.#of(this);
       let records = listeners.get(type);
-      if (!records) listeners.set(type, records = []);
-      if (records.some((record) => record.callback === callback && record.capture === capture)) return;
-      const remove = () => {
-        removeListener(listeners, type, callback, capture);
+      if (records?.some((record) => getListener(record) === callback && record.capture === capture)) return;
+      const record = { callback, capture, once, passive, resistStop, node: Boolean(options?.[kNodeListener]) };
+      const owner = options?.[kWeakHandler];
+      if (owner) {
+        record.callback = new WeakRef(callback);
+        record.owner = new WeakRef(owner);
+        let retained = weakListeners.get(owner);
+        if (!retained) weakListeners.set(owner, retained = new Map());
+        retained.set(record, callback);
+        collectedListeners.register(callback, { listeners: new WeakRef(listeners), type, record }, record);
+      }
+      if (signal) record.off = onAbort(signal, () => {
+        removeRecord(listeners, type, record);
         if (type === 'abort' && this instanceof AbortSignal) syncAbortTimerRef(this);
-      };
-      records.push({ callback, capture, once, passive, resistStop, off: signal ? onAbort(signal, remove) : null });
+      });
+      if (!records) listeners.set(type, records = new ListenerList());
+      records.push(record);
       if (type === 'abort' && this instanceof AbortSignal) syncAbortTimerRef(this);
     }
     removeEventListener(type, callback, options = {}) {
@@ -353,6 +404,41 @@
     dispatchEvent(event) {
       if (!(event instanceof Event)) throw new TypeError('Expected an Event');
       return dispatchEvent(event, this ?? globalThis, EventTarget.#of(this), false);
+    }
+  }
+  class NodeEventTarget extends EventTarget {
+    setMaxListeners(count) { EventEmitter.setMaxListeners(count, this); }
+    getMaxListeners() { return EventEmitter.getMaxListeners(this); }
+    eventNames() { return Array.from(this[kEvents].keys()); }
+    listenerCount(type) { return eventListeners(this, type).length; }
+    addListener(type, listener) {
+      this.addEventListener(type, listener, { [kNodeListener]: true });
+      return this;
+    }
+    on(type, listener) { return this.addListener(type, listener); }
+    removeListener(type, listener, options) {
+      this.removeEventListener(type, listener, options);
+      return this;
+    }
+    off(type, listener, options) { return this.removeListener(type, listener, options); }
+    once(type, listener) {
+      this.addEventListener(type, listener, { once: true, [kNodeListener]: true });
+      return this;
+    }
+    removeAllListeners(type) {
+      const listeners = this[kEvents];
+      for (const name of type === undefined ? listeners.keys() : [String(type)]) {
+        for (const record of (listeners.get(name) ?? []).slice()) removeRecord(listeners, name, record);
+      }
+      return this;
+    }
+    emit(type, value) {
+      if (typeof type !== 'string') throw invalidArgumentValue('type', 'of type string', type);
+      const listeners = this[kEvents];
+      const records = listeners.get(type);
+      if (!records?.length) return false;
+      dispatchEvent(new CustomEvent(type, { detail: value }), this, listeners, false, [value]);
+      return true;
     }
   }
   const performanceToken = Symbol();
@@ -667,15 +753,17 @@
           dispatchTrustedEvent(affected, new Event('abort'));
         }
       };
+      const hasAbortConsumers = (signal) =>
+        signal.#steps.size > 0 || signal[kEvents].get('abort')?.some((record) => !record.owner);
       syncAbortTimerRef = (signal) => {
         const targets = signal.#sources ?? [signal];
         for (const source of targets) {
           if (!source.#timer) continue;
-          let active = eventListeners(source, 'abort').length > 0 || source.#steps.size > 0;
+          let active = hasAbortConsumers(source);
           if (!active) {
             for (const weak of source.#dependents) {
               const dep = weak.deref();
-              if (dep && (eventListeners(dep, 'abort').length > 0 || dep.#steps.size > 0)) {
+              if (dep && hasAbortConsumers(dep)) {
                 active = true;
                 break;
               }
@@ -1270,6 +1358,8 @@
       structuredClone, crypto, URLPattern, URLSearchParams, Blob, File, FormData },
     cryptoClasses: { Crypto, CryptoKey, SubtleCrypto, QuotaExceededError },
     messagingClasses: { MessageChannel, MessagePort, MessageEvent },
+    eventTargetInternals: { Event, CustomEvent, EventTarget, NodeEventTarget, kEvents, kWeakHandler,
+      kResistStopPropagation, isEventTarget: (value) => value instanceof EventTarget },
     onAbort, eventListeners, dispatchTrustedEvent, kResistStopPropagation, bindSearchParams, blobBytes, percentDecode, join, view, utf8,
   };
 })

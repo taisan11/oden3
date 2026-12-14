@@ -621,20 +621,43 @@ fn invoke<'s>(
                 other => other,
             },
         ),
-        "osRelease" => {
-            let mut version = String::new();
+        "osRelease" | "osVersion" | "osMachine" => {
             #[cfg(unix)]
             {
                 let mut info = std::mem::MaybeUninit::<libc::utsname>::uninit();
-                // SAFETY: uname initializes info on success, including a nul-terminated release.
-                if unsafe { libc::uname(info.as_mut_ptr()) } == 0 {
-                    let info = unsafe { info.assume_init() };
-                    version = unsafe { std::ffi::CStr::from_ptr(info.release.as_ptr()) }
-                        .to_string_lossy()
-                        .into_owned();
+                // SAFETY: uname populates the structure with nul-terminated strings on success.
+                if unsafe { libc::uname(info.as_mut_ptr()) } != 0 {
+                    return resource_error(scope, "uname", io::Error::last_os_error());
+                }
+                let info = unsafe { info.assume_init() };
+                let field = match op.as_str() {
+                    "osRelease" => &info.release,
+                    "osVersion" => &info.version,
+                    _ => &info.machine,
+                };
+                js_string(
+                    scope,
+                    &unsafe { std::ffi::CStr::from_ptr(field.as_ptr()) }.to_string_lossy(),
+                )
+            }
+            #[cfg(windows)]
+            {
+                if op == "osMachine" {
+                    js_string(scope, std::env::consts::ARCH)
+                } else {
+                    match crate::host_resources::windows_version() {
+                        Ok((major, minor, build)) => {
+                            let version = if op == "osVersion" {
+                                format!("Windows NT {major}.{minor}.{build}")
+                            } else {
+                                format!("{major}.{minor}.{build}")
+                            };
+                            js_string(scope, &version)
+                        }
+                        Err(error) => return resource_error(scope, "RtlGetVersion", error),
+                    }
                 }
             }
-            js_string(scope, &version)
         }
         "hostname" => {
             let hostname = if cfg!(windows) {
@@ -646,11 +669,45 @@ fn invoke<'s>(
             };
             js_string(scope, hostname.trim_end())
         }
-        "home" => {
-            let key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-            js_string(scope, &std::env::var(key).unwrap_or_default())
+        "home" => match crate::host_resources::user_info() {
+            Ok(info) => js_string(scope, &String::from_utf8_lossy(&info.home)),
+            Err(error) => return resource_error(scope, "uv_os_homedir", error),
+        },
+        "userInfo" => {
+            let info = match crate::host_resources::user_info() {
+                Ok(info) => info,
+                Err(error) => return resource_error(scope, "uv_os_get_passwd", error),
+            };
+            let uid = v8::Number::new(scope, info.uid as f64).into();
+            let gid = v8::Number::new(scope, info.gid as f64).into();
+            let name = byte_array(scope, info.username)?;
+            let home = byte_array(scope, info.home)?;
+            let shell = match info.shell {
+                Some(shell) => byte_array(scope, shell)?,
+                None => v8::null(scope).into(),
+            };
+            v8::Array::new_with_elements(scope, &[uid, gid, name, home, shell]).into()
         }
-        "tmpdir" => js_string(scope, &std::env::temp_dir().to_string_lossy()),
+        "osLoadAvg" => {
+            let values = crate::host_resources::load_average()
+                .map(|value| v8::Number::new(scope, value).into());
+            v8::Array::new_with_elements(scope, &values).into()
+        }
+        "osUptime" => match crate::host_resources::os_uptime() {
+            Ok(seconds) => v8::Number::new(scope, seconds).into(),
+            Err(error) => return resource_error(scope, "uv_uptime", error),
+        },
+        "osCpus" => {
+            let mut cpus = Vec::new();
+            for cpu in crate::host_resources::os_cpus() {
+                let model = js_string(scope, &cpu.model);
+                let speed = v8::Number::new(scope, cpu.speed).into();
+                let times = cpu.times.map(|time| v8::Number::new(scope, time).into());
+                let times = v8::Array::new_with_elements(scope, &times).into();
+                cpus.push(v8::Array::new_with_elements(scope, &[model, speed, times]).into());
+            }
+            v8::Array::new_with_elements(scope, &cpus).into()
+        }
         "parallelism" => {
             let count = std::thread::available_parallelism().map_or(1, usize::from);
             v8::Number::new(scope, count as f64).into()
@@ -1026,6 +1083,8 @@ fn resource_error<'s>(
         Some(libc::EPERM) => "EPERM",
         #[cfg(unix)]
         Some(libc::EACCES) => "EACCES",
+        #[cfg(unix)]
+        Some(libc::ENOENT) => "ENOENT",
         _ if error.kind() == io::ErrorKind::Unsupported => "ENOSYS",
         _ => crate::builtins::net::io_error_code(&error),
     };
@@ -1033,6 +1092,7 @@ fn resource_error<'s>(
         "ESRCH" => "no such process",
         "EPERM" => "operation not permitted",
         "EACCES" => "permission denied",
+        "ENOENT" => "no such file or directory",
         "ENOSYS" => "function not implemented",
         _ => "I/O error",
     };

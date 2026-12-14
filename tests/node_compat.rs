@@ -93,12 +93,24 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
     match runner {
         "node" => command.arg("run-node.cjs"),
         "node-internals" => command.arg("--expose-internals").arg("run-node.cjs"),
+        "node-natives" => command.args([
+            "--expose-internals",
+            "--allow-natives-syntax",
+            "run-node.cjs",
+        ]),
         "wpt" => command.arg("run-wpt.cjs"),
         "bun" => command.arg("run-bun.cjs"),
         "bun-esm" => command.arg("run-bun.mjs"),
         "direct" => &mut command,
         _ => panic!("unknown runner: {runner}"),
     };
+    if runner == "bun" || runner == "bun-esm" {
+        for name in ["USER", "SHELL", "USERNAME"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+    }
     let mut child = command.arg(fixture).spawn().expect("run oden3");
     let start = Instant::now();
     loop {
@@ -171,6 +183,66 @@ fn upstream_compatibility() {
     assert_eq!(original, 488);
     println!("Original fixtures: {original_passed}/{original}");
     assert!(regressions.is_empty(), "{}", regressions.join("\n"));
+}
+
+#[test]
+fn event_web_platform_tests() {
+    run_web_platform_tests("dom/events");
+}
+
+#[test]
+fn timer_web_platform_tests() {
+    run_web_platform_tests("html/webappapis/timers");
+}
+
+fn run_web_platform_tests(group: &str) {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
+    let wpt = root.join("node-main/test/fixtures/wpt");
+    let workspace = Workspace::new(&root);
+    fs::copy(
+        wpt.join("resources/testharness.js"),
+        workspace.0.join("testharness.cjs"),
+    )
+    .unwrap();
+    fs::write(
+        workspace.0.join("wpt-suite.cjs"),
+        r#"
+const assert = require('node:assert/strict');
+require('./testharness.cjs');
+let completed = false;
+process.on('exit', () => {
+  assert(completed, 'WPT did not complete');
+});
+add_completion_callback((tests, harness) => {
+  completed = true;
+  assert.strictEqual(harness.status, 0, harness.message);
+  assert(tests.length > 0, 'No WPT subtests ran');
+  const failures = tests.filter(test => test.status !== test.PASS);
+  assert.strictEqual(failures.length, 0, failures.map(test => test.name + ': ' + test.message).join('\n'));
+  process.exit(0);
+});
+require('./wpt-fixture.cjs');
+"#,
+    )
+    .unwrap();
+    let mut files: Vec<_> = fs::read_dir(wpt.join(group))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_str().unwrap().ends_with(".any.js"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty());
+    let mut failures = Vec::new();
+    for file in files {
+        fs::copy(&file, workspace.0.join("wpt-fixture.cjs")).unwrap();
+        let name = file.file_name().unwrap().to_str().unwrap();
+        if let Some(failure) = run(&workspace.0, "direct", "wpt-suite.cjs") {
+            failures.push(format!("{name}: {failure}"));
+        } else {
+            println!("PASS  {name}");
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
 #[test]

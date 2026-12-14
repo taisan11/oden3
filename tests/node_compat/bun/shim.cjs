@@ -1,6 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
 
 function test(name, fn) {
   try {
@@ -36,6 +37,12 @@ function expect(actual) {
     toBeTrue() { assert.strictEqual(actual, true); },
     toBeFalse() { assert.strictEqual(actual, false); },
     toBeUndefined() { assert.strictEqual(actual, undefined); },
+    toBeNumber() { assert.strictEqual(typeof actual, 'number'); },
+    toBeGreaterThan(expected) { assert.ok(actual > expected); },
+    toBeArrayOfSize(expected) { assert.ok(Array.isArray(actual)); assert.strictEqual(actual.length, expected); },
+    toBeWithin(start, end) { assert.ok(actual >= start && actual < end); },
+    toStartWith(expected) { assert.ok(actual.startsWith(expected)); },
+    toInclude(expected) { assert.ok(actual.includes(expected)); },
     toThrow(expected) {
       if (expected === undefined) return assert.throws(actual);
       assert.throws(actual, (error) => {
@@ -46,4 +53,19 @@ function expect(actual) {
   };
 }
 
-module.exports = { describe, test, it: test, expect };
+expect.unreachable = () => assert.fail('Unreachable');
+
+const Bun = {
+  spawnSync(command) {
+    const { cmd, cwd, env, stdio } = Array.isArray(command) ? { cmd: command } : command;
+    const [file, ...args] = cmd;
+    const result = spawnSync(file, args, { cwd, env, stdio });
+    if (result.error) throw result.error;
+    return {
+      stdout: result.stdout, stderr: result.stderr, exitCode: result.status,
+      success: result.status === 0, signalCode: result.signal,
+    };
+  },
+};
+
+module.exports = { describe, test, it: test, expect, Bun };
