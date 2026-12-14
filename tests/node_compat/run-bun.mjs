@@ -1,10 +1,12 @@
 
 const filename = resolve(process.argv[2]);
 const fixtureRoot = pathToFileURL(resolve('bun') + sep).href;
+const fixtureNodeRoot = pathToFileURL(resolve('node') + sep).href;
 registerHooks({
   load(url, context, nextLoad) {
     const result = nextLoad(url, context);
-    if (result.format !== 'module' || !url.startsWith(fixtureRoot)) return result;
+    if (result.format !== 'module' ||
+        !(url.startsWith(fixtureRoot) || url.startsWith(fixtureNodeRoot))) return result;
     return {
       ...result,
       source: result.source.replace(
