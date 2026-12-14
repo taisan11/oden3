@@ -145,7 +145,7 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(File::create(&stderr).unwrap());
-    if runner == "node-win32" {
+    if cfg!(windows) {
         for name in [
             "COMPUTERNAME",
             "ComSpec",

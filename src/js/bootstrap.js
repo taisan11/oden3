@@ -842,7 +842,7 @@
   }
 
   function moduleURL(name) {
-    return path.isAbsolute(name) ? host('url', 1, name, false) : name;
+    return path.isAbsolute(name) ? host('url', 1, name, false, process.platform === 'win32', name) : name;
   }
   function moduleFilename(name) {
     if (!name.startsWith('file:')) return name;
