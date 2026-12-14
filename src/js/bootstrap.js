@@ -1557,7 +1557,7 @@
         if (!isTypeScript(name)) return isModule(name);
         const format = host('resolveModule', 'format', name);
         if (moduleHooks.length) {
-          const descriptor = moduleSource(name, 'import', format, {});
+          const descriptor = moduleSource(name, format === 'module' ? 'import' : 'require', format, {});
           if (descriptor.format === 'module') {
             hookedEntryModule = { name, descriptor };
             return true;

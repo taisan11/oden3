@@ -6872,6 +6872,33 @@ fn synchronous_load_hooks_run_before_typescript_entry_stripping() {
 }
 
 #[test]
+fn synchronous_load_hooks_get_typescript_entry_conditions() {
+    let f = Fixture::new();
+    f.write("package.json", r#"{"type":"commonjs"}"#);
+    f.write("hook.cjs", r#"
+        const assert = require('node:assert/strict');
+        require('node:module').registerHooks({
+            load(url, context, nextLoad) {
+                if (url.endsWith('/entry.cts') || url.endsWith('/entry.ts')) {
+                    assert.ok(context.conditions.includes('require'));
+                    assert.ok(!context.conditions.includes('import'));
+                } else if (url.endsWith('/entry.mts')) {
+                    assert.ok(context.conditions.includes('import'));
+                    assert.ok(!context.conditions.includes('require'));
+                }
+                return nextLoad(url, context);
+            },
+        });
+    "#);
+    for entry in ["entry.cts", "entry.ts", "entry.mts"] {
+        f.write(entry, "const value: number = 42; console.log(value);");
+        let output = f.run(&["--require", "./hook.cjs", entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "42\n");
+    }
+}
+
+#[test]
 fn esm_named_imports_follow_commonjs_reexports() {
     let f = Fixture::new();
     f.write("entry.cjs", "module.exports = require('./middle.cjs');");
