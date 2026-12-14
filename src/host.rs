@@ -96,6 +96,7 @@ fn invoke<'s>(
         "http2" => return crate::builtins::http2::dispatch(scope, args),
         "net" => return crate::builtins::net::dispatch(scope, args),
         "path" => return crate::builtins::path::dispatch(scope, args),
+        "processIo" => return crate::builtins::process_io::dispatch(scope, args),
         "querystring" => return crate::builtins::querystring::dispatch(scope, args),
         "resolveModule" => return crate::builtins::resolver::dispatch(scope, args),
         "serve" => return crate::builtins::serve::dispatch(scope, args),
@@ -723,8 +724,26 @@ fn invoke<'s>(
                 .collect();
             v8::Array::new_with_elements(scope, &entries).into()
         }
+        "timeZone" => {
+            // SAFETY: Node mutates TZ the same way; ICU rereads it during redetection.
+            if value.is_undefined() {
+                unsafe { std::env::remove_var("TZ") };
+            } else {
+                let zone = string(scope, value)?;
+                unsafe { std::env::set_var("TZ", zone) };
+            }
+            scope.date_time_configuration_change_notification(v8::TimeZoneDetection::Redetect);
+            v8::undefined(scope).into()
+        }
         "stdout" | "stderr" => {
             let bytes = bytes(scope, value)?;
+            let runtime = scope.get_slot::<Runtime>()?;
+            if op == "stdout"
+                && let Some(control) = runtime.worker_control.as_ref()
+                && control.write_stdout(&bytes)
+            {
+                return Some(v8::Boolean::new(scope, true).into());
+            }
             let result = if op == "stdout" {
                 let mut output = io::stdout().lock();
                 output.write_all(&bytes).and_then(|()| output.flush())
