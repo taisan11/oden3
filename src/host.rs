@@ -345,7 +345,68 @@ fn invoke<'s>(
                         _ => "EINVAL",
                     }
                 }
-                #[cfg(not(unix))]
+                #[cfg(windows)]
+                {
+                    let pid = value.int32_value(scope)?;
+                    if signal > 31.0 {
+                        "EINVAL"
+                    } else if pid <= 0 {
+                        "ESRCH"
+                    } else {
+                        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+                        const PROCESS_TERMINATE: u32 = 0x0001;
+                        const STILL_ACTIVE: u32 = 259;
+                        unsafe extern "system" {
+                            fn OpenProcess(
+                                access: u32,
+                                inherit: i32,
+                                pid: u32,
+                            ) -> *mut std::ffi::c_void;
+                            fn GetExitCodeProcess(
+                                process: *mut std::ffi::c_void,
+                                code: *mut u32,
+                            ) -> i32;
+                            fn TerminateProcess(
+                                process: *mut std::ffi::c_void,
+                                exit_code: u32,
+                            ) -> i32;
+                            fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+                        }
+                        let sig = signal as i32;
+                        let access = if sig == 0 {
+                            PROCESS_QUERY_LIMITED_INFORMATION
+                        } else {
+                            PROCESS_TERMINATE
+                        };
+                        let handle = unsafe { OpenProcess(access, 0, pid as u32) };
+                        if handle.is_null() {
+                            match io::Error::last_os_error().raw_os_error() {
+                                Some(5) => "EPERM",
+                                _ => "ESRCH",
+                            }
+                        } else if sig == 0 {
+                            let mut exit_code = 0u32;
+                            let ok = unsafe { GetExitCodeProcess(handle, &mut exit_code) } != 0;
+                            unsafe { CloseHandle(handle) };
+                            if ok && exit_code == STILL_ACTIVE {
+                                return Some(v8::undefined(scope).into());
+                            }
+                            "ESRCH"
+                        } else {
+                            let ok = unsafe { TerminateProcess(handle, 1) } != 0;
+                            let err = io::Error::last_os_error();
+                            unsafe { CloseHandle(handle) };
+                            if ok {
+                                return Some(v8::undefined(scope).into());
+                            }
+                            match err.raw_os_error() {
+                                Some(5) => "EPERM",
+                                _ => "ESRCH",
+                            }
+                        }
+                    }
+                }
+                #[cfg(not(any(unix, windows)))]
                 if signal > 31.0 { "EINVAL" } else { "ENOSYS" }
             };
             js_string(scope, code)
@@ -453,12 +514,55 @@ fn invoke<'s>(
             v8::undefined(scope).into()
         }
         "ppid" => {
-            let status = fs::read_to_string("/proc/self/status").ok();
-            match status
-                .as_deref()
-                .and_then(|status| status.lines().find_map(|line| line.strip_prefix("PPid:")))
-                .and_then(|pid| pid.trim().parse::<u32>().ok())
-            {
+            #[cfg(windows)]
+            let ppid = {
+                #[repr(C)]
+                struct ProcessBasicInformation {
+                    exit_status: isize,
+                    peb_base_address: *mut std::ffi::c_void,
+                    affinity_mask: usize,
+                    base_priority: isize,
+                    unique_process_id: usize,
+                    inherited_from_unique_process_id: usize,
+                }
+                #[link(name = "ntdll")]
+                unsafe extern "system" {
+                    fn NtQueryInformationProcess(
+                        handle: *mut std::ffi::c_void,
+                        info_class: u32,
+                        info: *mut std::ffi::c_void,
+                        length: u32,
+                        return_length: *mut u32,
+                    ) -> i32;
+                }
+                unsafe extern "system" {
+                    fn GetCurrentProcess() -> *mut std::ffi::c_void;
+                }
+                let mut info = std::mem::MaybeUninit::<ProcessBasicInformation>::zeroed();
+                let status = unsafe {
+                    NtQueryInformationProcess(
+                        GetCurrentProcess(),
+                        0,
+                        info.as_mut_ptr().cast(),
+                        std::mem::size_of::<ProcessBasicInformation>() as u32,
+                        std::ptr::null_mut(),
+                    )
+                };
+                if status == 0 {
+                    Some(unsafe { info.assume_init() }.inherited_from_unique_process_id as u32)
+                } else {
+                    None
+                }
+            };
+            #[cfg(not(windows))]
+            let ppid = {
+                let status = fs::read_to_string("/proc/self/status").ok();
+                status
+                    .as_deref()
+                    .and_then(|status| status.lines().find_map(|line| line.strip_prefix("PPid:")))
+                    .and_then(|pid| pid.trim().parse::<u32>().ok())
+            };
+            match ppid {
                 Some(pid) => v8::Integer::new_from_unsigned(scope, pid).into(),
                 None => v8::undefined(scope).into(),
             }
@@ -594,7 +698,21 @@ fn invoke<'s>(
                     previous
                 }
             };
-            #[cfg(not(unix))]
+            #[cfg(windows)]
+            let previous = {
+                if value.is_undefined() {
+                    scope.get_slot::<Runtime>()?.umask
+                } else {
+                    unsafe extern "C" {
+                        fn _umask(pmode: i32) -> i32;
+                    }
+                    let mask = (value.uint32_value(scope)? & 0o600) as i32;
+                    let previous = unsafe { _umask(mask) } as u32;
+                    scope.get_slot_mut::<Runtime>()?.umask = mask as u32;
+                    previous
+                }
+            };
+            #[cfg(not(any(unix, windows)))]
             let previous = 0;
             v8::Number::new(scope, f64::from(previous)).into()
         }
@@ -1052,6 +1170,17 @@ fn process_error_code(error: &io::Error) -> &'static str {
 }
 
 fn process_error_reason(error: &io::Error) -> String {
+    #[cfg(windows)]
+    {
+        match error.kind() {
+            io::ErrorKind::NotFound => return "no such file or directory".to_owned(),
+            io::ErrorKind::PermissionDenied => return "permission denied".to_owned(),
+            io::ErrorKind::NotADirectory => return "not a directory".to_owned(),
+            io::ErrorKind::AlreadyExists => return "file already exists".to_owned(),
+            io::ErrorKind::IsADirectory => return "illegal operation on a directory".to_owned(),
+            _ => {}
+        }
+    }
     let text = error.to_string();
     text.split(" (os error ").next().unwrap_or(&text).to_owned()
 }

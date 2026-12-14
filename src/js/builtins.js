@@ -2557,6 +2557,15 @@
   const platform = host('platform');
   const pendingDeprecation = execArgv.includes('--pending-deprecation');
   let warnedEnvCoercion = false;
+  const caseInsensitiveEnv = platform === 'win32';
+  function envKey(object, key) {
+    if (!caseInsensitiveEnv || typeof key !== 'string' || Object.hasOwn(object, key)) return key;
+    const upper = key.toUpperCase();
+    for (const existing of Object.keys(object)) {
+      if (existing.toUpperCase() === upper) return existing;
+    }
+    return key;
+  }
   function setEnvironmentValue(object, key, value) {
     if (typeof key === 'symbol' || typeof value === 'symbol') {
       throw new TypeError('Cannot convert a Symbol value to a string');
@@ -2570,17 +2579,31 @@
     value = String(value).split('\0', 1)[0];
     key = key.split('\0', 1)[0];
     if (key && !key.includes('=')) {
+      key = envKey(object, key);
       Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
-      if (key === 'TZ' && mainThread) host('timeZone', value);
+      if ((caseInsensitiveEnv ? key.toUpperCase() === 'TZ' : key === 'TZ') && mainThread) {
+        host('timeZone', value);
+      }
     }
     return true;
   }
   const env = new Proxy(Object.fromEntries(host('env')), {
+    get(object, key, receiver) {
+      return Reflect.get(object, envKey(object, key), receiver);
+    },
+    has(object, key) {
+      return Reflect.has(object, envKey(object, key));
+    },
+    getOwnPropertyDescriptor(object, key) {
+      return Reflect.getOwnPropertyDescriptor(object, envKey(object, key));
+    },
     set(object, key, value) {
       return setEnvironmentValue(object, key, value);
     },
     deleteProperty(object, key) {
-      if (key === 'TZ' && Object.hasOwn(object, key) && mainThread) host('timeZone');
+      key = envKey(object, key);
+      if ((caseInsensitiveEnv ? typeof key === 'string' && key.toUpperCase() === 'TZ' : key === 'TZ') &&
+          Object.hasOwn(object, key) && mainThread) host('timeZone');
       return delete object[key];
     },
     defineProperty(object, key, descriptor) {

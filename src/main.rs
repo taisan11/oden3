@@ -223,6 +223,8 @@ pub(crate) struct Runtime {
     pub(crate) worker_control: Option<std::sync::Arc<builtins::worker_threads::WorkerControl>>,
     #[cfg(unix)]
     umask: libc::mode_t,
+    #[cfg(windows)]
+    umask: u32,
 }
 
 struct UnhandledRejection {
@@ -253,6 +255,15 @@ pub(crate) fn run_isolate(
         let mask = libc::umask(0);
         libc::umask(mask);
         mask
+    };
+    #[cfg(windows)]
+    let umask = unsafe {
+        unsafe extern "C" {
+            fn _umask(pmode: i32) -> i32;
+        }
+        let mask = _umask(0);
+        _umask(mask);
+        mask as u32
     };
     let mut engine = deno_core::JsRuntime::new(Default::default());
     let context = engine.main_context();
@@ -322,7 +333,7 @@ pub(crate) fn run_isolate(
         thread_id,
         worker_exit_code: None,
         worker_control: worker_control.clone(),
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         umask,
     });
 

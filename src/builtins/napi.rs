@@ -370,7 +370,19 @@ fn load(path: &str) -> Result<Register, String> {
     REGISTRATION.with(|slot| slot.set(Some(None)));
     let library = unsafe { libloading::Library::new(path) };
     let registered = REGISTRATION.with(|slot| slot.replace(None).flatten());
-    let library = library.map_err(|error| error.to_string())?;
+    let library = library.map_err(|error| {
+        #[cfg(windows)]
+        {
+            let reason = std::error::Error::source(&error)
+                .map(|source| source.to_string())
+                .unwrap_or_else(|| error.to_string());
+            format!("{reason}\n{path}")
+        }
+        #[cfg(not(windows))]
+        {
+            error.to_string()
+        }
+    })?;
     let register = registered.or_else(|| unsafe {
         library
             .get::<Register>(b"napi_register_module_v1\0")
