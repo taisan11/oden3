@@ -2767,7 +2767,7 @@
       return Object.setPrototypeOf(new EventEmitter(), process.prototype);
     }
     Object.setPrototypeOf(process.prototype, EventEmitter.prototype);
-    return new process();
+    return Object.defineProperty(new process(), Symbol.toStringTag, { value: 'process', writable: true });
   }
   const mainThread = host('workerThreads', 'isMainThread');
   const signals = Object.fromEntries(host('signals'));

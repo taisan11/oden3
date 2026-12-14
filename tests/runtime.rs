@@ -6859,6 +6859,21 @@ fn esm_dynamic_imports_and_shared_cache() {
 }
 
 #[test]
+fn global_and_process_have_node_type_tags() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        for (const [value, tag] of [[globalThis, 'global'], [process, 'process']]) {
+          assert.strictEqual(Object.prototype.toString.call(value), '[object ' + tag + ']');
+          const fake = Object.assign(Object.create(Object.getPrototypeOf(value)), value);
+          assert.notDeepEqual(fake, value);
+          assert.notDeepStrictEqual(fake, value);
+        }
+        "#,
+    );
+}
+
+#[test]
 fn esm_json_attributes_and_module_urls() {
     let f = Fixture::new();
     f.write("value.json", r#"{"answer":42}"#);

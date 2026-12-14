@@ -38,7 +38,6 @@ bun-esm	bun/util/test-util-types.test.js	missing-api	Missing isEventTarget
 bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
 bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	util.promisify > promisify.custom > double promisify
 bun-esm	bun/util/util.test.js	missing-api	util.isArray is not a function
-node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep.js	behavior-mismatch	not ok - GH-14441. Circular structures should be consistent
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
 node	node/parallel/test-assert.js	behavior-mismatch	not ok - Test assertion messages

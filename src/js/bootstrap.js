@@ -280,6 +280,7 @@
   }
   const { EventTarget, ErrorEvent, PromiseRejectionEvent } = web.globals;
   Object.setPrototypeOf(globalThis, EventTarget.prototype);
+  Object.defineProperty(globalThis, Symbol.toStringTag, { value: 'global', configurable: true });
   const navigatorToken = Symbol();
   class Navigator {
     constructor(token) { if (token !== navigatorToken) throw new TypeError('Illegal constructor'); }
