@@ -12,6 +12,86 @@ static NEXT_THREAD_ID: AtomicU32 = AtomicU32::new(1);
 
 type Chunks = tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>;
 
+enum ErrorCode {
+    Text(String),
+    Number(f64),
+}
+
+pub(crate) struct WorkerError {
+    kind: String,
+    name: Option<String>,
+    message: String,
+    code: Option<ErrorCode>,
+    stack: Option<String>,
+}
+
+impl WorkerError {
+    pub(crate) fn capture(
+        scope: &mut PinScope<'_, '_>,
+        error: Local<Value>,
+        stack: String,
+    ) -> Self {
+        let mut payload = Self::from_message(stack.clone());
+        if !error.is_native_error() {
+            return payload;
+        }
+        let Ok(object) = Local::<v8::Object>::try_from(error) else {
+            return payload;
+        };
+        v8::tc_scope!(let scope, scope);
+        payload.kind = object.get_constructor_name().to_rust_string_lossy(scope);
+        let mut read_text = |key| {
+            let key = js_string(scope, key);
+            Local::<v8::String>::try_from(object.get(scope, key)?)
+                .ok()
+                .map(|value| value.to_rust_string_lossy(scope))
+        };
+        payload.name = read_text("name");
+        payload.message = read_text("message").unwrap_or_default();
+        let code_key = js_string(scope, "code");
+        if let Some(code) = object.get(scope, code_key) {
+            payload.code = if let Ok(code) = Local::<v8::String>::try_from(code) {
+                Some(ErrorCode::Text(code.to_rust_string_lossy(scope)))
+            } else {
+                Local::<v8::Number>::try_from(code)
+                    .ok()
+                    .map(|code| ErrorCode::Number(code.value()))
+            };
+        }
+        payload.stack = Some(stack);
+        payload
+    }
+
+    pub(crate) fn from_message(message: String) -> Self {
+        Self {
+            kind: "Error".into(),
+            name: None,
+            message,
+            code: None,
+            stack: None,
+        }
+    }
+
+    fn into_value<'s>(self, scope: &mut PinScope<'s, '_>) -> Local<'s, Value> {
+        let kind = js_string(scope, &self.kind);
+        let message = js_string(scope, &self.message);
+        let name = match self.name {
+            Some(name) => js_string(scope, &name),
+            None => v8::undefined(scope).into(),
+        };
+        let code = match self.code {
+            Some(ErrorCode::Text(code)) => js_string(scope, &code),
+            Some(ErrorCode::Number(code)) => v8::Number::new(scope, code).into(),
+            None => v8::undefined(scope).into(),
+        };
+        let stack = match self.stack {
+            Some(stack) => js_string(scope, &stack),
+            None => v8::undefined(scope).into(),
+        };
+        v8::Array::new_with_elements(scope, &[kind, name, message, code, stack]).into()
+    }
+}
+
 fn eval_as_module(exec_argv: &[String]) -> bool {
     let mut input_type = None;
     let mut args = exec_argv.iter().map(String::as_str);
@@ -213,16 +293,19 @@ pub fn dispatch<'s>(
                         stdout_control.stdout.lock().unwrap().take();
                         let _ = tx.send(result);
                     });
-                    let result = rx
-                        .await
-                        .unwrap_or((1, Some("Worker thread panicked".into())));
+                    let result = rx.await.unwrap_or_else(|_| {
+                        (
+                            1,
+                            Some(WorkerError::from_message("Worker thread panicked".into())),
+                        )
+                    });
                     controls.lock().unwrap().remove(&thread_id);
                     result
                 },
                 |scope, (code, error)| {
                     let code_val: Local<Value> = v8::Integer::new(scope, i32::from(code)).into();
                     let err_val: Local<Value> = match error {
-                        Some(msg) => js_string(scope, &msg),
+                        Some(error) => error.into_value(scope),
                         None => v8::null(scope).into(),
                     };
                     Some(Ok(v8::Array::new_with_elements(

@@ -278,7 +278,7 @@ pub(crate) fn run_isolate(
     is_main_thread: bool,
     thread_id: u32,
     worker_control: Option<std::sync::Arc<builtins::worker_threads::WorkerControl>>,
-) -> (u8, Option<String>) {
+) -> (u8, Option<builtins::worker_threads::WorkerError>) {
     #[cfg(unix)]
     let umask = unsafe {
         let mask = libc::umask(0);
@@ -315,7 +315,10 @@ pub(crate) fn run_isolate(
         Err(error) => {
             let msg = error.to_string();
             eprintln!("oden3: {msg}");
-            return (1, Some(msg));
+            return (
+                1,
+                Some(builtins::worker_threads::WorkerError::from_message(msg)),
+            );
         }
     };
     let handle = io.handle();
@@ -378,17 +381,18 @@ pub(crate) fn run_isolate(
             {
                 eprintln!("{}:{line}", file.to_rust_string_lossy(scope));
             }
-            let err_msg = scope.exception().map(|error| {
+            let worker_error = scope.exception().and_then(|error| {
                 let text = format_error(scope, error);
                 eprintln!("{text}");
-                text
+                (!is_main_thread)
+                    .then(|| builtins::worker_threads::WorkerError::capture(scope, error, text))
             });
             if scope.get_slot::<Runtime>().is_some_and(|runtime| {
                 runtime.is_main_thread && runtime.abort_on_uncaught_exception
             }) {
                 abort_uncaught();
             }
-            (1, err_msg)
+            (1, worker_error)
         }
     }
 }

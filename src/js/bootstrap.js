@@ -583,6 +583,7 @@
   {
     const EventEmitter = builtins.events;
     const { MessageChannel, MessagePort } = web.messagingClasses;
+    const workerErrorTypes = { __proto__: null, Error, EvalError, RangeError, ReferenceError, SyntaxError, TypeError, URIError };
     class Worker extends EventEmitter {
       constructor(filename, options = {}) {
         super();
@@ -601,9 +602,13 @@
           });
           pump();
         }
-        this._exitPromise = done.then(([exitCode, errorMessage]) => {
-          if (errorMessage != null) {
-            const err = new Error(errorMessage);
+        this._exitPromise = done.then(([exitCode, error]) => {
+          if (error != null) {
+            const [kind, name, message, code, stack] = error;
+            const err = new (workerErrorTypes[kind] ?? Error)(message);
+            if (name !== undefined && name !== err.name) err.name = name;
+            if (code !== undefined) err.code = code;
+            if (stack !== undefined) err.stack = stack;
             if (this.listenerCount('error') > 0) this.emit('error', err);
           }
           this.emit('exit', exitCode);
