@@ -6878,6 +6878,7 @@ fn synchronous_module_hooks_chain_and_load_sources() {
 #[test]
 fn synchronous_load_hooks_run_before_typescript_entry_stripping() {
     let f = Fixture::new();
+    f.write("package.json", r#"{"type":"module"}"#);
     f.write("hook.cjs", r#"
         const { registerHooks } = require('node:module');
         registerHooks({
@@ -6896,6 +6897,32 @@ fn synchronous_load_hooks_run_before_typescript_entry_stripping() {
         assert!(output.status.success(), "{}", stderr(&output));
         assert_eq!(stdout(&output), format!("load {format}\nhooked\n"));
     }
+}
+
+#[test]
+fn synchronous_load_hooks_reload_ambiguous_typescript_es_module_entries() {
+    let f = Fixture::new();
+    f.write("entry.ts", "export const value: number = 42;");
+    f.write("hook.cjs", r#"
+        require('node:module').registerHooks({
+            load(url, context, nextLoad) {
+                if (!url.endsWith('/entry.ts')) return nextLoad(url, context);
+                if (context.conditions.includes('require')) {
+                    console.log('require load');
+                    return nextLoad(url, context);
+                }
+                if (!context.conditions.includes('import')) throw Error('missing import condition');
+                return {
+                    format: 'module',
+                    source: 'console.log("import load")',
+                    shortCircuit: true,
+                };
+            },
+        });
+    "#);
+    let output = f.run(&["--require", "./hook.cjs", "entry.ts"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "require load\nimport load\n");
 }
 
 #[test]

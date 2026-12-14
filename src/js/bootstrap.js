@@ -1564,7 +1564,7 @@
         if (moduleHooks.length) {
           const descriptor = moduleSource(name, format === 'module' ? 'import' : 'require', format, {});
           if (descriptor.format === 'module') {
-            hookedEntryModule = { name, descriptor };
+            if (format !== undefined) hookedEntryModule = { name, descriptor };
             return true;
           }
           preparsedCommonJS.set(name, descriptor);
