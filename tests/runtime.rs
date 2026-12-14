@@ -8485,6 +8485,11 @@ fn buffer_inspect_and_assert_compatibility() {
         const coercedMap = new Map([['1', 0], ['01', 0]]);
         assert.deepEqual(looseMap, coercedMap);
         assert.deepEqual(coercedMap, looseMap);
+        const sharedKey = { k: 0 };
+        assert.deepEqual(
+          new Map([[sharedKey, 0], [{ k: '' }, 0]]),
+          new Map([[{ k: '0' }, 0], [sharedKey, 0]]),
+        );
         assert.notDeepEqual(new Set([false, '']), new Set([0, '0']));
         assert.notDeepEqual(
           new Map([[false, 0], ['', 0]]),

@@ -2189,12 +2189,26 @@
           ? compare(item[0], other[0]) && compare(item[1], other[1]) : compare(item, other);
         if (loose) {
           const exact = new Set();
-          const expected = [...b].filter((item) => {
+          const expected = [];
+          for (const item of b) {
             const key = map ? item[0] : item;
-            if (!a.has(key) || (map && !compare(a.get(key), item[1]))) return true;
-            exact.add(key);
-            return false;
-          });
+            if (map && key !== null && typeof key === 'object') {
+              expected.push(item);
+              continue;
+            }
+            if (a.has(key) && (!map || compare(a.get(key), item[1]))) {
+              exact.add(key);
+              continue;
+            }
+            if (map) {
+              if (key == null) {
+                const alternate = key === null ? undefined : null;
+                if (!a.has(alternate) || b.has(alternate) || !compare(a.get(alternate), item[1])) return false;
+              } else if (typeof key === 'symbol' || Number.isNaN(key) ||
+                  (typeof key === 'string' && Number.isNaN(+key))) return false;
+            }
+            expected.push(item);
+          }
           const unmatched = [...a].filter((item) => !exact.has(map ? item[0] : item));
           if (!matchLooseEntries(unmatched, expected, matches)) return false;
         } else {
