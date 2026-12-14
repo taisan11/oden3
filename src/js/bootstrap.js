@@ -1009,7 +1009,243 @@
   function wrap(script) {
     return moduleBuiltin.wrapper[0] + script + moduleBuiltin.wrapper[1];
   }
+
+  const base64Digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function decodeMapping(segment) {
+    const values = [];
+    let value = 0, factor = 1;
+    for (const character of segment) {
+      const digit = base64Digits.indexOf(character);
+      if (digit < 0) return [];
+      value += (digit & 31) * factor;
+      if (!Number.isSafeInteger(value)) return [];
+      if (digit & 32) {
+        factor *= 32;
+      } else {
+        values.push(Math.floor(value / 2) * (value % 2 ? -1 : 1));
+        value = 0;
+        factor = 1;
+      }
+    }
+    return factor === 1 ? values : [];
+  }
+
+  function parseMappings(entries, map, line = 0, column = 0) {
+    if (Array.isArray(map.sections)) {
+      for (const { offset, map: section } of map.sections) {
+        parseMappings(entries, section, line + offset.line, offset.column + (offset.line === 0 ? column : 0));
+      }
+      return;
+    }
+    let source = 0, originalLine = 0, originalColumn = 0, name = 0;
+    for (const mappings of map.mappings.split(';')) {
+      for (const segment of mappings.split(',')) {
+        const values = decodeMapping(segment);
+        if (values.length !== 1 && values.length !== 4 && values.length !== 5) continue;
+        column += values[0];
+        if (values.length === 1) {
+          entries.push([line, column]);
+        } else {
+          source += values[1];
+          originalLine += values[2];
+          originalColumn += values[3];
+          if (values.length === 5) name += values[4];
+          entries.push([line, column, map.sources[source], originalLine, originalColumn,
+            values.length === 5 ? map.names?.[name] : undefined]);
+        }
+      }
+      line++;
+      column = 0;
+    }
+  }
+
+  class SourceMap {
+    #payload;
+    #lineLengths;
+    #entries = [];
+    constructor(payload, { lineLengths } = {}) {
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw sourceMapArgumentError('payload', 'object', payload);
+      }
+      this.#payload = structuredClone(payload);
+      this.#lineLengths = Array.isArray(lineLengths) && lineLengths.length ? lineLengths.slice() : undefined;
+      parseMappings(this.#entries, this.#payload);
+      this.#entries.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    }
+    get payload() { return structuredClone(this.#payload); }
+    get lineLengths() { return this.#lineLengths?.slice(); }
+    findEntry(lineOffset, columnOffset) {
+      let low = 0, high = this.#entries.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const [line, column] = this.#entries[middle];
+        if (line < lineOffset || (line === lineOffset && column <= columnOffset)) low = middle + 1;
+        else high = middle;
+      }
+      if (!low) return {};
+      const [generatedLine, generatedColumn, originalSource, originalLine, originalColumn, name] = this.#entries[low - 1];
+      return { generatedLine, generatedColumn, originalSource, originalLine, originalColumn, name };
+    }
+    findOrigin(lineNumber, columnNumber) {
+      const entry = this.findEntry(lineNumber - 1, columnNumber - 1);
+      if (entry.originalSource === undefined) return {};
+      return {
+        name: entry.name, fileName: entry.originalSource,
+        lineNumber: entry.originalLine + lineNumber - entry.generatedLine,
+        columnNumber: entry.originalColumn + columnNumber - entry.generatedColumn,
+      };
+    }
+  }
+
+  const sourceMaps = new Map();
+  const sourceMapAliases = new Map();
+  const generatedSourceMaps = new Map();
+  let sourceMapsSupport;
+  function sourceMapArgumentError(name, type, value) {
+    const error = invalidArgumentValue(name, 'of type ' + type, value);
+    return Object.defineProperty(error, 'toString', {
+      value() { return `${this.name} [${this.code}]: ${this.message}`; },
+      writable: true, configurable: true,
+    });
+  }
+  function setSourceMapsSupport(enabled, options = { __proto__: null }) {
+    if (typeof enabled !== 'boolean') throw sourceMapArgumentError('enabled', 'boolean', enabled);
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw sourceMapArgumentError('options', 'object', options);
+    }
+    const { nodeModules = false, generatedCode = false } = options;
+    for (const [name, value] of [['nodeModules', nodeModules], ['generatedCode', generatedCode]]) {
+      if (typeof value !== 'boolean') throw sourceMapArgumentError('options.' + name, 'boolean', value);
+    }
+    sourceMapsSupport = Object.freeze({ __proto__: null, enabled, nodeModules, generatedCode });
+    if (enabled && Error.prepareStackTrace === undefined) Error.prepareStackTrace = prepareMappedStack;
+    else if (!enabled && Error.prepareStackTrace === prepareMappedStack) delete Error.prepareStackTrace;
+  }
+  function getSourceMapsSupport() { return sourceMapsSupport; }
+  const inNodeModules = (name) => /(?:^|[/\\])node_modules[/\\]/.test(name);
+  function sourceMapKey(name) {
+    if (!path.isAbsolute(name) && /^[a-z][a-z\d+.-]*:/i.test(name)) {
+      return new builtins.url.URL(name).href;
+    }
+    return moduleURL(path.resolve(name));
+  }
+
+  function cacheCompiledSourceMap(filename, source, compiled, generated = false) {
+    if (sourceMapsSupport.enabled && (!generated || sourceMapsSupport.generatedCode)) {
+      const directives = host('sourceMapDirectives', compiled);
+      if (directives) cacheSourceMap(filename, source, directives[0], directives[1], generated);
+    }
+  }
+  function cacheSourceMap(filename, source, reference, sourceURL, generated = false) {
+    if (!sourceMapsSupport.enabled || typeof reference !== 'string' ||
+        (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return;
+    try {
+      const alias = typeof sourceURL === 'string' && sourceURL !== filename ? sourceMapKey(sourceURL) : undefined;
+      if (generated && !alias) return;
+      const file = generated ? alias : sourceMapKey(filename);
+      const url = new builtins.url.URL(reference, file);
+      const inline = url.protocol === 'data:';
+      let text;
+      if (inline) {
+        const comma = reference.indexOf(',');
+        if (comma < 0 || !/^data:application\/json(?:;|$)/i.test(reference.slice(0, comma))) return;
+        text = decodeURIComponent(reference.slice(comma + 1));
+        if (/;base64$/i.test(reference.slice(0, comma))) text = Buffer.from(text, 'base64').toString();
+      } else {
+        if (url.protocol !== 'file:') return;
+        text = readText(moduleFilename(url.href));
+      }
+      const payload = JSON.parse(text.replace(/^\uFEFF/, ''));
+      const base = inline ? file : url;
+      function resolveSources(map) {
+        if (Array.isArray(map.sections)) {
+          for (const section of map.sections) resolveSources(section.map);
+        } else {
+          const root = map.sourceRoot ? new builtins.url.URL(map.sourceRoot.replace(/\/?$/, '/'), base) : base;
+          map.sources = map.sources.map((source) => new builtins.url.URL(source, root).href);
+          map.sourceRoot = '';
+        }
+      }
+      resolveSources(payload);
+      const lineLengths = source.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.length);
+      const map = new SourceMap(payload, { lineLengths });
+      if (generated) {
+        generatedSourceMaps.set(file, map);
+      } else {
+        sourceMaps.set(file, map);
+        if (alias) sourceMapAliases.set(alias, map);
+      }
+    } catch {}
+  }
+  function findSourceMap(filename) {
+    return lookupSourceMap(filename);
+  }
+  function lookupSourceMap(filename, generatedOnly = false) {
+    if (typeof filename !== 'string' || filename.startsWith('node:') ||
+        (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return undefined;
+    try {
+      const key = sourceMapKey(filename);
+      if (generatedOnly) return generatedSourceMaps.get(key);
+      return sourceMaps.get(key) ?? sourceMapAliases.get(key) ?? generatedSourceMaps.get(key);
+    } catch { return undefined; }
+  }
+  function prepareMappedStack(error, sites) {
+    return [String(error), ...sites.map((site) => {
+      const raw = String(site);
+      const filename = site.getScriptNameOrSourceURL();
+      const line = site.getLineNumber(), column = site.getColumnNumber();
+      const scriptFile = site.getFileName();
+      const evalMap = (scriptFile === '[eval]' || site.isEval()) ? lookupSourceMap(filename, true) : undefined;
+      const map = evalMap ?? findSourceMap(scriptFile) ?? findSourceMap(filename);
+      const entry = map?.findEntry(line - 1, column - 1);
+      if (entry?.originalSource === undefined) return '    at ' + raw;
+      const file = entry.originalSource.startsWith('file:') ? moduleFilename(entry.originalSource) : entry.originalSource;
+      return '    at ' + raw.replace(`${filename}:${line}:${column}`,
+        `${file}:${entry.originalLine + 1}:${entry.originalColumn + 1}`);
+    })].join('\n');
+  }
+  const enableSourceMaps = execArgv.lastIndexOf('--enable-source-maps') > execArgv.lastIndexOf('--no-enable-source-maps');
+  setSourceMapsSupport(enableSourceMaps, enableSourceMaps ? { nodeModules: true, generatedCode: true } : undefined);
+  Object.defineProperty(process, 'sourceMapsEnabled', {
+    get: () => sourceMapsSupport.enabled, enumerable: true, configurable: true,
+  });
+  process.setSourceMapsEnabled = function setSourceMapsEnabled(enabled) {
+    setSourceMapsSupport(enabled, { nodeModules: enabled, generatedCode: enabled });
+  };
+
+  let stripTypeScriptWarned = false;
+  function stripTypeScriptTypes(code, options = {}) {
+    validateRequest(code, 'code');
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw moduleError('ERR_INVALID_ARG_TYPE', 'The "options" argument must be of type object', TypeError);
+    }
+    const { mode = 'strip', sourceMap = false, sourceUrl } = options;
+    if (mode !== 'strip' && mode !== 'transform') {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.mode" property must be "strip" or "transform"', TypeError);
+    }
+    if (typeof sourceMap !== 'boolean') {
+      throw moduleError('ERR_INVALID_ARG_TYPE', 'The "options.sourceMap" property must be of type boolean', TypeError);
+    }
+    if (sourceUrl !== undefined) validateRequest(sourceUrl, 'options.sourceUrl');
+    if (sourceMap && mode === 'strip') {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.sourceMap" property requires transform mode', TypeError);
+    }
+    if (!stripTypeScriptWarned) {
+      stripTypeScriptWarned = true;
+      process.emitWarning('stripTypeScriptTypes is an experimental feature and might change at any time', 'ExperimentalWarning');
+    }
+    const [result, map] = host('stripTypeScript', code, sourceUrl, mode === 'transform', sourceMap);
+    if (map !== undefined) {
+      const { version, names, mappings } = JSON.parse(map);
+      const sourceMap = { version, sources: [sourceUrl ?? ''], names, mappings };
+      return result + '\n\n//# sourceMappingURL=data:application/json;base64,' +
+        Buffer.from(JSON.stringify(sourceMap)).toString('base64');
+    }
+    return sourceUrl ? result + '\n\n//# sourceURL=' + sourceUrl : result;
+  }
+  const moduleBuiltin = {
     createRequire, isBuiltin, registerHooks, stripTypeScriptTypes, wrap, wrapper,
+    SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport,
     runMain(filename = argv[1]) { return load(filename, null); },
     _nodeModulePaths: nodeModulePaths,
     _resolveLookupPaths: (request, parent) => lookupPaths(request, parent?.path),

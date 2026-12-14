@@ -378,11 +378,11 @@ bun-esm	bun/url/url-parse-query.test.js
 bun-esm	bun/url/url-pathtofileurl.test.js
 bun-esm	bun/url/url-revokeobjecturl.test.js
 bun-esm	bun/assert/assert-promise.test.ts
+bun-esm	bun/assert/assert.spec.ts
 bun-esm	bun/buffer-resolveObjectURL.test.ts
 bun-esm	bun/fs/promises.test.js
 bun-esm	bun/path/basename.test.js
 bun-esm	bun/path/extname.test.js
 bun-esm	bun/path/matches-glob.test.ts
 bun-esm	bun/timers.promises/timers.promises.test.ts
-bun-esm	bun/util/custom-inspect.test.js
 bun-esm	bun/util/parse_args/parse-args.test.mjs
