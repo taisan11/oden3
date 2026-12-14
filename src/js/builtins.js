@@ -1618,6 +1618,15 @@
   }
   function inspectAdapter(op, item, limit, options, depth) {
     const { showHidden, getters, numericSeparator, customInspect } = options;
+    const date = types.isDate(item);
+    const regexp = types.isRegExp(item);
+    const nativeLabel = () => {
+      const constructor = inspectConstructor(item);
+      const name = date ? 'Date' : 'RegExp';
+      const value = date ? (Number.isNaN(Date.prototype.getTime.call(item)) ?
+        'Invalid Date' : Date.prototype.toISOString.call(item)) : RegExp.prototype.toString.call(item);
+      return constructor && constructor !== name ? constructor + ' ' + value : value;
+    };
     const functionLabel = () => {
       const async = types.isAsyncFunction(item);
       const generator = types.isGeneratorFunction(item);
@@ -1646,8 +1655,7 @@
           !Object.keys(item).some((key) => !['name', 'message', 'stack'].includes(key))) {
         return errorLabel();
       }
-      if (item instanceof RegExp) return String(item);
-      if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
+      if ((date || regexp) && !showHidden && !Object.keys(item).length) return nativeLabel();
       return;
     }
     if (op === 1) {
@@ -1777,7 +1785,8 @@
         typedArray ? (isBuffer ? 'Buffer(' + size + ') [Uint8Array]' : typedArray + '(' + size + ')') + ' [' :
         array ? (constructor && constructor !== 'Array' ? constructor + '(' + item.length + ') ' : '') + '[' :
         map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
-        error ? errorLabel() + ' {' : typeof item === 'function' ? functionLabel() + ' {' :
+        error ? errorLabel() + ' {' : date || regexp ? nativeLabel() + ' {' :
+        typeof item === 'function' ? functionLabel() + ' {' :
         constructor ? constructor + ' {' : '{', buffer ? 62 : array || typedArray ? 93 : 125, error];
   }
   function inspect(value, options = {}) {
@@ -2334,7 +2343,9 @@
       const bothReferences = referenceValue(actual) && referenceValue(expected);
       const header = message ?? (operator === 'strictEqual' && bothReferences ?
         'Expected "actual" to be reference-equal to "expected":' : comparisonHeaders[operator]);
-      if (a === b && bothReferences) return 'Values have same structure but are not reference-equal:\n\n' + a + '\n';
+      if (a === b && bothReferences && message == null) {
+        return 'Values have same structure but are not reference-equal:\n\n' + a + '\n';
+      }
       const shortLength = (value, text) => text.length - (typeof value === 'string' ? 2 : 0);
       if (!bothReferences && !a.includes('\n') && !b.includes('\n') &&
           shortLength(actual, a) + shortLength(expected, b) <= 12 && (actual !== 0 || expected !== 0)) {
@@ -2384,7 +2395,10 @@
     for (let end = text.indexOf(')', opening + 1), attempts = 0;
       end !== -1 && attempts < 32; end = text.indexOf(')', end + 1), attempts++) {
       const expression = text.slice(0, end + 1);
-      if (host('isExpression', '(' + expression + ')')) return expression;
+      if (host('isExpression', '(' + expression + ')')) {
+        return expression.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,
+          (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'));
+      }
     }
   }
   function checkOk(caller, count, value, message) {
@@ -2415,27 +2429,61 @@
     if (!deepCompare(a, b, 'partial')) assertion(a, b, 'partialDeepStrictEqual', message);
   };
   function matchesErrorText(expected, error) {
-    if (expected.test(String(error))) return true;
-    return error instanceof Error && typeof error.code === 'string' &&
-      expected.test(error.name + ' [' + error.code + ']: ' + error.message);
+    if (RegExp.prototype.test.call(expected, String(error))) return true;
+    return types.isNativeError(error) && typeof error.code === 'string' &&
+      RegExp.prototype.test.call(expected, error.name + ' [' + error.code + ']: ' + error.message);
   }
-  function throws(fn, expected, message) {
-    if (typeof fn !== 'function') throw new TypeError('Expected a function');
-    if (typeof expected === 'string') [message, expected] = [expected, undefined];
+  const noException = Symbol('no exception');
+  function thrownValue(fn) {
+    if (typeof fn !== 'function') throw invalidArgumentValue('fn', 'of type function', fn);
     try {
       fn();
     } catch (error) {
-      if (expected == null) return;
-      if (expected instanceof RegExp && matchesErrorText(expected, error)) return;
-      if (typeof expected === 'function') {
-        if ((expected.prototype && error instanceof expected) ||
-            (!(expected === Error || expected.prototype instanceof Error) && expected(error) === true)) return;
-      }
-      if (typeof expected === 'object' && !(expected instanceof RegExp) && error != null &&
-          Object.keys(expected).every((key) => matchesKey(error, expected, key))) return;
-      assertion(error, expected, 'throws', message);
+      return error;
     }
-    throw missingError('exception', 'throws', expected, message, throws);
+    return noException;
+  }
+  function throws(fn, expected, message) {
+    const actual = thrownValue(fn);
+    if (typeof expected === 'string' && message === undefined) [message, expected] = [expected, undefined];
+    if (expected != null && !referenceValue(expected)) {
+      throw invalidArgumentValue('error', 'of type function or an instance of Error, RegExp, or Object', expected);
+    }
+    if (actual === noException) throw missingError('exception', 'throws', expected, message, throws);
+    const { matched, validation, result } = rejectionMatch(actual, expected);
+    if (matched) return;
+    const generated = message == null;
+    if (generated) {
+      if (types.isRegExp(expected)) {
+        message = 'The input did not match the regular expression ' + expected +
+          '. Input:\n\n' + inspect(String(actual)) + '\n';
+      } else if (validation) {
+        message = validationMessage(actual, expected, result);
+      } else if (typeof expected === 'function') {
+        const native = types.isNativeError(actual);
+        const name = native ? actual.constructor?.name || actual.name : inspect(actual, { depth: -1 });
+        message = 'The error is expected to be an instance of "' + expected.name + '". Received ' +
+          (native && name === expected.name ? 'an error with identical name but a different prototype.' : '"' + name + '"') +
+          (native && actual.message ? '\n\nError message:\n\n' + actual.message : '');
+      } else {
+        message = assertionMessage(actual, expected, 'deepStrictEqual');
+      }
+    }
+    const error = new AssertionError({ actual, expected, operator: 'throws', message, stackStartFn: throws });
+    error.generatedMessage = generated;
+    throw error;
+  }
+  function doesNotThrow(fn, expected, message) {
+    const actual = thrownValue(fn);
+    if (typeof expected === 'string' && message === undefined) [message, expected] = [expected, undefined];
+    if (expected != null && typeof expected !== 'function' && !types.isRegExp(expected)) {
+      throw invalidArgumentValue('expected', 'of type function or an instance of RegExp', expected);
+    }
+    if (actual === noException) return;
+    if (!rejectionMatch(actual, expected).matched) throw actual;
+    throw new AssertionError({ actual, expected, operator: 'doesNotThrow', stackStartFn: doesNotThrow,
+      message: 'Got unwanted exception' + (message ? ': ' + message : '.') +
+        '\nActual message: "' + actual?.message + '"' });
   }
   function missingError(what, operator, expected, message, caller) {
     const error = new AssertionError({ expected, operator,
@@ -2469,7 +2517,7 @@
   }
   function rejectionMatch(actual, expected) {
     if (expected == null) return { matched: true };
-    if (expected instanceof RegExp) return { matched: matchesErrorText(expected, actual) };
+    if (types.isRegExp(expected)) return { matched: matchesErrorText(expected, actual) };
     if (typeof expected === 'function') {
       if (expected.prototype && actual instanceof expected) return { matched: true };
       if (expected === Error || Error.isPrototypeOf(expected)) return { matched: false };
@@ -2478,13 +2526,18 @@
     }
     if (typeof expected !== 'object') throw invalidArgumentValue('error', 'an object or function', expected);
     const keys = Object.keys(expected);
-    if (expected instanceof Error) keys.push('name', 'message');
+    if (types.isNativeError(expected)) keys.push('name', 'message');
     if (keys.length === 0 && actual !== null && typeof actual === 'object') {
       throw Object.assign(new TypeError("The argument 'error' may not be an empty object. Received " + inspect(expected)),
         { code: 'ERR_INVALID_ARG_VALUE' });
     }
     return { matched: actual !== null && typeof actual === 'object' &&
       keys.every((key) => key in actual && matchesKey(actual, expected, key)) };
+  }
+  function validationMessage(actual, expected, result) {
+    return 'The ' + (expected.name ? '"' + expected.name + '" ' : '') +
+      'validation function is expected to return "true". Received ' + inspect(result) +
+      (types.isNativeError(actual) ? '\n\nCaught error:\n\n' + actual : '');
   }
   async function rejects(promiseFn, expected, message) {
     const { actual } = await promiseRejection(promiseFn);
@@ -2494,9 +2547,7 @@
     if (matched) return;
     const generated = message == null;
     if (generated && validation) {
-      message = 'The ' + (expected.name ? '"' + expected.name + '" ' : '') +
-        'validation function is expected to return "true". Received ' + inspect(result) +
-        (actual instanceof Error ? '\n\nCaught error:\n\n' + actual : '');
+      message = validationMessage(actual, expected, result);
     }
     const error = new AssertionError({ actual, expected, operator: 'rejects', message });
     error.generatedMessage = generated;
@@ -2596,7 +2647,7 @@
   }
   const assert = Object.assign(ok, {
     ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, deepEqual, notDeepEqual,
-    partialDeepStrictEqual, throws,
+    partialDeepStrictEqual, throws, doesNotThrow,
     rejects, doesNotReject, ifError, CallTracker,
     equal(a, b, message) { if (a != b) assertion(a, b, '==', message); },
     notEqual(a, b, message) { if (a == b) assertion(a, b, '!=', message); },

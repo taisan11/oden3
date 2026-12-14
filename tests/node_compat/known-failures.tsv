@@ -40,10 +40,9 @@ bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import 
 bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	util.promisify > promisify.custom > double promisify
 bun-esm	bun/util/util.test.js	missing-api	util.isArray is not a function
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
-node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
+node	node/parallel/test-assert-deep.js	behavior-mismatch	not ok - GH-14441. Circular structures should be consistent
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
-node	node/parallel/test-assert-partial-deep-equal.js	missing-api	TypeError: vm.runInNewContext is not a constructor
-node	node/parallel/test-assert.js	behavior-mismatch	not ok - assert.throws()
+node	node/parallel/test-assert.js	behavior-mismatch	not ok - Test assertion messages
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-constructor-deprecation-error.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	'oden3: No such file or directory (os error 2)'
@@ -82,7 +81,7 @@ node	node/parallel/test-timers-reset-process-domain-on-throw.js	behavior-mismatc
 node	node/parallel/test-url-format.js	behavior-mismatch	AssertionError: wonky format
 node	node/parallel/test-url-is-url-internal.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/url' from
 node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is not a function
-node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.parse is not a function
+node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	TypeError: url.parse is not a function
 node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
 node	node/parallel/test-util-inspect-namespace.js	missing-api	TypeError: SourceTextModule is not a constructor

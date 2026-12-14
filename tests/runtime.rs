@@ -8859,6 +8859,27 @@ fn assert_accepts_native_errors_from_a_vm_context() {
 }
 
 #[test]
+fn assert_matches_exception_types_and_reports_mismatches() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert');
+      const error = new TypeError('wrong type');
+      const throwError = () => { throw error; };
+      assert.throws(() => assert.throws(throwError, RangeError), {
+        operator: 'throws',
+        message: 'The error is expected to be an instance of "RangeError". Received "TypeError"\n\nError message:\n\nwrong type',
+        generatedMessage: true
+      });
+      assert.throws(() => assert.doesNotThrow(throwError, TypeError), {
+        operator: 'doesNotThrow',
+        message: 'Got unwanted exception.\nActual message: "wrong type"'
+      });
+      assert.throws(() => assert.doesNotThrow(throwError, RangeError), thrown => thrown === error);
+    "#,
+    );
+}
+
+#[test]
 fn buffer_inspect_and_assert_compatibility() {
     let f = Fixture::new();
     let output = f.check(r#"
