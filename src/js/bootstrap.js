@@ -919,7 +919,12 @@
     });
     const { source } = result;
     const text = source == null || typeof source === 'string' ? source : new TextDecoder().decode(source);
-    return { format: result.format ?? format ??
+    const kind = result.format ?? format;
+    if (kind === 'commonjs-typescript' || kind === 'module-typescript') {
+      return { format: kind === 'commonjs-typescript' ? 'commonjs' : 'module',
+        source: stripModuleTypes(text, moduleFilename(name)) };
+    }
+    return { format: kind ??
       (typeof text === 'string' && host('detectModule', name, text) ? 'module' : 'commonjs'), source: text };
   }
   function validateImport(format, attributes) {

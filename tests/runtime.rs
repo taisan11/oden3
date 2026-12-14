@@ -6899,6 +6899,31 @@ fn synchronous_load_hooks_get_typescript_entry_conditions() {
 }
 
 #[test]
+fn synchronous_load_hooks_can_return_typescript_sources() {
+    let f = Fixture::new();
+    f.write("hook.cjs", r#"
+        require('node:module').registerHooks({
+            load(url, context, nextLoad) {
+                const format = url.endsWith('/entry.cts') ? 'commonjs-typescript' :
+                    url.endsWith('/entry.mts') ? 'module-typescript' : undefined;
+                if (format === undefined) return nextLoad(url, context);
+                return {
+                    format,
+                    source: 'const value: number = 42; console.log(value);',
+                    shortCircuit: true,
+                };
+            },
+        });
+    "#);
+    for entry in ["entry.cts", "entry.mts"] {
+        f.write(entry, "throw Error('original source ran');");
+        let output = f.run(&["--require", "./hook.cjs", entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), "42\n");
+    }
+}
+
+#[test]
 fn esm_named_imports_follow_commonjs_reexports() {
     let f = Fixture::new();
     f.write("entry.cjs", "module.exports = require('./middle.cjs');");
