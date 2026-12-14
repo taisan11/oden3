@@ -5973,6 +5973,28 @@ fn module_source_maps() {
         "{}",
         stdout(&output)
     );
+    f.write("cli-eval.map", &map.replace("original.ts", "cli-eval.ts"));
+    let eval_with_preload = r#"
+        const assert = require('node:assert/strict');
+        const stack = new Error('eval').stack;
+        const preloadStack = require('./entry.cjs').stack;
+        const map = require('node:module').findSourceMap(require.resolve('./entry.cjs'));
+        assert.ok(stack.includes('cli-eval.ts:10:3'), stack);
+        assert.ok(preloadStack.includes('original.ts:10:3'), preloadStack);
+        assert.ok(map.payload.sources[0].endsWith('/original.ts'));
+        //# sourceURL=./entry.cjs
+        //# sourceMappingURL=cli-eval.map
+    "#;
+    for flag in ["-e", "-pe"] {
+        let output = f.run(&[
+            "--enable-source-maps",
+            "-r",
+            "./entry.cjs",
+            flag,
+            eval_with_preload,
+        ]);
+        assert!(output.status.success(), "{flag}: {}", stderr(&output));
+    }
 }
 
 #[test]

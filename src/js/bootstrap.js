@@ -1082,6 +1082,7 @@
 
   const sourceMaps = new Map();
   const sourceMapAliases = new Map();
+  const generatedSourceMaps = new Map();
   let sourceMapsSupport;
   function sourceMapArgumentError(name, type, value) {
     const error = invalidArgumentValue(name, 'of type ' + type, value);
@@ -1151,16 +1152,24 @@
       resolveSources(payload);
       const lineLengths = source.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.length);
       const map = new SourceMap(payload, { lineLengths });
-      if (!generated) sourceMaps.set(file, map);
-      if (alias) sourceMapAliases.set(alias, map);
+      if (generated) {
+        generatedSourceMaps.set(file, map);
+      } else {
+        sourceMaps.set(file, map);
+        if (alias) sourceMapAliases.set(alias, map);
+      }
     } catch {}
   }
   function findSourceMap(filename) {
+    return lookupSourceMap(filename);
+  }
+  function lookupSourceMap(filename, generatedOnly = false) {
     if (typeof filename !== 'string' || filename.startsWith('node:') ||
         (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return undefined;
     try {
       const key = sourceMapKey(filename);
-      return sourceMaps.get(key) ?? sourceMapAliases.get(key);
+      if (generatedOnly) return generatedSourceMaps.get(key);
+      return sourceMaps.get(key) ?? sourceMapAliases.get(key) ?? generatedSourceMaps.get(key);
     } catch { return undefined; }
   }
   function prepareMappedStack(error, sites) {
@@ -1168,7 +1177,9 @@
       const raw = String(site);
       const filename = site.getScriptNameOrSourceURL();
       const line = site.getLineNumber(), column = site.getColumnNumber();
-      const map = findSourceMap(site.getFileName()) ?? findSourceMap(filename);
+      const scriptFile = site.getFileName();
+      const evalMap = (scriptFile === '[eval]' || site.isEval()) ? lookupSourceMap(filename, true) : undefined;
+      const map = evalMap ?? findSourceMap(scriptFile) ?? findSourceMap(filename);
       const entry = map?.findEntry(line - 1, column - 1);
       if (entry?.originalSource === undefined) return '    at ' + raw;
       const file = entry.originalSource.startsWith('file:') ? moduleFilename(entry.originalSource) : entry.originalSource;
