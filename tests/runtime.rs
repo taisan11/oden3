@@ -5162,6 +5162,31 @@ fn worker_entry_does_not_dispatch_test_cli() {
 }
 
 #[test]
+fn eval_workers_honor_input_type() {
+    let fixture = Fixture::new();
+    let output = fixture.run(&[
+        "--input-type=module",
+        "-e",
+        r#"
+        import { Worker } from 'node:worker_threads';
+        const sources = [
+          ["import { parentPort } from 'node:worker_threads'; parentPort.postMessage(42);", {}],
+          ["require('node:worker_threads').parentPort.postMessage(43);",
+            { execArgv: ['--input-type', 'commonjs'] }],
+        ];
+        for (const [source, options] of sources) {
+          const value = await new Promise((resolve, reject) => {
+            new Worker(source, { eval: true, ...options }).on('message', resolve).on('error', reject);
+          });
+          console.log(value);
+        }
+        "#,
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "42\n43\n");
+}
+
+#[test]
 fn worker_exec_argv_can_disable_inherited_preloads() {
     let f = Fixture::new();
     f.write(

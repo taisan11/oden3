@@ -12,6 +12,35 @@ static NEXT_THREAD_ID: AtomicU32 = AtomicU32::new(1);
 
 type Chunks = tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>;
 
+fn eval_as_module(exec_argv: &[String]) -> bool {
+    let mut input_type = None;
+    let mut args = exec_argv.iter().map(String::as_str);
+    while let Some(arg) = args.next() {
+        match arg {
+            "--input-type" => input_type = args.next(),
+            "-e"
+            | "--eval"
+            | "-pe"
+            | "-r"
+            | "--require"
+            | "--env-file"
+            | "--env-file-if-exists"
+            | "--title"
+            | "--redirect-warnings"
+            | "--max-old-space-size"
+            | "--max-semi-space-size" => {
+                args.next();
+            }
+            _ => {
+                if let Some(value) = arg.strip_prefix("--input-type=") {
+                    input_type = Some(value);
+                }
+            }
+        }
+    }
+    input_type == Some("module")
+}
+
 pub struct WorkerControl {
     terminated: AtomicBool,
     handle: Mutex<Option<v8::IsolateHandle>>,
@@ -134,7 +163,12 @@ pub fn dispatch<'s>(
                 .unwrap_or_default();
 
             let (argv, eval_code) = if is_eval {
-                (vec![exec_path], Some(crate::Eval::CommonJs(source)))
+                let eval = if eval_as_module(&exec_argv) {
+                    crate::Eval::Module(source)
+                } else {
+                    crate::Eval::CommonJs(source)
+                };
+                (vec![exec_path], Some(eval))
             } else {
                 let path = std::path::absolute(&source)
                     .and_then(|p| crate::canonical_path(&p))
