@@ -9163,6 +9163,112 @@ fn dgram_receives_ipv4_multicast_on_the_loopback_interface() {
 }
 
 #[test]
+fn dns_hostname_resolution() {
+    let f = Fixture::new();
+    let output = f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const dgram = require('node:dgram');
+        const dns = require('node:dns').promises;
+        const net = require('node:net');
+        const { once } = require('node:events');
+
+        (async () => {
+          const timeout = setTimeout(() => { throw new Error('DNS test timed out'); }, 5000);
+          assert.deepEqual(await dns.lookup('127.0.0.1', { all: true, family: 6 }),
+                           [{ address: '127.0.0.1', family: 4 }]);
+          for (const hostname of ['127.1', '127.0.1', '0177.0.0.01', '0x7f000001', '2130706433']) {
+            assert.deepEqual(await dns.lookup(hostname, { all: true }),
+                             [{ address: '127.0.0.1', family: 4 }]);
+          }
+          await assert.rejects(dns.lookup('127.1', { family: 6 }), { code: 'ENOTFOUND' });
+          const loopbacks = await dns.lookup('localhost', { all: true, order: 'ipv4first' });
+          assert.deepEqual(loopbacks[0], { address: '127.0.0.1', family: 4 });
+          assert.deepEqual(await dns.lookup('localhost', { family: 4 }), loopbacks[0]);
+          await assert.rejects(dns.lookup('does-not-exist.invalid.'), {
+            code: 'ENOTFOUND', syscall: 'getaddrinfo', hostname: 'does-not-exist.invalid.',
+          });
+
+          const fixture = dgram.createSocket('udp4');
+          fixture.on('message', (query, peer) => {
+            let questionEnd = 12;
+            while (query[questionEnd]) questionEnd += 1 + query[questionEnd];
+            questionEnd += 5;
+            const header = Buffer.from(query.subarray(0, 12));
+            header.writeUInt16BE(0x8180, 2);
+            header.writeUInt16BE(1, 6);
+            header.writeUInt16BE(0, 10);
+            const type = query.readUInt16BE(questionEnd - 4);
+            const data = type === 12 ? Buffer.from('\x07fixture\x04test\0', 'ascii')
+                                     : Buffer.from([192, 0, 2, 42]);
+            const answer = Buffer.from([0xc0, 12, 0, type, 0, 1, 0, 0, 0, 30, 0, data.length]);
+            fixture.send(Buffer.concat([header, query.subarray(12, questionEnd), answer, data]),
+                         peer.port, peer.address);
+          });
+          fixture.bind(0, '127.0.0.1');
+          await once(fixture, 'listening');
+          const resolver = new dns.Resolver();
+          resolver.setServers([`127.0.0.1:${fixture.address().port}`]);
+          assert.deepEqual(await resolver.resolve4('fixture.test', { ttl: true }),
+                           [{ address: '192.0.2.42', ttl: 30 }]);
+          assert.deepEqual(await resolver.reverse('127.0.0.1'), ['fixture.test']);
+          const silent = dgram.createSocket('udp4');
+          silent.bind(0, '127.0.0.1');
+          await once(silent, 'listening');
+          resolver.setServers([
+            `127.0.0.1:${silent.address().port}`,
+            `127.0.0.1:${fixture.address().port}`,
+          ]);
+          assert.deepEqual(await resolver.resolve4('fixture.test'), ['192.0.2.42']);
+          silent.close();
+          fixture.close();
+
+          const tcp = net.createServer(socket => socket.end());
+          tcp.listen(0, 'localhost');
+          await once(tcp, 'listening');
+          const socket = net.connect({ host: 'localhost', port: tcp.address().port });
+          await once(socket, 'connect');
+          socket.destroy();
+          tcp.close();
+
+          let port;
+          const server = Oden.serve({
+            hostname: 'localhost', port: 0, onListen: (info) => { port = info.port; },
+            fetch: () => new Response('ok'),
+          });
+          assert.equal(await (await fetch(`http://localhost:${port}/`)).text(), 'ok');
+          server.shutdown();
+          clearTimeout(timeout);
+          console.log('DNS hostname resolution');
+        })().catch(err => { process.nextTick(() => { throw err; }); });
+        "#,
+    );
+    assert_eq!(stdout(&output).trim(), "DNS hostname resolution");
+}
+
+#[test]
+#[cfg(windows)]
+fn dns_lookup_without_system_root() {
+    let output = Command::new(env!("CARGO_BIN_EXE_oden3"))
+        .env_remove("SystemRoot")
+        .args([
+            "-e",
+            r#"
+            const timeout = setTimeout(() => { throw new Error('DNS lookup did not settle'); }, 5000);
+            require('node:dns').lookup('localhost', (err, address) => {
+              clearTimeout(timeout);
+              if (err) throw err;
+              console.log(address);
+            });
+            "#,
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(matches!(stdout(&output).trim(), "127.0.0.1" | "::1"));
+}
+
+#[test]
 fn network_dns_dgram_ipc_and_tls_basics() {
     let f = Fixture::new();
     f.write(
