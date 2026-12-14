@@ -5895,6 +5895,7 @@ fn typescript_modules_and_type_stripping() {
         r#"
       const assert = require('node:assert/strict');
       const { stripTypeScriptTypes } = require('node:module');
+      assert.equal(process.features.typescript, 'strip');
       assert.equal(require('./cjs.cts').result, 42);
       assert.equal(require('./ambiguous.ts'), 42);
       assert.equal(require('./esm.mts').result, 42);
