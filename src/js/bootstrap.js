@@ -531,7 +531,9 @@
       constructor(filename, options = {}) {
         super();
         const isEval = Boolean(options && options.eval);
-        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval);
+        const execArgv = options?.execArgv;
+        const inheritExecArgv = !Array.isArray(execArgv) || execArgv.length !== 0;
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, inheritExecArgv);
         this.threadId = threadId;
         this._exitPromise = done.then(([exitCode, errorMessage]) => {
           if (errorMessage != null) {
@@ -643,6 +645,8 @@
   const cache = Object.create(null);
   const preparsedCommonJS = new Map();
   const loadedCommonJSSources = new WeakMap();
+  const preserveSymlinks = execArgv.includes('--preserve-symlinks') ||
+    process.env.NODE_PRESERVE_SYMLINKS === '1';
   let main;
   let globalPaths;
   const readText = (filename) => host('decode', host('read', filename));
@@ -667,10 +671,9 @@
     return host('resolveModule', 'paths', String(dirname));
   }
   function isBuiltin(request) {
-    return typeof request === 'string' &&
-      request !== 'test' &&
-      request !== 'test/reporters' &&
-      Object.hasOwn(builtins, request.startsWith('node:') ? request.slice(5) : request);
+    if (typeof request !== 'string') return false;
+    if (request.startsWith('node:')) return Object.hasOwn(builtins, request.slice(5));
+    return request !== 'test' && request !== 'test/reporters' && Object.hasOwn(builtins, request);
   }
 
   function lookupPaths(request, dirname) {
@@ -678,12 +681,12 @@
     if (typeof request === 'string' && host('resolveModule', 'relative', request)) return [dirname || '.'];
     return dirname ? [...nodeModulePaths(dirname), ...globalPaths] : globalPaths.slice();
   }
-  function validateRequest(request) {
+  function validateRequest(request, argument = 'request') {
     if (typeof request === 'string') return;
     const received = request == null ? String(request) :
       typeof request === 'object' ? 'an instance of ' + (request.constructor?.name || 'Object') :
       'type ' + typeof request + ' (' + builtins.util.inspect(request) + ')';
-    throw Object.assign(new TypeError('The "request" argument must be of type string. Received ' + received),
+    throw Object.assign(new TypeError(`The "${argument}" argument must be of type string. Received ` + received),
       { code: 'ERR_INVALID_ARG_TYPE' });
   }
   function resolve(request, dirname, conditions) {
@@ -704,8 +707,8 @@
     return resolveFile('require', request, dirname, globalPaths, undefined, conditions);
   }
 
-  function resolveFile(mode, request, from, roots, ErrorType, conditions) {
-    const result = host('resolveModule', mode, request, from, roots, conditions);
+  function resolveFile(mode, request, from, roots, ErrorType, conditions, explicitPaths = false) {
+    const result = host('resolveModule', mode, request, from, roots, conditions, preserveSymlinks, explicitPaths);
     if (Array.isArray(result)) throw moduleError(result[0], result[1], ErrorType);
     return result;
   }
@@ -792,17 +795,22 @@
     return { id: moduleIdentity(result.url), format: result.format, attributes: result.importAttributes ?? attributes };
   }
   function resolveWithPaths(request, dir, paths, conditions) {
-    if (!Array.isArray(paths) || isBuiltin(request) || request.startsWith('node:')) return resolve(request, dir, conditions);
+    if (!request || paths === undefined || isBuiltin(request) || request.startsWith('node:')) {
+      return resolve(request, dir, conditions);
+    }
+    if (!Array.isArray(paths)) {
+      throw moduleError('ERR_INVALID_ARG_VALUE', 'The "options.paths" option must be an array', TypeError);
+    }
+    for (let i = 0; i < paths.length; i++) validateRequest(paths[i], `options.paths[${i}]`);
     if (path.isAbsolute(request)) return resolve(request, dir, conditions);
-    const roots = paths.flatMap(directory => nodeModulePaths(directory));
     if (host('resolveModule', 'relative', request)) {
       for (const directory of paths) {
-        try { return resolveFile('require', request, path.resolve(directory), []); }
+        try { return resolveFile('require', request, path.resolve(directory), [], undefined, conditions); }
         catch (error) { if (error.code !== 'MODULE_NOT_FOUND') throw error; }
       }
-    } else if (roots.length) {
-      // No extra ancestor lookup from the caller's own directory for explicit paths.
-      return resolveFile('require', request, path.resolve(path.sep), roots, undefined, conditions);
+    } else {
+      const roots = [...new Set(paths.flatMap(directory => [...nodeModulePaths(directory), ...globalPaths]))];
+      return resolveFile('require', request, dir, roots, undefined, conditions, true);
     }
     throw moduleError('MODULE_NOT_FOUND', `Cannot find module '${request}' from '${dir}'`);
   }
@@ -839,7 +847,9 @@
     if (format === 'json' && !Object.hasOwn(attributes, 'type')) {
       throw moduleError('ERR_IMPORT_ATTRIBUTE_MISSING', 'JSON modules require an import attribute of "type: json"', TypeError);
     }
-    for (const key of Object.keys(attributes)) {
+    const keys = Object.keys(attributes);
+    for (let i = 0; i < keys.length; i++) {
+      const key = keys[i];
       if (key !== 'type' || attributes[key] !== 'json') {
         throw moduleError('ERR_IMPORT_ATTRIBUTE_UNSUPPORTED',
           `Import attribute "${key}" with value "${attributes[key]}" is not supported`, TypeError);
@@ -855,33 +865,41 @@
 
   function makeRequire(dirname, parent, referrer = parent?.filename ?? path.join(dirname, '__require__.cjs')) {
     const require = (request) => {
+      validateRequest(request, 'id');
       if (preloadRequire && typeof request === 'string') {
         const overrides = preloadRequire(parent?.filename);
         if (overrides && Object.hasOwn(overrides, request)) return overrides[request];
       }
       if (moduleHooks.length) {
-        validateRequest(request);
         const { id, format, attributes } = resolveModule(request, referrer, 'require', {}, dirname);
-        if (Object.hasOwn(cache, id)) return cache[id].exports;
+        if (Object.hasOwn(cache, id) && !id.startsWith('node:')) return cachedExports(id, parent);
         return loadSelected(id, parent, preparsedCommonJS.get(id) ?? moduleSource(id, 'require', format, attributes));
       }
       const id = resolve(request, dirname);
       if (exposeInternals && Object.hasOwn(internalModules, id)) return internalModules[id];
-      if (!path.isAbsolute(id)) return builtins[id.startsWith('node:') ? id.slice(5) : id];
+      if (!path.isAbsolute(id)) {
+        if (id.startsWith('node:')) return builtins[id.slice(5)];
+        return Object.hasOwn(cache, id) ? cachedExports(id, parent) : builtins[id];
+      }
       return load(id, parent, false);
     };
     require.resolve = (request, options) => {
       validateRequest(request);
-      if (!moduleHooks.length) return resolve(request, dirname);
-      const { id } = resolveModule(request, referrer, 'require', {}, dirname, options?.paths);
-      return request.startsWith('node:') ? id : id.replace(/^node:/, '');
+      try {
+        if (!moduleHooks.length) return resolveWithPaths(request, dirname, options?.paths);
+        const { id } = resolveModule(request, referrer, 'require', {}, dirname, options?.paths);
+        return request.startsWith('node:') ? id : id.replace(/^node:/, '');
+      } catch (error) {
+        if (error.code !== 'ERR_UNKNOWN_BUILTIN_MODULE') throw error;
+        throw moduleError('MODULE_NOT_FOUND', `Cannot find module '${request}' from '${dirname}'`);
+      }
     };
     require.resolve.paths = (request) => {
       validateRequest(request);
       return lookupPaths(request, dirname);
     };
     require.cache = cache;
-    require.main = main;
+    Object.defineProperty(require, 'main', { value: main, writable: true, enumerable: true, configurable: true });
     return require;
   }
 
@@ -904,8 +922,14 @@
       'string, or absolute path string. Received ' + builtins.util.inspect(filename)),
       { code: 'ERR_INVALID_ARG_VALUE' });
   }
+  const wrapper = ['(function (exports, require, module, __filename, __dirname) { ', '\n});'];
+  const [wrapperHeader, wrapperFooter] = wrapper;
+  function wrap(script) {
+    return moduleBuiltin.wrapper[0] + script + moduleBuiltin.wrapper[1];
+  }
   const moduleBuiltin = {
-    createRequire, isBuiltin, registerHooks,
+    createRequire, isBuiltin, registerHooks, wrap, wrapper,
+    runMain(filename = argv[1]) { return load(filename, null); },
     _nodeModulePaths: nodeModulePaths,
     _resolveLookupPaths: (request, parent) => lookupPaths(request, parent?.path),
     _stat(filename) {
@@ -913,7 +937,11 @@
       return kind === 0 ? -2 : kind - 1;
     },
     _initPaths() {
-      globalPaths = (process.env.NODE_PATH || '').split(process.platform === 'win32' ? ';' : ':').filter(Boolean);
+      const home = builtins.os.homedir();
+      const prefix = process.platform === 'win32' ? path.dirname(process.execPath) : path.dirname(path.dirname(process.execPath));
+      const nodePath = (process.env.NODE_PATH || '').split(path.delimiter).filter(Boolean);
+      globalPaths = [...nodePath, ...(home ? [path.join(home, '.node_modules'), path.join(home, '.node_libraries')] : []),
+        path.join(prefix, 'lib', 'node')];
       moduleBuiltin.globalPaths = globalPaths.slice();
     },
   };
@@ -933,8 +961,31 @@
     }
   }
 
+  const circularExportsPrototype = new Proxy({}, {
+    get(target, property) {
+      if (property in target) return Reflect.get(target, property);
+      if (property !== '__esModule') {
+        process.emitWarning(`Accessing non-existent property '${String(property)}' of module exports inside circular dependency`);
+      }
+    },
+  });
+  const { isProxy } = builtins.util.types;
+  const circularExports = new WeakMap();
+  function cachedExports(id, parent) {
+    const module = cache[id];
+    if (parent && !parent.children.includes(module)) parent.children.push(module);
+    const exports = module.exports;
+    if (module.loaded === false && exports && typeof exports === 'object' && !isProxy(exports) &&
+        Object.getPrototypeOf(exports) === Object.prototype && Object.isExtensible(exports) &&
+        !exports.__esModule) {
+      Object.setPrototypeOf(exports, circularExportsPrototype);
+      circularExports.set(module, exports);
+    }
+    return exports;
+  }
+
   function load(id, parent, isMain = !parent, descriptor) {
-    if (Object.hasOwn(cache, id)) return cache[id].exports;
+    if (Object.hasOwn(cache, id)) return cachedExports(id, parent);
     descriptor ??= preparsedCommonJS.get(id);
     if (descriptor?.format === 'commonjs') preparsedCommonJS.delete(id);
     const filename = moduleFilename(id);
@@ -953,10 +1004,17 @@
       } else if (descriptor?.format === 'json' || (!descriptor && filename.endsWith('.json'))) {
         module.exports = descriptor ? JSON.parse(descriptor.source.replace(/^\uFEFF/, '')) : parseJSON(filename);
       } else {
-        if (!descriptor && isModule(filename)) throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename);
+        if (!descriptor && isModule(filename)) {
+          throw moduleError('ERR_REQUIRE_ESM', 'Unsupported module type: ' + filename +
+            '. Use dynamic import() which is available in all CommonJS modules.');
+        }
         const source = descriptor ? descriptor.source : readText(filename);
         loadedCommonJSSources.set(module, source);
-        const compiled = host('compile', id, source.replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, ''));
+        const body = source.replace(/^\uFEFF/, '').replace(/^#![^\r\n]*/, '');
+        const compiled = moduleBuiltin.wrap === wrap && moduleBuiltin.wrapper === wrapper &&
+          wrapper[0] === wrapperHeader && wrapper[1] === wrapperFooter
+          ? host('compile', id, body)
+          : host('compile', id, 'return ' + moduleBuiltin.wrap(body).trimStart())();
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;
@@ -965,6 +1023,12 @@
       delete cache[id];
       if (parent) parent.children.splice(parent.children.indexOf(module), 1);
       throw error;
+    } finally {
+      const exports = circularExports.get(module);
+      if (exports && Object.isExtensible(exports) && Object.getPrototypeOf(exports) === circularExportsPrototype) {
+        Object.setPrototypeOf(exports, Object.prototype);
+      }
+      circularExports.delete(module);
     }
   }
 
@@ -1112,7 +1176,23 @@
         if (typeof setup === 'function') preloadRequire = setup;
         return;
       }
-      case 'entry': return invoke(load, undefined, [argv[1], null]);
+      case 'requirePreloads': {
+        const require = makeRequire(process.cwd(), null);
+        for (let i = 0; i < execArgv.length; i++) {
+          const arg = execArgv[i];
+          if (arg === '-e' || arg === '--eval' || arg === '--max-old-space-size' || arg === '--max-semi-space-size') i++;
+          else if (arg === '-r' || arg === '--require') require(execArgv[++i]);
+          else if (arg.startsWith('--require=')) require(arg.slice('--require='.length));
+        }
+        return;
+      }
+      case 'resolveEntry': {
+        const result = host('resolveModule', 'require', argv[1], process.cwd());
+        if (Array.isArray(result)) throw moduleError(result[0], result[1] + ' [' + result[0] + ']');
+        argv[1] = result;
+        return result;
+      }
+      case 'entry': return invoke(moduleBuiltin.runMain, moduleBuiltin, [argv[1]]);
       case 'eval': {
         const dirname = process.cwd();
         const filename = '[eval]';

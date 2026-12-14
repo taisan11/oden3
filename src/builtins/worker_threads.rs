@@ -74,13 +74,18 @@ pub fn dispatch<'s>(
         "start" => {
             let source = string(scope, args.get(2))?;
             let is_eval = args.get(3).is_true();
+            let inherit_exec_argv = args.get(4).is_true();
             let thread_id = NEXT_THREAD_ID.fetch_add(1, Ordering::Relaxed);
             let (abort_on_uncaught, expose_internals, exec_argv, controls) = {
                 let runtime = scope.get_slot::<Runtime>()?;
                 (
                     runtime.abort_on_uncaught_exception,
                     runtime.expose_internals,
-                    runtime.exec_argv.clone(),
+                    if inherit_exec_argv {
+                        runtime.exec_argv.clone()
+                    } else {
+                        Vec::new()
+                    },
                     runtime.workers.controls.clone(),
                 )
             };

@@ -1,18 +1,18 @@
 'use strict';
 
-const common = require('./node/common');
+const fixture = process.argv[2];
+const common = require('./' + fixture.split('/', 1)[0] + '/common');
 const exit = process.exit;
 const emit = process.emit;
 process.exit = function (code) {
   if (process._exiting) common.verifyCalls();
   exit(code);
 };
-process.emit = function (name, ...values) {
-  const emitted = Reflect.apply(emit, this, [name, ...values]);
+process.emit = function (name) {
+  const emitted = Reflect.apply(emit, this, arguments);
   if (name === 'exit' && process._exiting) common.verifyCalls();
   return emitted;
 };
-const fixture = process.argv[2];
 if (fixture.endsWith('/test-buffer-tostring-4gb.js')) common.skip('requires a buffer over 4 GiB');
 if (fixture.endsWith('/test-assert-checktag.js') && !common.hasCrypto) common.skip('requires crypto');
 if (fixture.endsWith('/test-assert-esm-cjs-message-verify.js')) common.skip('requires --input-type for CommonJS and ESM eval');

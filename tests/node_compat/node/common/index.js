@@ -85,8 +85,9 @@ function invalidArgTypeHelper(value) {
 }
 
 function verifyCalls() {
-  for (const check of immutableChecks) check();
-  for (const { actual, expected, name } of calls) {
+  for (let i = 0; i < immutableChecks.length; i++) immutableChecks[i]();
+  for (let i = 0; i < calls.length; i++) {
+    const { actual, expected, name } = calls[i];
     assert.strictEqual(actual, expected, name + ' called ' + actual + ' times; expected ' + expected);
   }
   if (allowedGlobals.size) {
@@ -122,6 +123,18 @@ function expectWarning(nameOrMap, expected, code) {
   }
 }
 
+function canCreateSymLink() {
+  if (process.platform !== 'win32') return true;
+  try {
+    const output = require('node:child_process').execFileSync(
+      path.join(process.env.SystemRoot, 'System32', 'whoami.exe'), ['/priv'], { timeout: 1000 }
+    );
+    return output.includes('SeCreateSymbolicLinkPrivilege');
+  } catch {
+    return false;
+  }
+}
+
 function skip(reason) { throw new Error('Upstream skipped: ' + reason); }
 
 function platformTimeout(ms) { return ms; }
@@ -140,7 +153,7 @@ function spawnPromisified(...args) {
 const tmpdir = path.resolve(process.cwd(), 'tmp', String(process.pid));
 module.exports = {
   mustCall, mustNotCall, mustSucceed, expectsError, expectWarning, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
-  mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout,
+  mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout, canCreateSymLink,
   printSkipMessage(reason) { console.log('Skipping: ' + reason); },
   spawnPromisified,
   allowGlobals(...values) { for (const value of values) allowedGlobals.add(value); },

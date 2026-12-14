@@ -10,8 +10,38 @@ use std::{
 
 struct Workspace(PathBuf);
 
+const MODULE_FIXTURES: &[&str] = &[
+    "fixtures/GH-7131",
+    "fixtures/cjs-module-wrap.js",
+    "fixtures/cjs-module-wrapper.js",
+    "fixtures/es-module-specifiers",
+    "fixtures/es-modules/noext",
+    "fixtures/es-modules/test-esm-ok.mjs",
+    "fixtures/invalid.json",
+    "fixtures/json-with-directory-name-module",
+    "fixtures/module-loading-error.node",
+    "fixtures/monkey-patch-run-main.js",
+    "fixtures/nested-index",
+    "fixtures/node_modules/bar.js",
+    "fixtures/node_modules/no_index",
+    "fixtures/not-main-module.js",
+    "fixtures/package-main-enoent",
+    "fixtures/packages/is-dir",
+    "fixtures/printA.js",
+    "fixtures/require-bin",
+    "fixtures/resolve-paths",
+    "fixtures/semicolon.js",
+    "fixtures/test-module-loading-globalpaths",
+    "fixtures/throws_error.js",
+];
+
+fn is_module_fixture(fixture: &str) -> bool {
+    fixture.starts_with("node/parallel/test-module-")
+        || fixture.starts_with("node/parallel/test-require-")
+}
+
 impl Workspace {
-    fn new(source: &Path) -> Self {
+    fn new(source: &Path, module_fixture: bool) -> Self {
         let path = std::env::temp_dir().join(format!(
             "oden3-compat-{}-{}",
             std::process::id(),
@@ -27,12 +57,30 @@ impl Workspace {
             if entry.file_name() == "node-main" {
                 continue;
             }
-            let target = workspace.0.join(entry.file_name());
+            let target = if entry.file_name() == "node" && module_fixture {
+                workspace.0.join("test")
+            } else {
+                workspace.0.join(entry.file_name())
+            };
             if entry.file_type().unwrap().is_dir() {
                 fs::create_dir(&target).unwrap();
                 copy_tree(&entry.path(), &target).unwrap();
             } else {
                 fs::copy(entry.path(), target).unwrap();
+            }
+        }
+        if module_fixture {
+            let upstream = source.join("node-main/test");
+            for relative in MODULE_FIXTURES {
+                let from = upstream.join(relative);
+                let to = workspace.0.join("test").join(relative);
+                if from.is_dir() {
+                    fs::create_dir_all(&to).unwrap();
+                    copy_tree(&from, &to).unwrap();
+                } else {
+                    fs::create_dir_all(to.parent().unwrap()).unwrap();
+                    fs::copy(from, to).unwrap();
+                }
             }
         }
         workspace
@@ -90,6 +138,13 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
             }
         }
     }
+    if matches!(
+        fixture,
+        "node/parallel/test-module-symlinked-peer-modules.js"
+            | "node/parallel/test-require-symlink.js"
+    ) {
+        command.arg("--preserve-symlinks");
+    }
     match runner {
         "node" => command.arg("run-node.cjs"),
         "node-internals" => command.arg("--expose-internals").arg("run-node.cjs"),
@@ -111,7 +166,12 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
             }
         }
     }
-    let mut child = command.arg(fixture).spawn().expect("run oden3");
+    let entry = if is_module_fixture(fixture) {
+        fixture.replacen("node/", "test/", 1)
+    } else {
+        fixture.to_owned()
+    };
+    let mut child = command.arg(entry).spawn().expect("run oden3");
     let start = Instant::now();
     loop {
         if let Some(status) = child.try_wait().unwrap() {
@@ -156,7 +216,7 @@ fn upstream_compatibility() {
             assert!(fixtures.insert(fixture), "duplicate fixture: {fixture}");
             assert!(root.join(fixture).is_file(), "missing fixture: {fixture}");
 
-            let workspace = Workspace::new(&root);
+            let workspace = Workspace::new(&root, is_module_fixture(fixture));
             match run(&workspace.0, runner, fixture) {
                 None if !expected_failure => {
                     println!("PASS  {fixture}");
@@ -198,7 +258,7 @@ fn timer_web_platform_tests() {
 fn run_web_platform_tests(group: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
     let wpt = root.join("node-main/test/fixtures/wpt");
-    let workspace = Workspace::new(&root);
+    let workspace = Workspace::new(&root, false);
     fs::copy(
         wpt.join("resources/testharness.js"),
         workspace.0.join("testharness.cjs"),

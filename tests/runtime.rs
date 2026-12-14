@@ -5114,6 +5114,43 @@ fn worker_entry_does_not_dispatch_test_cli() {
 }
 
 #[test]
+fn worker_exec_argv_can_disable_inherited_preloads() {
+    let f = Fixture::new();
+    f.write(
+        "preload.cjs",
+        r#"
+        const { Worker, isMainThread } = require('node:worker_threads');
+        const assert = require('node:assert/strict');
+        globalThis.preloaded = true;
+        if (isMainThread) {
+          const skipped = new Worker(`
+            const assert = require('node:assert/strict');
+            assert.deepStrictEqual(process.execArgv, []);
+            assert.strictEqual(globalThis.preloaded, undefined);
+            console.log('skipped');
+          `, { eval: true, execArgv: [] });
+          const inherited = new Worker(`
+            const assert = require('node:assert/strict');
+            assert.deepStrictEqual(process.execArgv, ['--require', './preload.cjs']);
+            assert.strictEqual(globalThis.preloaded, true);
+            console.log('inherited');
+          `, { eval: true });
+          for (const worker of [skipped, inherited]) {
+            worker.on('error', error => { throw error; });
+            worker.on('exit', code => assert.strictEqual(code, 0));
+          }
+        }
+        "#,
+    );
+    f.write("main.cjs", "");
+    let output = f.run(&["--require", "./preload.cjs", "main.cjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let mut lines: Vec<_> = stdout(&output).lines().collect();
+    lines.sort_unstable();
+    assert_eq!(lines, ["inherited", "skipped"]);
+}
+
+#[test]
 fn node_test_cli_forwards_runtime_flags_to_child_processes() {
     let f = Fixture::new();
     f.write(
@@ -5787,6 +5824,20 @@ fn process_timing_resources_and_uncaught_callbacks() {
       assert(types().includes('Timeout'));
       throw Error('entry');
     "#,
+    );
+}
+
+#[test]
+fn commonjs_wrapper_can_start_with_a_newline() {
+    let f = Fixture::new();
+    f.write("dep.cjs", "module.exports = value;");
+    f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const Module = require('node:module');
+        Module.wrapper[0] = '\n' + Module.wrapper[0] + 'const value = 42;';
+        assert.strictEqual(require('./dep.cjs'), 42);
+        "#,
     );
 }
 
@@ -8166,6 +8217,29 @@ fn wintertc_global_scope_reports_errors_and_rejections() {
     let output = f.run(&["fatal.js"]);
     assert!(!output.status.success());
     assert_eq!(stdout(&output), "continued\n");
+}
+
+#[test]
+fn package_self_resolution_precedes_explicit_require_paths() {
+    let f = Fixture::new();
+    f.write(
+        "package.json",
+        r#"{"name":"self-pkg","exports":"./entry.cjs"}"#,
+    );
+    f.write("entry.cjs", "");
+    f.write("other/node_modules/self-pkg/index.js", "");
+    f.write("other/node_modules/dependency/index.js", "");
+    f.check(
+        r#"
+        const assert = require('node:assert/strict');
+        const path = require('node:path');
+        const explicit = { paths: ['./other'] };
+        assert.strictEqual(require.resolve('self-pkg', explicit), path.join(__dirname, 'entry.cjs'));
+        assert.strictEqual(require.resolve('self-pkg', { paths: [] }), path.join(__dirname, 'entry.cjs'));
+        assert.strictEqual(require.resolve('dependency', explicit),
+                           path.join(__dirname, 'other/node_modules/dependency/index.js'));
+        "#,
+    );
 }
 
 #[test]

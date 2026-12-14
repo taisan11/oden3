@@ -136,10 +136,13 @@ fn load<'s>(
     attributes: Local<'s, v8::Object>,
     from_require: Option<Local<'s, v8::Object>>,
 ) -> Option<Local<'s, v8::Module>> {
-    let import_type = get(scope, attributes, "type")?;
-    let import_type = import_type
-        .is_string()
-        .then(|| import_type.to_rust_string_lossy(scope));
+    let type_key = v8::String::new(scope, "type")?;
+    let import_type = if attributes.has_own_property(scope, type_key.into())? {
+        let value = attributes.get(scope, type_key.into())?;
+        value.is_string().then(|| value.to_rust_string_lossy(scope))
+    } else {
+        None
+    };
     let key = (name.into(), import_type);
     if let Some(cached) = scope.get_slot::<Runtime>()?.modules.cache.get(&key) {
         let module = Local::new(scope, &cached.module);

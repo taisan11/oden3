@@ -49,8 +49,13 @@ fn property<'s>(
     if !value.is_object() {
         return Some(v8::undefined(scope).into());
     }
-    let key = js_string(scope, name);
-    value.to_object(scope)?.get(scope, key)
+    let key = v8::String::new(scope, name)?;
+    let object = value.to_object(scope)?;
+    if object.has_own_property(scope, key.into())? {
+        object.get(scope, key.into())
+    } else {
+        Some(v8::undefined(scope).into())
+    }
 }
 
 fn string(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<String> {
@@ -391,6 +396,11 @@ fn relative(request: &str) -> bool {
         || (cfg!(windows) && (request.starts_with(r".\") || request.starts_with(r"..\")))
 }
 
+fn trailing_directory(request: &str) -> bool {
+    let mut components = request.rsplit(|ch| ch == '/' || (cfg!(windows) && ch == '\\'));
+    matches!(components.next(), Some("" | "." | ".."))
+}
+
 fn package(
     scope: &mut PinScope<'_, '_>,
     request: &str,
@@ -398,6 +408,7 @@ fn package(
     mode: &str,
     conditions: &[String],
     globals: Vec<PathBuf>,
+    explicit_paths: bool,
 ) -> Option<Resolution> {
     let mut split = request.splitn(if request.starts_with('@') { 3 } else { 2 }, '/');
     let first = split.next()?;
@@ -426,7 +437,7 @@ fn package(
             return exports(scope, value, dir, &subpath_key, mode, conditions);
         }
     }
-    for root in module_paths(dir).chain(globals) {
+    for root in module_paths(dir).filter(|_| !explicit_paths).chain(globals) {
         let folder = root.join(&name);
         let pkg = manifest(scope, &folder)?;
         let value = property(scope, pkg, "exports")?;
@@ -434,7 +445,7 @@ fn package(
             return exports(scope, value, &folder, &subpath_key, mode, conditions);
         }
         let found = if mode == "require" {
-            candidate(scope, &root.join(request), request.ends_with('/'))?
+            candidate(scope, &root.join(request), trailing_directory(request))?
         } else if let Some(subpath) = subpath {
             let path = folder.join(subpath.trim_start_matches('/'));
             path.is_file().then_some(path)
@@ -515,7 +526,7 @@ pub fn dispatch<'s>(
         if path.is_absolute() || (relative(&input) && (mode == "require" || input.contains('/'))) {
             let path = absolute(dir, &input);
             Ok(if mode == "require" {
-                candidate(scope, &path, input.ends_with('/'))?
+                candidate(scope, &path, trailing_directory(&input))?
             } else {
                 (path.is_file() && !input.ends_with('/')).then_some(path)
             })
@@ -530,11 +541,22 @@ pub fn dispatch<'s>(
             if input.starts_with('#') {
                 imports(scope, &input, dir, &mode, &conditions)?
             } else {
-                package(scope, &input, dir, &mode, &conditions, globals)?
+                package(
+                    scope,
+                    &input,
+                    dir,
+                    &mode,
+                    &conditions,
+                    globals,
+                    args.get(7).is_true(),
+                )?
             }
         };
     let (code, message) = match resolved {
         Ok(Some(path)) => {
+            if args.get(6).is_true() {
+                return Some(js_string(scope, &path.to_string_lossy()));
+            }
             return match canonical_path(&path) {
                 Ok(path) => Some(js_string(scope, &path.to_string_lossy())),
                 Err(error) => {
