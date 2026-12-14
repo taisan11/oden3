@@ -5170,20 +5170,23 @@ fn eval_workers_honor_input_type() {
         r#"
         import { Worker } from 'node:worker_threads';
         const sources = [
-          ["import { parentPort } from 'node:worker_threads'; parentPort.postMessage(42);", {}],
-          ["require('node:worker_threads').parentPort.postMessage(43);",
+          ["import { isMainThread } from 'node:worker_threads'; console.log(isMainThread);", {}],
+          ["console.log(typeof require);",
             { execArgv: ['--input-type', 'commonjs'] }],
         ];
         for (const [source, options] of sources) {
-          const value = await new Promise((resolve, reject) => {
-            new Worker(source, { eval: true, ...options }).on('message', resolve).on('error', reject);
-          });
-          console.log(value);
+          const worker = new Worker(source, { eval: true, stdout: true, ...options });
+          const exit = new Promise((resolve, reject) => worker.on('exit', resolve).on('error', reject));
+          for await (const chunk of worker.stdout) {
+            process.stdout.write(chunk);
+          }
+          const code = await exit;
+          if (code !== 0) throw new Error('Worker exited with ' + code);
         }
         "#,
     ]);
     assert!(output.status.success(), "{}", stderr(&output));
-    assert_eq!(stdout(&output), "42\n43\n");
+    assert_eq!(stdout(&output), "false\nfunction\n");
 }
 
 #[test]
