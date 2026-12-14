@@ -5,7 +5,7 @@ use crate::{
 };
 use hickory_resolver::{
     Hosts, NameServerPool, PoolContext, TlsConfig, TokioResolver,
-    config::{NameServerConfig, ResolveHosts, ResolverOpts, ServerOrderingStrategy},
+    config::{NameServerConfig, ResolveHosts, ResolverConfig, ResolverOpts},
     net::{
         DnsError as HickoryDnsError, NetError,
         runtime::TokioRuntimeProvider,
@@ -66,17 +66,9 @@ impl Dns {
         let name_servers = servers
             .iter()
             .filter_map(|server| parse_server_addr(server))
-            .map(|addr| {
-                let mut config = NameServerConfig::udp_and_tcp(addr.ip());
-                for connection in &mut config.connections {
-                    connection.port = addr.port();
-                }
-                config
-            });
+            .map(name_server_config);
         let mut options = ResolverOpts::default();
         options.timeout = Duration::from_secs(3);
-        options.num_concurrent_reqs = 1;
-        options.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
         let context = Arc::new(PoolContext::new(options, TlsConfig::new()?));
         let resolver: RecordResolver = name_servers
             .map(|server| {
@@ -94,12 +86,64 @@ impl Dns {
     }
 }
 
+fn name_server_config(addr: SocketAddr) -> NameServerConfig {
+    let mut config = NameServerConfig::udp_and_tcp(addr.ip());
+    for connection in &mut config.connections {
+        connection.port = addr.port();
+    }
+    config
+}
+
+async fn try_servers<S, T>(
+    servers: &[S],
+    mut query: impl AsyncFnMut(&S) -> Result<T, NetError>,
+) -> Result<T, NetError> {
+    let mut last_error = NetError::NoConnections;
+    for server in servers {
+        match query(server).await {
+            Err(err)
+                if err.is_transport_error()
+                    || response_code(&err) == Some(ResponseCode::ServFail) =>
+            {
+                last_error = err;
+            }
+            result => return result,
+        }
+    }
+    Err(last_error)
+}
+
 #[derive(Clone, Default)]
 pub struct Resolver(Arc<OnceLock<ResolverState>>);
 
 struct ResolverState {
     hosts: Arc<Hosts>,
-    resolver: Result<TokioResolver, NetError>,
+    resolvers: Result<Vec<TokioResolver>, NetError>,
+}
+
+fn address_resolvers(
+    config: ResolverConfig,
+    mut options: ResolverOpts,
+    hosts: &Arc<Hosts>,
+) -> Result<Vec<TokioResolver>, NetError> {
+    let (domain, search, servers) = config.into_parts();
+    options.use_hosts_file = ResolveHosts::Never;
+    if servers.len() > 1 {
+        options.attempts = 0;
+    }
+    let build = |servers| {
+        let config = ResolverConfig::from_parts(domain.clone(), search.clone(), servers);
+        let mut resolver =
+            TokioResolver::builder_with_config(config, TokioRuntimeProvider::default())
+                .with_options(options.clone())
+                .build()?;
+        resolver.set_hosts(hosts.clone());
+        Ok(resolver)
+    };
+    if servers.is_empty() {
+        return Ok(vec![build(servers)?]);
+    }
+    servers.into_iter().map(|server| build(vec![server])).collect()
 }
 
 fn system_hosts() -> Hosts {
@@ -159,13 +203,10 @@ impl Resolver {
         let name = Name::from_ascii(&ascii)?;
         let state = self.0.get_or_init(|| {
             let hosts = Arc::new(system_hosts());
-            let resolver = TokioResolver::builder_tokio().and_then(|mut builder| {
-                builder.options_mut().use_hosts_file = ResolveHosts::Never;
-                let mut resolver = builder.build()?;
-                resolver.set_hosts(hosts.clone());
-                Ok(resolver)
-            });
-            ResolverState { hosts, resolver }
+            let resolvers = hickory_resolver::system_conf::read_system_conf()
+                .map_err(NetError::from)
+                .and_then(|(config, options)| address_resolvers(config, options, &hosts));
+            ResolverState { hosts, resolvers }
         });
         let mut result = Vec::new();
         for kind in [RecordType::AAAA, RecordType::A] {
@@ -177,23 +218,24 @@ impl Resolver {
             result.retain(|ip| family == 0 || (family == 4) == ip.is_ipv4());
             return Ok(result);
         }
-        let resolver = state.resolver.as_ref().map_err(Clone::clone)?;
-        match family {
+        let resolvers = state.resolvers.as_ref().map_err(Clone::clone)?;
+        try_servers(resolvers, async |resolver| match family {
             4 | 6 => {
                 let kind = if family == 4 {
                     RecordType::A
                 } else {
                     RecordType::AAAA
                 };
-                let lookup = resolver.lookup(name, kind).await?;
+                let lookup = resolver.lookup(name.clone(), kind).await?;
                 Ok(lookup
                     .answers()
                     .iter()
                     .filter_map(|r| r.data.ip_addr())
                     .collect())
             }
-            _ => Ok(resolver.lookup_ip(name).await?.iter().collect()),
-        }
+            _ => Ok(resolver.lookup_ip(name.clone()).await?.iter().collect()),
+        })
+        .await
     }
 
     pub async fn socket_addrs(&self, hostname: &str, port: u16) -> io::Result<Vec<SocketAddr>> {
@@ -222,6 +264,78 @@ impl reqwest::dns::Resolve for Resolver {
                 Box::new(resolver.socket_addrs(name.as_str(), 0).await?.into_iter());
             Ok(addrs)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hickory_resolver::proto::{
+        op::Message,
+        rr::{Record as DnsRecord, rdata::A},
+    };
+    use tokio::{net::UdpSocket, time::sleep};
+
+    async fn dns_fixture(delay: Duration, ip: Option<Ipv4Addr>) -> SocketAddr {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = socket.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut buf = [0; 512];
+            while let Ok((size, peer)) = socket.recv_from(&mut buf).await {
+                let request = Message::from_vec(&buf[..size]).unwrap();
+                let query = &request.queries[0];
+                let mut response = Message::response(request.metadata.id, request.metadata.op_code);
+                response.queries.push(query.clone());
+                if let Some(ip) = ip {
+                    if query.query_type() == RecordType::A {
+                        response.add_answer(DnsRecord::from_rdata(
+                            query.name().clone(),
+                            30,
+                            RData::A(A(ip)),
+                        ));
+                    }
+                } else {
+                    response.metadata.response_code = ResponseCode::NXDomain;
+                }
+                sleep(delay).await;
+                socket
+                    .send_to(&response.to_vec().unwrap(), peer)
+                    .await
+                    .unwrap();
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn shared_lookup_nameserver_order_and_timeout() {
+        let expected = Ipv4Addr::new(192, 0, 2, 42);
+        let answering = dns_fixture(Duration::from_millis(40), Some(expected)).await;
+        let nxdomain = dns_fixture(Duration::ZERO, None).await;
+        let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        for (primary, secondary) in [
+            (answering, nxdomain),
+            (silent.local_addr().unwrap(), answering),
+        ] {
+            let hosts = Arc::new(Hosts::default());
+            let resolvers = address_resolvers(
+                ResolverConfig::from_name_servers(
+                    [primary, secondary].map(name_server_config).to_vec(),
+                ),
+                ResolverOpts {
+                    timeout: Duration::from_millis(500),
+                    ..ResolverOpts::default()
+                },
+                &hosts,
+            );
+            let resolver = Resolver(Arc::new(OnceLock::from(ResolverState { hosts, resolvers })));
+            for family in [4, 0] {
+                assert_eq!(
+                    resolver.addresses("review.test.", family).await.unwrap(),
+                    [IpAddr::from(expected)]
+                );
+            }
+        }
     }
 }
 
@@ -717,34 +831,24 @@ async fn do_resolve(
     name.set_fqdn(true);
     let resolver = resolver.map_err(|err| error(query_error(err)))?;
     let query = Query::query(name, qtype);
-    let mut last_error = NetError::NoConnections;
-    for server in resolver.iter() {
-        let response = match server
+    let response = try_servers(&resolver, async |server| {
+        server
             .lookup(query.clone(), DnsRequestOptions::default())
             .first_answer()
             .await
-        {
-            Ok(response) => response,
-            Err(err) if err.is_transport_error()
-                || response_code(&err) == Some(ResponseCode::ServFail) =>
-            {
-                last_error = err;
-                continue;
-            }
-            Err(err) => return Err(error(query_error(err))),
-        };
-        let records: Vec<_> = response
-            .answers
-            .iter()
-            .filter(|record| qtype == RecordType::ANY || qtype == record.record_type())
-            .filter_map(record_from_hickory)
-            .collect();
-        if records.is_empty() {
-            return Err(error("ENODATA"));
-        }
-        return Ok((records, rrtype));
+    })
+    .await
+    .map_err(|err| error(query_error(err)))?;
+    let records: Vec<_> = response
+        .answers
+        .iter()
+        .filter(|record| qtype == RecordType::ANY || qtype == record.record_type())
+        .filter_map(record_from_hickory)
+        .collect();
+    if records.is_empty() {
+        return Err(error("ENODATA"));
     }
-    Err(error(query_error(last_error)))
+    Ok((records, rrtype))
 }
 
 fn record_to_v8<'s>(
