@@ -5927,7 +5927,7 @@ fn module_source_maps() {
         const original = new URL('./original.ts', import.meta.url);
         assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
         assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')).findEntry(0, 0).name, 'original');
-        assert.ok(error.stack.includes(fileURLToPath(original) + ':10:'), error.stack);
+        assert.ok(error.stack.includes(fileURLToPath(original) + ':10:3)'), error.stack);
         process.setSourceMapsEnabled(false);
         assert.strictEqual(getSourceMapsSupport().enabled, false);
         assert.strictEqual(process.sourceMapsEnabled, false);

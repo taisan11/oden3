@@ -1154,10 +1154,11 @@
       const raw = String(site);
       const filename = site.getScriptNameOrSourceURL();
       const line = site.getLineNumber(), column = site.getColumnNumber();
-      const origin = filename && findSourceMap(filename)?.findOrigin(line, column);
-      if (origin?.fileName === undefined) return '    at ' + raw;
-      const file = origin.fileName.startsWith('file:') ? moduleFilename(origin.fileName) : origin.fileName;
-      return '    at ' + raw.replace(`${filename}:${line}:${column}`, `${file}:${origin.lineNumber}:${origin.columnNumber}`);
+      const entry = filename && findSourceMap(filename)?.findEntry(line - 1, column - 1);
+      if (entry?.originalSource === undefined) return '    at ' + raw;
+      const file = entry.originalSource.startsWith('file:') ? moduleFilename(entry.originalSource) : entry.originalSource;
+      return '    at ' + raw.replace(`${filename}:${line}:${column}`,
+        `${file}:${entry.originalLine + 1}:${entry.originalColumn + 1}`);
     })].join('\n');
   }
   const enableSourceMaps = execArgv.lastIndexOf('--enable-source-maps') > execArgv.lastIndexOf('--no-enable-source-maps');
