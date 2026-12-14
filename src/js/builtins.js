@@ -5,6 +5,7 @@
   function makePath(windows) {
     const call = (op, value, extra, extra2) => host('path', windows, op, value, extra, extra2);
     const sep = windows ? '\\' : '/';
+    const toNamespacedPath = (value) => windows && typeof value === 'string' && value ? call('namespace', value, getCwd) : value;
     return {
       sep, delimiter: windows ? ';' : ':',
       normalize: (value) => call('normalize', value),
@@ -24,7 +25,8 @@
         return windows ? folder + (folder && folder !== root ? sep : '') + file :
           folder ? folder + (folder === root ? '' : sep) + file : file;
       },
-      toNamespacedPath: (value) => windows && typeof value === 'string' && value ? call('namespace', value, getCwd) : value,
+      toNamespacedPath,
+      _makeLong: toNamespacedPath,
       matchesGlob(value, pattern) {
         if (typeof value !== 'string') throw invalidArgumentValue('path', 'of type string', value);
         if (typeof pattern !== 'string') throw invalidArgumentValue('pattern', 'of type string', pattern);

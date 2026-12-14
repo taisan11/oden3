@@ -237,7 +237,11 @@ impl Style {
 
     fn parse(self, path: &[u16]) -> [Vec<u16>; 5] {
         let base = self.basename(path);
-        let ext = if matches!(self, Self::Posix) && path == [SLASH, DOT, DOT] {
+        let trimmed = path
+            .iter()
+            .rposition(|&c| c != SLASH)
+            .map_or(&path[..0], |i| &path[..=i]);
+        let ext = if matches!(self, Self::Posix) && trimmed == [SLASH, DOT, DOT] {
             &[DOT]
         } else {
             extension(base)
