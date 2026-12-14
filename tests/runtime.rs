@@ -8786,8 +8786,9 @@ fn add_abort_listener_exceptions_do_not_stop_notification() {
         seen.push('notified');
       });
       controller.abort();
+      seen.push('returned');
       process.on('exit', () => {
-        assert.deepStrictEqual(seen.sort(), ['listener', 'notified']);
+        assert.deepStrictEqual(seen, ['notified', 'returned', 'listener']);
       });
     "#,
     );

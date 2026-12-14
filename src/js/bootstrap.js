@@ -249,7 +249,7 @@
   builtins['test/reporters'] = testBuiltin.reporters;
   Object.assign(globalThis, timers, webTimers, {
     process, Buffer, console: builtins.console, queueMicrotask, global: globalThis });
-  const web = makeWeb(host, timers, Buffer, reportException, builtins.events, invalidArgumentValue);
+  const web = makeWeb(host, timers, Buffer, reportException, builtins.events, invalidArgumentValue, nextTick);
   Object.assign(globalThis, web.globals);
   Object.defineProperty(globalThis, 'crypto', Object.getOwnPropertyDescriptor({
     get crypto() {
