@@ -3,15 +3,10 @@ bun-esm	bun/buffer-concat.test.ts	behavior-mismatch	RangeError: Array buffer all
 bun-esm	bun/buffer.test.js	behavior-mismatch	with native Buffer.write > length overflow
 bun-esm	bun/events/event-emitter.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
 bun-esm	bun/fs/abort-signal-leak-read-write-file.test.ts	upstream-harness	expect(...).toRun is not a function
-bun-esm	bun/fs/cp.test.ts	behavior-mismatch	force: false' + 'errorOnExist: true' can throw
-bun-esm	bun/fs/dir.test.ts	behavior-mismatch	The "callback" argument must be a function. Received string
 bun-esm	bun/fs/fs-leak.test.js	missing-builtin-or-dependency	Cannot find module 'bun:internal-for-testing'
-bun-esm	bun/fs/fs-mkdir.test.ts	behavior-mismatch	throws for invalid recursive option types
 bun-esm	bun/fs/fs-oom.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:internal-for-testing'
-bun-esm	bun/fs/fs-promises-writeFile-async-iterator.test.ts	behavior-mismatch	The "data" argument must be of type string or an instance of Buffer
 bun-esm	bun/fs/fs-stats-truncate.test.ts	behavior-mismatch	TypeError: e is not iterable
 bun-esm	bun/fs/fs.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
-bun-esm	bun/fs/glob.test.ts	missing-api	fs.glob > has a length of 3
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	does not provide an export named 'ospath'
 bun-esm	bun/module/require-extensions.test.ts	missing-api	require.extensions shape makes sense
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from

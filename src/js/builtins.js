@@ -862,14 +862,15 @@
     }
   }
   function dirCallback(callback, operation) {
+    if (callback !== undefined) checkFileCallback(callback);
     const promise = Promise.resolve().then(operation);
     if (callback === undefined) return promise;
-    checkFileCallback(callback);
     callFileCallback(promise, callback);
   }
   function encodedName(name, options) {
     const encoding = fileEncoding(options);
     if (!encoding || encoding === 'utf8') return name;
+    if (encoding === 'buffer' && ArrayBuffer.isView(name)) return Buffer.from(name);
     const bytes = Buffer.from(name);
     return encoding === 'buffer' ? bytes : bytes.toString(encoding);
   }
@@ -922,6 +923,94 @@
     const flags = fileFlags(options?.flag ?? (operation === 'appendFile' ? 'a' : 'w'));
     return fsCall(operation, async, fileTarget(filename), flags, fileMode(options?.mode, 0o666), fileBytes(data, options));
   }
+  async function writeFilePromise(filename, data, options) {
+    if (filename instanceof FileHandle) return filename.writeFile(data, options);
+    if (typeof data === 'string' || ArrayBuffer.isView(data) ||
+        (typeof data?.[Symbol.asyncIterator] !== 'function' && typeof data?.[Symbol.iterator] !== 'function')) {
+      return writeFile(true, 'writeFile', filename, data, options);
+    }
+    const target = fileTarget(filename);
+    const owned = typeof target !== 'number';
+    const requestedEncoding = fileEncoding(options);
+    const encoding = encodingName(typeof requestedEncoding === 'string' && requestedEncoding ? requestedEncoding : 'utf8');
+    const signal = options?.signal;
+    const abort = () => {
+      if (signal?.aborted) throw Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
+        name: 'AbortError', code: 'ABORT_ERR',
+      });
+    };
+    abort();
+    const fd = owned ? await fileMethods.open(true, target, options?.flag ?? 'w', options?.mode) : target;
+    try {
+      abort();
+      for await (const chunk of data) {
+        abort();
+        await writeFile(true, 'writeFile', fd, chunk, encoding);
+      }
+    } finally {
+      if (owned) await fileMethods.close(true, fd);
+    }
+  }
+  function fileStat(async, op, target, opts) {
+    const bigint = opts?.bigint === true;
+    try {
+      return mapFile(async, fsCall(op, async, target, bigint), (fields) =>
+        bigint ? new BigIntStats(fields) : new Stats(fields));
+    } catch (error) {
+      if (op !== 'fstat' && opts?.throwIfNoEntry === false && error.code === 'ENOENT') return;
+      throw error;
+    }
+  }
+  function makeDirectory(async, name, opts) {
+    const target = filePath(name);
+    const recursive = opts?.recursive;
+    if (recursive !== undefined && typeof recursive !== 'boolean') {
+      throw invalidArgumentValue('options.recursive', 'of type boolean', recursive);
+    }
+    return mapFile(async, fsCall('mkdir', async, target, null,
+      fileMode(typeof opts === 'object' ? opts?.mode : opts, 0o777), null, null, recursive),
+      (created) => created && path.isAbsolute(created) ? path.toNamespacedPath(created) : created);
+  }
+  function copyPath(async, source, dest, options) {
+    const from = filePath(source);
+    const to = filePath(dest);
+    const { filter, recursive = false, force = true, errorOnExist = false } = options ?? {};
+    const copy = (src, dst, shallow) =>
+      fsCall('cp', async, src, dst, null, null, null, recursive, force, errorOnExist, shallow);
+    if (filter === undefined) return copy(from, to, false);
+    if (typeof filter !== 'function') throw invalidArgumentValue('options.filter', 'of type function', filter);
+    const rawNames = path.sep === '/';
+    const children = (dir) => fileMethods.readdir(async, dir, rawNames ? 'buffer' : undefined);
+    const appendEntry = (parent, name) => {
+      if (rawNames) {
+        const prefix = Buffer.isBuffer(parent) ? parent : Buffer.from(parent);
+        return Buffer.concat(prefix.at(-1) === 47 ? [prefix, name] : [prefix, Buffer.from('/'), name]);
+      }
+      const prefix = parent.toString();
+      const needsSeparator = !prefix.endsWith(path.sep) &&
+        !(path.sep === '\\' && (prefix.endsWith('/') || /^[a-z]:$/i.test(prefix)));
+      return prefix + (needsSeparator ? path.sep : '') + name;
+    };
+    const visit = (src, dst, displaySrc, displayDst) => {
+      const accepted = filter(displaySrc, displayDst);
+      if (!async && accepted && typeof accepted.then === 'function') {
+        throw Object.assign(new TypeError('The filter must return a boolean, not a Promise'), { code: 'ERR_INVALID_RETURN_VALUE' });
+      }
+      return mapFile(async, async ? Promise.resolve(accepted) : accepted, (accepted) => {
+        if (!accepted) return;
+        return mapFile(async, copy(src, dst, true), (directory) => {
+          if (!directory) return;
+          return mapFile(async, children(src), (entries) => {
+            const next = (name) => visit(appendEntry(src, name), appendEntry(dst, name),
+              path.join(displaySrc, name.toString()), path.join(displayDst, name.toString()));
+            if (async) return (async () => { for (const name of entries) await next(name); })();
+            for (const name of entries) next(name);
+          });
+        });
+      });
+    };
+    return visit(from, to, from.toString(), to.toString());
+  }
   const fileMethods = {
     open: (async, name, flags = 'r', mode) => fsCall('open', async, filePath(name), fileFlags(flags), fileMode(mode, 0o666)),
     close: (async, fd) => fsCall('close', async, fileDescriptor(fd)),
@@ -931,26 +1020,26 @@
     readFile: (async, name, opts) => mapFile(async, fsCall('readFile', async, fileTarget(name), fileFlags(opts?.flag ?? 'r'), 0o666), (bytes) => decodeRead(bytes, opts)),
     writeFile: (async, name, data, opts) => writeFile(async, 'writeFile', name, data, opts),
     appendFile: (async, name, data, opts) => writeFile(async, 'appendFile', name, data, opts),
-    stat: (async, name) => mapFile(async, fsCall('stat', async, filePath(name)), (fields) => new Stats(fields)),
-    lstat: (async, name) => mapFile(async, fsCall('lstat', async, filePath(name)), (fields) => new Stats(fields)),
-    fstat: (async, fd) => mapFile(async, fsCall('fstat', async, fileDescriptor(fd)), (fields) => new Stats(fields)),
-    mkdir: (async, name, opts) => fsCall('mkdir', async, filePath(name), null, fileMode(typeof opts === 'object' ? opts?.mode : opts, 0o777), null, null, opts?.recursive === true),
+    stat: (async, name, opts) => fileStat(async, 'stat', filePath(name), opts),
+    lstat: (async, name, opts) => fileStat(async, 'lstat', filePath(name), opts),
+    fstat: (async, fd, opts) => fileStat(async, 'fstat', fileDescriptor(fd), opts),
+    mkdir: makeDirectory,
     rm: (async, name, opts) => fsCall('rm', async, filePath(name), null, null, null, null, opts?.recursive === true, opts?.force === true),
     rmdir: (async, name, opts) => fsCall('rmdir', async, filePath(name), null, null, null, null, opts?.recursive === true),
     readdir(async, name, opts) {
       const path = filePath(name);
-      return mapFile(async, fsCall('readdir', async, path), (entries) => entries.map(([name, kind]) =>
+      return mapFile(async, fsCall('readdir', async, path, fileEncoding(opts) === 'buffer'), (entries) => entries.map(([name, kind]) =>
         opts?.withFileTypes ? new Dirent(encodedName(name, opts), kind, path) : encodedName(name, opts)));
     },
     opendir(async, name, opts) {
       const path = filePath(name);
-      return mapFile(async, fsCall('opendir', async, path), (entries) =>
+      return mapFile(async, fsCall('opendir', async, path, fileEncoding(opts) === 'buffer'), (entries) =>
         new Dir(path, entries.map(([name, kind]) => new Dirent(encodedName(name, opts), kind, path))));
     },
     unlink: (async, name) => fsCall('unlink', async, filePath(name)),
     rename: (async, old, name) => fsCall('rename', async, filePath(old), filePath(name)),
     copyFile: (async, old, name, mode = 0) => fsCall('copyfile', async, filePath(old), filePath(name), fileNumber('mode', mode, 0, 7)),
-    cp: (async, old, name, opts) => fsCall('cp', async, filePath(old), filePath(name), null, null, null, opts?.recursive === true, opts?.force !== false, opts?.errorOnExist === true),
+    cp: copyPath,
     symlink: (async, old, name, type) => fsCall('symlink', async, filePath(old), filePath(name), null, null, null, false, type === 'dir' || type === 'junction'),
     readlink: (async, name, opts) => mapFile(async, fsCall('readlink', async, filePath(name)), (text) => encodedName(text, opts)),
     realpath: (async, name, opts) => mapFile(async, fsCall('realpath', async, filePath(name)), (text) => encodedName(text, opts)),
@@ -986,14 +1075,14 @@
       return { bytesWritten: await writeFd(true, this.#fd, buffer, ...args), buffer };
     }
     async readFile(options) { return fileMethods.readFile(true, this.#fd, options); }
-    async writeFile(data, options) { return fileMethods.writeFile(true, this.#fd, data, options); }
+    async writeFile(data, options) { return writeFilePromise(this.#fd, data, options); }
     async appendFile(data, options) { return fileMethods.appendFile(true, this.#fd, data, options); }
-    async stat() { return fileMethods.fstat(true, this.#fd); }
+    async stat(options) { return fileMethods.fstat(true, this.#fd, options); }
     async truncate(len) { return fileMethods.ftruncate(true, this.#fd, len); }
     async sync() { return fileMethods.fsync(true, this.#fd); }
     async datasync() { return fileMethods.fdatasync(true, this.#fd); }
   }
-  const promises = { constants, async open(...args) { return new FileHandle(await fileMethods.open(true, ...args)); } };
+  const promises = { constants, writeFile: writeFilePromise, async open(...args) { return new FileHandle(await fileMethods.open(true, ...args)); } };
   function existsSync(filename) {
     try {
       return fsCall('exists', false, filePath(filename));
@@ -1009,8 +1098,8 @@
     },
     promises, constants, Stats, Dirent, Dir, F_OK: 0, X_OK: 1, W_OK: 2, R_OK: 4,
   };
-  function checkFileCallback(callback) {
-    if (typeof callback !== 'function') throw invalidArgument('callback', 'a function', typeof callback);
+  function checkFileCallback(callback, name = 'callback') {
+    if (typeof callback !== 'function') throw invalidArgumentValue(name, 'of type function', callback);
   }
   function callFileCallback(promise, callback, trailing = []) {
     promise.then(
@@ -1023,13 +1112,119 @@
     fs[name] = (...args) => {
       if (['fsync', 'fdatasync'].includes(name)) fileDescriptor(args[0]);
       const callback = args.pop();
-      checkFileCallback(callback);
-      callFileCallback(method(true, ...args), callback, ['read', 'write', 'readv', 'writev'].includes(name) ? [args[1]] : []);
+      checkFileCallback(callback, name === 'cp' ? 'cb' : 'callback');
+      const trailing = ['read', 'write', 'readv', 'writev'].includes(name) ? [args[1]] : [];
+      callFileCallback(name === 'cp' ? Promise.resolve().then(() => method(true, ...args)) : method(true, ...args),
+        callback, trailing);
     };
     if (!Object.hasOwn(promises, name) && !['close', 'read', 'write', 'readv', 'writev', 'fstat', 'ftruncate', 'fsync', 'fdatasync'].includes(name)) {
       promises[name] = async (...args) => method(true, ...args);
     }
   }
+  function* walkGlob(pattern, options) {
+    const patterns = (value, name) => {
+      const values = Array.isArray(value) ? value : [value];
+      for (const item of values) {
+        if (typeof item !== 'string') throw invalidArgumentValue(name, 'of type string', item);
+      }
+      return values;
+    };
+    if (options !== undefined && (options === null || typeof options !== 'object')) {
+      throw invalidArgumentValue('options', 'of type object', options);
+    }
+    const { cwd = process.cwd(), exclude, withFileTypes = false } = options ?? {};
+    const base = cwd instanceof URL ? fileURLToPath(cwd) : cwd;
+    if (typeof base !== 'string') throw invalidArgumentValue('options.cwd', 'of type string or an instance of URL', cwd);
+    if (typeof withFileTypes !== 'boolean') throw invalidArgumentValue('options.withFileTypes', 'of type boolean', withFileTypes);
+    if (exclude !== undefined && typeof exclude !== 'function' && !Array.isArray(exclude)) {
+      throw invalidArgumentValue('options.exclude', 'of type function or an Array', exclude);
+    }
+    const ignored = Array.isArray(exclude) ? patterns(exclude, 'options.exclude') : [];
+    const results = new Set();
+    const exclusions = new Map();
+    const separators = path.sep === '/' ? /\/+/ : /[\\/]+/;
+    for (const item of patterns(pattern, 'pattern')) {
+      const root = path.parse(item).root;
+      const start = root || base;
+      const segments = item.slice(root.length).split(separators).filter(part => part && part !== '.');
+      const directoryOnly = item.endsWith('/') || item.endsWith(path.sep);
+      yield* visit(root, 0);
+
+      function* visit(prefix, index) {
+        if (index >= segments.length) return;
+        const segment = segments[index];
+        const recursive = segment === '**';
+        const last = index === segments.length - 1;
+        if (segment === '..') {
+          yield* visit(path.join(prefix, '..'), index + 1);
+          return;
+        }
+        if (recursive && !last) yield* visit(prefix, index + 1);
+        const directory = path.isAbsolute(prefix) ? prefix : path.join(start, prefix);
+        const entries = yield { directory };
+        for (const entry of entries) {
+          if (entry.name.startsWith('.') && !segment.startsWith('.')) continue;
+          if (!recursive && !path.matchesGlob(entry.name, segment)) continue;
+          const name = path.join(prefix, entry.name);
+          if (!exclusions.has(name)) {
+            exclusions.set(name, typeof exclude === 'function'
+              ? Boolean(exclude(withFileTypes ? entry : name))
+              : ignored.some(pattern => path.matchesGlob(name, pattern)));
+          }
+          if (exclusions.get(name)) continue;
+          if (last && (!directoryOnly || entry.isDirectory()) && !results.has(name)) {
+            results.add(name);
+            yield { value: withFileTypes ? entry : name };
+          }
+          if (entry.isDirectory()) {
+            if (recursive) yield* visit(name, index);
+            else if (!last) yield* visit(name, index + 1);
+          }
+        }
+      }
+    }
+  }
+  const globEntries = (error) => {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return [];
+    throw error;
+  };
+  function globSync(pattern, options) {
+    const walk = walkGlob(pattern, options);
+    const results = [];
+    for (let step = walk.next(); !step.done;) {
+      const { directory, value } = step.value;
+      if (directory === undefined) {
+        results.push(value);
+        step = walk.next();
+      } else {
+        let entries;
+        try { entries = fileMethods.readdir(false, directory, { withFileTypes: true }); }
+        catch (error) { entries = globEntries(error); }
+        step = walk.next(entries);
+      }
+    }
+    return results;
+  }
+  const globPaths = async function* glob(pattern, options) {
+    const walk = walkGlob(pattern, options);
+    for (let step = walk.next(); !step.done;) {
+      const { directory, value } = step.value;
+      if (directory === undefined) {
+        yield value;
+        step = walk.next();
+      } else {
+        const entries = await fileMethods.readdir(true, directory, { withFileTypes: true }).catch(globEntries);
+        step = walk.next(entries);
+      }
+    }
+  };
+  fs.globSync = globSync;
+  fs.glob = function glob(pattern, options, callback) {
+    if (typeof options === 'function') [callback, options] = [options, undefined];
+    checkFileCallback(callback);
+    callFileCallback(Array.fromAsync(globPaths(pattern, options)), callback);
+  };
+  promises.glob = globPaths;
   fs.watch = (name, options, listener) => {
     if (typeof options === 'function') [listener, options] = [options, undefined];
     if (typeof options === 'string') options = { encoding: options };

@@ -7248,17 +7248,24 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         assert(dir.startsWith('sample-') && dir.length === 13);
         const file = join(dir, 'item');
         await p.writeFile(pathToFileURL(file), 'hello');
+        let iterated = false;
+        const chunks = (async function* () { iterated = true; yield 'replacement'; })();
+        await assert.rejects(p.writeFile(file, chunks, { encoding: 'invalid' }), { code: 'ERR_UNKNOWN_ENCODING' });
+        assert.strictEqual(iterated, false);
+        assert.strictEqual(fs.readFileSync(file, 'utf8'), 'hello');
         const fd = fs.openSync(file, fs.constants.O_RDWR);
         const read = Buffer.alloc(5);
         assert.strictEqual(fs.readSync(fd, read, 1, 3, 1), 3);
         assert.strictEqual(read.toString('hex'), '00656c6c00');
         assert.strictEqual(fs.writeSync(fd, 'O', 4), 1);
         assert(fs.fstatSync(fd) instanceof fs.Stats);
+        assert.strictEqual(fs.fstatSync(fd, { bigint: true }).size, 5n);
         fs.closeSync(fd);
         assert.throws(() => fs.fstatSync(fd), {code: 'EBADF', syscall: 'fstat'});
         const handle = await p.open(file, 'a+');
         await handle.appendFile('!');
         assert.strictEqual((await handle.stat()).size, 6);
+        assert.strictEqual((await handle.stat({ bigint: true })).size, 6n);
         assert.strictEqual((await handle.read({position: 4, length: 2})).buffer.subarray(0, 2).toString(), 'O!');
         await handle.sync();
         await handle.close();
@@ -7270,6 +7277,7 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         await p.truncate(file, 5);
         await p.utimes(file, 100, new Date(200000));
         assert.strictEqual((await p.stat(file)).mtimeMs, 200000);
+        assert.strictEqual((await p.stat(file, { bigint: true })).mtimeMs, 200000n);
         await p.access(file, fs.constants.R_OK);
         await p.chmod(file, '600');
         if (process.platform !== 'win32') assert.strictEqual(fs.statSync(file).mode & 0o777, 0o600);
@@ -7282,6 +7290,7 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
           const link = join(dir, 'link');
           fs.symlinkSync('item', link);
           assert(fs.lstatSync(link).isSymbolicLink());
+          assert(fs.lstatSync(link, { bigint: true }).isSymbolicLink());
           assert.strictEqual(fs.readlinkSync(link), 'item');
           assert.strictEqual(fs.realpathSync(link), fs.realpathSync(file));
           await p.unlink(link);
@@ -7333,6 +7342,57 @@ fn filesystem_cp_does_not_follow_destination_symlinks() {
       assert.throws(() => fs.cpSync('source-dir', 'dest-dir', { recursive: true }), { code: 'ENOTDIR' });
       assert.strictEqual(fs.lstatSync('dest-dir').isSymbolicLink(), true);
       assert.strictEqual(fs.existsSync('target-dir/child'), false);
+    "#,
+    );
+}
+
+#[test]
+fn filesystem_filtered_cp_normalizes_child_filter_paths() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const { join } = require('node:path');
+      const assert = require('node:assert/strict');
+      fs.mkdirSync('source');
+      fs.writeFileSync('source/entry', 'content');
+      (async () => {
+        for (const [copy, dest] of [[fs.cpSync, 'sync-copy'], [fs.promises.cp, 'async-copy']]) {
+          const calls = [];
+          await copy('./source', './' + dest, {
+            recursive: true,
+            filter(src, dst) { calls.push([src, dst]); return true; }
+          });
+          assert.deepStrictEqual(calls, [
+            ['./source', './' + dest],
+            [join('source', 'entry'), join(dest, 'entry')],
+          ]);
+        }
+      })();
+    "#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn filesystem_filtered_cp_preserves_symlink_path_components() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.mkdirSync('data/nested', { recursive: true });
+      fs.symlinkSync('data/nested', 'link');
+      fs.writeFileSync('data/entry', 'content');
+      const options = { recursive: true, filter: () => true };
+      (async () => {
+        fs.cpSync('link/..', 'sync-copy', options);
+        await fs.promises.cp('link/..', 'async-copy', options);
+        for (const dir of ['sync-copy', 'async-copy']) {
+          assert.strictEqual(fs.readFileSync(dir + '/entry', 'utf8'), 'content');
+        }
+        console.log('copy ok');
+      })();
     "#,
     );
 }
@@ -8427,6 +8487,22 @@ fn filesystem_buffer_paths_keep_non_utf8_bytes() {
         await fs.promises.rename(source, dest);
         assert.strictEqual(fs.existsSync(source), false);
         assert.strictEqual(await fs.promises.readFile(dest, 'utf8'), 'content');
+        fs.mkdirSync('source');
+        const rawEntry = Buffer.concat([Buffer.from('source/'), dest]);
+        fs.renameSync(dest, rawEntry);
+        const [entry] = fs.readdirSync('source', { encoding: 'buffer' });
+        assert.deepStrictEqual(entry, dest);
+        const sourceDir = fs.opendirSync('source', { encoding: 'buffer' });
+        assert.deepStrictEqual(sourceDir.readSync().name, dest);
+        sourceDir.closeSync();
+        const options = { recursive: true, filter: () => true };
+        fs.cpSync('source', 'sync-copy', options);
+        await fs.promises.cp('source', 'async-copy', options);
+        for (const dir of ['sync-copy/', 'async-copy/']) {
+          const copied = Buffer.concat([Buffer.from(dir), dest]);
+          assert.strictEqual(fs.readFileSync(copied, 'utf8'), 'content');
+        }
+        fs.renameSync(rawEntry, dest);
         console.log('buffer paths ok');
       })();
     "#,

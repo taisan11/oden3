@@ -399,6 +399,11 @@ bun-esm	bun/module/sourcemap.test.js
 bun-esm	bun/assert/assert-promise.test.ts
 bun-esm	bun/assert/assert.spec.ts
 bun-esm	bun/buffer-resolveObjectURL.test.ts
+bun-esm	bun/fs/cp.test.ts
+bun-esm	bun/fs/dir.test.ts
+bun-esm	bun/fs/fs-mkdir.test.ts
+bun-esm	bun/fs/fs-promises-writeFile-async-iterator.test.ts
+bun-esm	bun/fs/glob.test.ts
 bun-esm	bun/fs/promises.test.js
 bun-esm	bun/path/matches-glob.test.ts
 bun-esm	bun/timers.promises/timers.promises.test.ts
