@@ -9,6 +9,7 @@ export const isPosix = !isWindows;
 export const bunExe = () => process.execPath;
 export const bunEnv = { ...process.env };
 export const gc = globalThis.gc;
+export const withoutAggressiveGC = callback => callback();
 export const tmpdirSync = () => mkdtempSync(join(tmpdir(), 'fixture-'));
 
 export function tempDirWithFiles(name, files) {

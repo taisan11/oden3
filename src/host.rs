@@ -521,8 +521,9 @@ fn invoke<'s>(
             let id = value.uint32_value(scope)?;
             if op == "childKill" {
                 let discard = args.get(2).is_true();
+                let signal = args.get(3).int32_value(scope)?;
                 let child = scope.get_slot_mut::<Runtime>()?.children.get_mut(&id)?;
-                let killed = child.kill();
+                let killed = child.signal(signal);
                 if discard {
                     child.discard_output();
                 }

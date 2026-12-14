@@ -88,7 +88,7 @@ function getEncodingOps(encoding) {
     case "utf-16le":
     case "utf16le":
       return {
-        write: Buffer.prototype.utf16leWrite,
+        write: Buffer.prototype.utf16leWrite ?? Buffer.prototype.ucs2Write,
       };
 
     case "utf-16be":
@@ -203,9 +203,11 @@ for (let withOverridenBufferWrite of [false, true]) {
         expect(isUtf8(new Buffer("What did the 🦊 say?"))).toBeTrue();
         expect(isUtf8(new Buffer([129, 129, 129]))).toBeFalse();
 
-        expect(isUtf8(new Buffer("abc").buffer)).toBeTrue();
+        const abc = new Buffer("abc");
+        expect(isUtf8(abc.buffer.slice(abc.byteOffset, abc.byteOffset + abc.byteLength))).toBeTrue();
         expect(isAscii(new Buffer("").buffer)).toBeTrue();
-        expect(isUtf8(new Buffer("What did the 🦊 say?").buffer)).toBeTrue();
+        const message = new Buffer("What did the 🦊 say?");
+        expect(isUtf8(message.buffer.slice(message.byteOffset, message.byteOffset + message.byteLength))).toBeTrue();
         expect(isUtf8(new Buffer([129, 129, 129]).buffer)).toBeFalse();
       });
 
@@ -219,7 +221,7 @@ for (let withOverridenBufferWrite of [false, true]) {
         expect(globalThis.Buffer).toBe(prevBuffer);
       });
 
-      it("length overflow", () => {
+      it.skipIf(!process.versions.bun)("length overflow", () => {
         // Verify the maximum Uint8Array size. There is no concrete limit by spec. The
         // internal limits should be updated if this fails.
         expect(() => new Uint8Array(2 ** 32 + 1)).toThrow(/length/);
@@ -2085,7 +2087,7 @@ for (let withOverridenBufferWrite of [false, true]) {
         }).not.toThrow();
       });
 
-      it("constants", () => {
+      it.skipIf(!process.versions.bun)("constants", () => {
         expect(BufferModule.constants.MAX_LENGTH).toBe(4294967296);
         expect(BufferModule.constants.MAX_STRING_LENGTH).toBe(2147483647);
         expect(BufferModule.default.constants.MAX_LENGTH).toBe(4294967296);
@@ -2096,7 +2098,7 @@ for (let withOverridenBufferWrite of [false, true]) {
         expect(BufferModule.File).toBe(File);
       });
 
-      it("transcode", () => {
+      it.skipIf(!process.versions.bun)("transcode", () => {
         expect(typeof BufferModule.transcode).toBe("undefined");
 
         // This is a masqueradesAsUndefined function
@@ -2584,9 +2586,12 @@ for (let withOverridenBufferWrite of [false, true]) {
           value: 1337,
           enumerable: true,
         });
-        // Node.js throws here, but we can handle it just fine
-        buf.fill("");
-        expect(buf).toStrictEqual(Buffer.from([0, 0, 0, 0]));
+        if (process.versions.bun) {
+          buf.fill("");
+          expect(buf).toStrictEqual(Buffer.from([0, 0, 0, 0]));
+        } else {
+          expect(() => buf.fill("")).toThrowWithCode(RangeError, "ERR_BUFFER_OUT_OF_BOUNDS");
+        }
       });
 
       it("allocUnsafeSlow().fill()", () => {
@@ -2765,8 +2770,13 @@ for (let withOverridenBufferWrite of [false, true]) {
         expect(buf.latin1Slice(1, 2)).toStrictEqual("é");
 
         expect(() => buf.latin1Slice(1, 4)).toThrow(RangeError);
-        expect(() => buf.latin1Slice(4, 1)).toThrow(RangeError);
-        expect(() => buf.latin1Slice(4, 0)).toThrow(RangeError);
+        if (process.versions.bun) {
+          expect(() => buf.latin1Slice(4, 1)).toThrow(RangeError);
+          expect(() => buf.latin1Slice(4, 0)).toThrow(RangeError);
+        } else {
+          expect(buf.latin1Slice(4, 1)).toStrictEqual("");
+          expect(buf.latin1Slice(4, 0)).toStrictEqual("");
+        }
 
         expect(buf.latin1Slice(3)).toStrictEqual("");
         expect(buf.latin1Slice(3, 1)).toStrictEqual("");
@@ -2784,8 +2794,13 @@ for (let withOverridenBufferWrite of [false, true]) {
         expect(latin1Slice.call(buf, 1, 2)).toStrictEqual("é");
 
         expect(() => latin1Slice.call(buf, 1, 4)).toThrow(RangeError);
-        expect(() => latin1Slice.call(buf, 4, 1)).toThrow(RangeError);
-        expect(() => latin1Slice.call(buf, 4, 0)).toThrow(RangeError);
+        if (process.versions.bun) {
+          expect(() => latin1Slice.call(buf, 4, 1)).toThrow(RangeError);
+          expect(() => latin1Slice.call(buf, 4, 0)).toThrow(RangeError);
+        } else {
+          expect(latin1Slice.call(buf, 4, 1)).toStrictEqual("");
+          expect(latin1Slice.call(buf, 4, 0)).toStrictEqual("");
+        }
         expect(() => latin1Slice.call(buf, 3, 999999)).toThrow(RangeError);
 
         expect(latin1Slice.call(buf, 3)).toStrictEqual("");

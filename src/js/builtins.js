@@ -651,6 +651,18 @@
       return Reflect.construct(target, args, newTarget);
     },
   });
+  const bufferFrom = BufferView.from, bufferAlloc = BufferView.alloc;
+  BufferView.from = function from(value, encodingOrOffset, length) {
+    return bufferFrom.call(this, value, encodingOrOffset, length);
+  };
+  BufferView.alloc = function alloc(size, fill = 0, encoding) {
+    return bufferAlloc(size, fill, encoding);
+  };
+  for (const name of Object.getOwnPropertyNames(Buffer.prototype)) {
+    if (name !== 'constructor' && typeof Object.getOwnPropertyDescriptor(Buffer.prototype, name).value === 'function') {
+      Object.defineProperty(Buffer.prototype, name, { enumerable: true });
+    }
+  }
   Object.defineProperty(Buffer.prototype, 'constructor', { value: Buffer });
   defineBufferMethod('toString', Buffer.prototype.toString, 'toLocaleString');
   const inspectCustom = Symbol.for('nodejs.util.inspect.custom');
@@ -663,13 +675,24 @@
   defineBufferMethod('lastIndexOf', function (value, offset, encoding) {
     return bufferIndexOf(this, value, offset, encoding, false);
   });
-  for (const name of ['ascii', 'latin1', 'utf8']) {
-    defineBufferMethod(name + 'Write', function (value, offset = 0, length = this.length - offset) {
-      if (offset < 0 || length < 0 || offset > this.length) {
+  for (const name of ['ascii', 'latin1', 'utf8', 'hex', 'base64', 'base64url', 'ucs2']) {
+    defineBufferMethod(name + 'Write', function (value, offset = 0, length) {
+      const size = typedArrayLength.call(this);
+      length ??= size - offset;
+      if (offset < 0 || length < 0 || offset > size) {
         throw Object.assign(new RangeError('Attempt to access memory outside buffer bounds'),
           { code: 'ERR_BUFFER_OUT_OF_BOUNDS' });
       }
-      return writeBuffer(this, value, offset, Math.min(length, this.length - offset), name);
+      return writeBuffer(this, value, offset, Math.min(length, size - offset), name);
+    });
+    defineBufferMethod(name + 'Slice', function (start = 0, end) {
+      const size = typedArrayLength.call(this);
+      const first = Math.max(0, Math.trunc(+start) || 0);
+      const last = end === undefined ? size : Math.max(0, Math.trunc(+end) || 0);
+      if (last > size) throw bufferRange('end', '<= ' + size, last);
+      if (first >= last) return '';
+      const bytes = new Uint8Array(typedArrayBuffer.call(this), typedArrayOffset.call(this) + first, last - first);
+      return host('buffer', 'decode', bytes, encodingName(name));
     });
   }
   function SlowBuffer(size) { return allocateBuffer(size); }
@@ -713,7 +736,7 @@
   }
   function defineBufferMethod(name, fn, alias) {
     Object.defineProperty(fn, 'name', { value: name, configurable: true });
-    const descriptor = { value: fn, writable: true, configurable: true };
+    const descriptor = { value: fn, writable: true, configurable: true, enumerable: true };
     Object.defineProperty(Buffer.prototype, name, descriptor);
     if (alias) Object.defineProperty(Buffer.prototype, alias, descriptor);
   }
@@ -1478,11 +1501,17 @@
     }
   }
   function EventEmitter(options) {
-    if (!this._events || !Object.hasOwn(this, '_events')) this._events = Object.create(null);
+    EventEmitter.init.call(this, options);
+  }
+  EventEmitter.init = function init(options) {
+    if (!this._events || !Object.hasOwn(this, '_events')) {
+      this._events = Object.create(null);
+      this._eventsCount = 0;
+    }
     const capture = options?.captureRejections;
     if (capture) validateBooleanProperty('options.captureRejections', capture);
     this[captureRejections] = capture || EventEmitter.prototype[captureRejections];
-  }
+  };
   EventEmitter.prototype[captureRejections] = false;
   function captureListenerRejection(emitter, result, name, args) {
     try {
@@ -1523,11 +1552,17 @@
   }
   function addEventListener(emitter, name, fn, prepend) {
     validateListener(fn);
-    if (!emitter._events || !Object.hasOwn(emitter, '_events')) emitter._events = Object.create(null);
+    if (!emitter._events || !Object.hasOwn(emitter, '_events')) {
+      emitter._events = Object.create(null);
+      emitter._eventsCount = 0;
+    }
     if (emitter._events.newListener) emitter.emit('newListener', name, fn.listener || fn);
     const events = emitter._events || (emitter._events = Object.create(null));
     const current = events[name];
-    if (current === undefined) events[name] = fn;
+    if (current === undefined) {
+      events[name] = fn;
+      emitter._eventsCount++;
+    }
     else {
       const listeners = events[name] = typeof current === 'function' ? [current] : current;
       if (prepend) listeners.unshift(fn);
@@ -1577,7 +1612,8 @@
       if (typeof current === 'function') {
         if (current !== fn && current.listener !== fn) return this;
         removed = current;
-        delete this._events[name];
+        if (--this._eventsCount === 0) this._events = Object.create(null);
+        else delete this._events[name];
       } else {
         const index = current.findLastIndex((entry) => entry === fn || entry.listener === fn);
         if (index === -1) return this;
@@ -1597,7 +1633,13 @@
           this.removeAllListeners('removeListener');
         }
         this._events = Object.create(null);
-      } else if (!this._events.removeListener) delete this._events[name];
+        this._eventsCount = 0;
+      } else if (!this._events.removeListener) {
+        if (Object.hasOwn(this._events, name)) {
+          delete this._events[name];
+          this._eventsCount--;
+        }
+      }
       else {
         for (const fn of rawEventListeners(this, name).reverse()) this.removeListener(name, fn);
       }
@@ -1643,6 +1685,18 @@
   EventEmitter.prototype.off = EventEmitter.prototype.removeListener;
   Object.assign(EventEmitter, {
     EventEmitter, errorMonitor, captureRejectionSymbol,
+    addAbortListener(signal, listener) {
+      if (!(signal instanceof AbortSignal)) {
+        throw invalidArgumentValue('signal', 'an instance of AbortSignal', signal);
+      }
+      validateListener(listener);
+      let remove;
+      if (signal.aborted) queueMicrotask(listener);
+      else {
+        remove = webEvents.onAbort(signal, () => listener.call(signal, new Event('abort')));
+      }
+      return { __proto__: null, [Symbol.dispose]() { remove?.(); } };
+    },
     listenerCount(emitter, name) {
       return typeof emitter.listenerCount === 'function' ? emitter.listenerCount(name) :
         EventEmitter.prototype.listenerCount.call(emitter, name);
@@ -3000,6 +3054,10 @@
       };
       result.prompt = () => { options.output?.write(options.prompt ?? '> '); };
       result.write = data;
+      result[Symbol.asyncIterator] = async function* () {
+        if (result.closed) return;
+        for await (const [line] of EventEmitter.on(result, 'line', { close: ['close'] })) yield line;
+      };
       source.on('data', data);
       source.on('end', ended);
       return result;

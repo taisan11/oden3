@@ -1,20 +1,12 @@
 bun-esm	bun/buffer-concat.test.ts	behavior-mismatch	RangeError: Array buffer allocation failed
-bun-esm	bun/buffer.test.js	behavior-mismatch	with native Buffer.write > length overflow
-bun-esm	bun/events/event-emitter.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
 bun-esm	bun/fs/abort-signal-leak-read-write-file.test.ts	upstream-harness	expect(...).toRun is not a function
 bun-esm	bun/fs/fs-leak.test.js	missing-builtin-or-dependency	Cannot find module 'bun:internal-for-testing'
 bun-esm	bun/fs/fs-oom.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:internal-for-testing'
 bun-esm	bun/fs/fs-stats-truncate.test.ts	behavior-mismatch	TypeError: e is not iterable
-bun-esm	bun/fs/fs.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
+bun-esm	bun/fs/fs.test.ts	missing-fixture	Cannot import module './export-from.js'
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	does not provide an export named 'ospath'
 bun-esm	bun/module/require-extensions.test.ts	missing-api	require.extensions shape makes sense
-bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/process/process-nexttick.test.js	behavior-mismatch	process.nextTick runs after queueMicrotask
-bun-esm	bun/process/process-on.test.ts	upstream-harness	process-on-fixture.ts
-bun-esm	bun/process/process-stdin.test.ts	missing-builtin-or-dependency	Bun.spawn is not a function
-bun-esm	bun/process/process-stdio.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
-bun-esm	bun/process/process.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/process/stdin/stdin-fixtures.test.ts	upstream-harness	Not all stdin was sent
+bun-esm	bun/process/process.test.js	missing-api	process.memoryUsage is not a function
 bun-esm	bun/timers/node-timers.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:jsc'
 bun-esm	bun/url/pathToFileURL.test.ts	upstream-harness	expect(...).toRun is not a function
 bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
@@ -23,11 +15,10 @@ bun-esm	bun/url/url-parse-format.test.js	missing-api	url.parse is not a function
 bun-esm	bun/url/url-parse-ipv6.test.ts	missing-api	url.parse is not a function
 bun-esm	bun/url/url-relative.test.js	missing-api	url.resolveObject is not a function
 bun-esm	bun/url/url.test.ts	missing-api	does not provide an export named 'parse'
-bun-esm	bun/util/bun-inspect.test.ts	missing-builtin-or-dependency	Cannot import module 'strip-ansi'
 bun-esm	bun/util/custom-inspect.test.js	behavior-mismatch	+ '{[Symbol(nodejs.util.inspect.custom)]:512}'
 bun-esm	bun/util/mime-api.test.ts	missing-api	does not provide an export named 'MIMEParams'
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	+ 'DataView {}'
-bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+bun-esm	bun/util/parse_args/default-args.test.mjs	upstream-harness	not ok - parseArgs default args > running "bun --bun
 bun-esm	bun/util/test-aborted.test.ts	missing-api	does not provide an export named 'aborted'
 bun-esm	bun/util/test-util-types.test.js	missing-api	Missing isEventTarget
 bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from

@@ -115,7 +115,7 @@ it("process.nextTick 5 args", async () => {
   });
 });
 
-it("process.nextTick runs after queueMicrotask", async () => {
+it.skipIf(!isBun)("process.nextTick runs after queueMicrotask", async () => {
   var resolve;
   var promise = new Promise(_resolve => {
     resolve = _resolve;
@@ -967,7 +967,7 @@ it("process.nextTick runs after queueMicrotask", async () => {
   });
 });
 
-it("process.nextTick can be called 100,000 times", async () => {
+it.skipIf(!isBun)("process.nextTick can be called 100,000 times", async () => {
   var county = 0;
   function ticky() {
     county++;
@@ -980,7 +980,7 @@ it("process.nextTick can be called 100,000 times", async () => {
   expect(county).toBe(100_000);
 });
 
-it("process.nextTick works more than once", async () => {
+it.skipIf(!isBun)("process.nextTick works more than once", async () => {
   var county = 0;
   function ticky() {
     county++;

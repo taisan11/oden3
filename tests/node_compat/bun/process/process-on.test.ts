@@ -15,7 +15,7 @@ describe("process.on", () => {
     expect(result.exitCode).toBe(0);
   });
 
-  it("should work inside --compile", () => {
+  it.skipIf(!process.versions.bun)("should work inside --compile", () => {
     const dir = tempDirWithFiles("process-on-test", {
       "process-on-fixture.ts": require("fs").readFileSync(require.resolve("./process-on-fixture.ts"), "utf-8"),
       "package.json": `{
@@ -48,7 +48,7 @@ describe("process.on", () => {
     expect(result2.exitCode).toBe(0);
   });
 
-  it("should work inside a macro", () => {
+  it.skipIf(!process.versions.bun)("should work inside a macro", () => {
     const dir = tempDirWithFiles("process-on-test", {
       "process-on-fixture.ts": require("fs").readFileSync(require.resolve("./process-on-fixture.ts"), "utf-8"),
       "entry.ts": `import { initialize } from "./process-on-fixture.ts" with {type: "macro"};

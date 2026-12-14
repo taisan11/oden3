@@ -39,6 +39,8 @@ const MODULE_FIXTURES: &[&str] = &[
     "fixtures/throws_error.js",
 ];
 
+const BUN_NPM_DEPENDENCIES: &[&str] = &["ansi-regex", "detect-libc", "strip-ansi"];
+
 fn is_module_fixture(fixture: &str) -> bool {
     fixture.starts_with("node/parallel/test-module-")
         || fixture.starts_with("node/parallel/test-require-")
@@ -94,6 +96,16 @@ impl Workspace {
             let node_dir = workspace.root.join("node");
             fs::create_dir(&node_dir).unwrap();
             copy_tree(&source.join("bun"), &node_dir).unwrap();
+        }
+        if fixture.starts_with("bun/process/") || fixture == "bun/util/bun-inspect.test.ts" {
+            let installed = source.join("../../build/node_modules");
+            let dependencies = workspace.root.join("node_modules");
+            fs::create_dir(&dependencies).unwrap();
+            for name in BUN_NPM_DEPENDENCIES {
+                let target = dependencies.join(name);
+                fs::create_dir(&target).unwrap();
+                copy_tree(&installed.join(name), &target).unwrap();
+            }
         }
         if module_fixture {
             let upstream = source.join("node-main/test");
@@ -227,6 +239,11 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
                 command.env(name, value);
             }
         }
+    }
+    if fixture == "bun/process/stdin/stdin-fixtures.test.ts"
+        && let Some(path) = std::env::var_os("PATH")
+    {
+        command.env("PATH", path);
     }
     let mut child = command.arg(entry).spawn().expect("run oden3");
     let start = Instant::now();

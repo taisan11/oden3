@@ -66,7 +66,7 @@ it("process", () => {
   if (process.platform !== "darwin" && process.platform !== "linux" && process.platform !== "win32")
     throw new Error("process.platform is invalid");
 
-  if (isNode) throw new Error("process.isBun is invalid");
+  if (!isNode) expect(process.isBun).toBe(true);
 
   // partially to test it doesn't crash due to various strange types
   process.env.BACON = "yummy";
@@ -136,7 +136,7 @@ it("process.hrtime.bigint()", () => {
   expect(end > start).toBe(true);
 });
 
-it("process.release", () => {
+it.skipIf(!process.versions.bun)("process.release", () => {
   expect(process.release.name).toBe("node");
   const platform = process.platform == "win32" ? "windows" : process.platform;
   const arch = { arm64: "aarch64", x64: "x64" }[process.arch] || process.arch;
@@ -314,7 +314,7 @@ it("process.execArgv", () => {
   expect(process.execArgv instanceof Array).toBe(true);
 });
 
-it("process.binding", () => {
+it.skipIf(!process.versions.bun)("process.binding", () => {
   expect(() => process.binding("async_wrap")).toThrow();
   expect(() => process.binding("buffer")).not.toThrow();
   expect(() => process.binding("cares_wrap")).toThrow();

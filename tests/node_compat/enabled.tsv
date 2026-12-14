@@ -310,6 +310,13 @@ bun-esm	bun/path/resolve.test.js
 bun-esm	bun/path/win32-exists.test.js
 bun-esm	bun/path/zero-length-strings.test.js
 bun-esm	bun/process/call-constructor.test.js
+bun-esm	bun/process/process-args.test.js
+bun-esm	bun/process/process-nexttick.test.js
+bun-esm	bun/process/process-on.test.ts
+bun-esm	bun/process/process-stdin.test.ts
+bun-esm	bun/process/process-stdio.test.ts
+bun-esm	bun/process/stdin/stdin-fixtures.test.ts
+bun-esm	bun/util/bun-inspect.test.ts
 bun-esm	bun/util/node-inspect-tests/import.test.mjs
 bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js
 bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js
@@ -407,6 +414,8 @@ bun-esm	bun/assert/assert-promise.test.ts
 bun-esm	bun/assert/assert-typedarray-deepequal.test.ts
 bun-esm	bun/assert/assert.spec.ts
 bun-esm	bun/buffer-resolveObjectURL.test.ts
+bun-esm	bun/buffer.test.js
+bun-esm	bun/events/event-emitter.test.ts
 bun-esm	bun/fs/cp.test.ts
 bun-esm	bun/fs/dir.test.ts
 bun-esm	bun/fs/fs-mkdir.test.ts

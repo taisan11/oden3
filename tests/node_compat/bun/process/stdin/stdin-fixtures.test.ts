@@ -113,7 +113,7 @@ async function runBoth(test: Test): Promise<RunResult> {
 }
 
 describe("stdin", () => {
-  it("pause allows process to exit", async () => {
+  it.skipIf(!process.versions.bun)("pause allows process to exit", async () => {
     // in node, raw stdin behaves differently than pty. run this test in bun only for now.
     expect(await run(bunExe(), { file: "pause.fixture.js", stdin: ["abc\n", "pause\n", "def\n"], end: false }))
       .toMatchInlineSnapshot(`

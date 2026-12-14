@@ -452,7 +452,8 @@
   installNodeStreams(host, builtins, web.kResistStopPropagation);
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
-  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
+  builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer,
+    builtins.stream, builtins.os.constants.signals);
   if (host('workerThreads', 'isMainThread')) {
     const previous = process.stdin;
     const stdin = new builtins.stream.Readable({
@@ -465,14 +466,19 @@
     });
     stdin.fd = 0;
     if (previous.isTTY) stdin.isTTY = true;
-    const wantsInput = () => !stdin.destroyed &&
+    let refed = true;
+    const wantsInput = () => refed && !stdin.destroyed &&
       (stdin.readableFlowing !== false || stdin.listenerCount('readable') > 0);
     const updateRef = () => host('processIo', 'stdinRef', wantsInput());
+    if (host('processIo', 'stdinCanRef')) {
+      stdin.ref = () => { refed = true; updateRef(); return stdin; };
+      stdin.unref = () => { refed = false; updateRef(); return stdin; };
+    }
     stdin.on('pause', updateRef);
     stdin.on('resume', updateRef);
     stdin.on('close', updateRef);
     stdin.on('newListener', (name) => {
-      if (name === 'readable') host('processIo', 'stdinRef', !stdin.destroyed);
+      if (name === 'readable') host('processIo', 'stdinRef', refed && !stdin.destroyed);
     });
     stdin.on('removeListener', (name) => {
       if (name === 'readable') updateRef();
