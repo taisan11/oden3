@@ -9001,6 +9001,20 @@ fn package_exports_and_scoped_module_types() {
 }
 
 #[test]
+fn buffer_string_slices_use_array_buffer_view_byte_ranges() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const backing = Uint8Array.from([0, 0, 65, 66, 67, 68, 0, 0]).buffer;
+      for (const view of [new Uint16Array(backing, 2, 2), new DataView(backing, 2, 4)]) {
+        assert.strictEqual(Buffer.prototype.latin1Slice.call(view, 0, 4), 'ABCD');
+        assert.strictEqual(Buffer.prototype.hexSlice.call(view, 1, 3), '4243');
+      }
+    "#,
+    );
+}
+
+#[test]
 fn buffer_numeric_methods_and_copy() {
     let f = Fixture::new();
     f.check(

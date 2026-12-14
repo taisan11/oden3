@@ -399,6 +399,9 @@
   const typedArrayBytes = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteLength').get;
   const typedArrayOffset = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'byteOffset').get;
   const typedArrayBuffer = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'buffer').get;
+  const dataViewBytes = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteLength').get;
+  const dataViewOffset = Object.getOwnPropertyDescriptor(DataView.prototype, 'byteOffset').get;
+  const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, 'buffer').get;
   function arrayBufferLength(value) {
     try { return bufferByteLength.call(value); } catch {}
     try { return sharedByteLength.call(value); } catch {}
@@ -686,12 +689,15 @@
       return writeBuffer(this, value, offset, Math.min(length, size - offset), name);
     });
     defineBufferMethod(name + 'Slice', function (start = 0, end) {
-      const size = typedArrayLength.call(this);
+      const typed = typedArrayName.call(this) !== undefined;
+      const size = (typed ? typedArrayBytes : dataViewBytes).call(this);
       const first = Math.max(0, Math.trunc(+start) || 0);
       const last = end === undefined ? size : Math.max(0, Math.trunc(+end) || 0);
       if (last > size) throw bufferRange('end', '<= ' + size, last);
       if (first >= last) return '';
-      const bytes = new Uint8Array(typedArrayBuffer.call(this), typedArrayOffset.call(this) + first, last - first);
+      const buffer = (typed ? typedArrayBuffer : dataViewBuffer).call(this);
+      const offset = (typed ? typedArrayOffset : dataViewOffset).call(this);
+      const bytes = new Uint8Array(buffer, offset + first, last - first);
       return host('buffer', 'decode', bytes, encodingName(name));
     });
   }
