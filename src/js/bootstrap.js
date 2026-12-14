@@ -710,6 +710,7 @@
   const cache = Object.create(null);
   const preparsedCommonJS = new Map();
   const loadedCommonJSSources = new WeakMap();
+  let hookedEntryModule;
   const preserveSymlinks = execArgv.includes('--preserve-symlinks') ||
     (host('workerThreads', 'preserveSymlinks') ?? (process.env.NODE_PRESERVE_SYMLINKS === '1'));
   let main;
@@ -1319,6 +1320,15 @@
       case 'isModule': {
         if (!isTypeScript(name)) return isModule(name);
         const format = host('resolveModule', 'format', name);
+        if (moduleHooks.length) {
+          const descriptor = moduleSource(name, 'import', format, {});
+          if (descriptor.format === 'module') {
+            hookedEntryModule = { name, descriptor };
+            return true;
+          }
+          preparsedCommonJS.set(name, descriptor);
+          return false;
+        }
         if (format !== undefined) return format === 'module';
         const source = stripModuleTypes(readText(name), name);
         if (host('detectModule', name, source)) return true;
@@ -1327,7 +1337,13 @@
       }
       case 'resolveImport': return resolveModule(name, referrer.referrer, 'import', referrer.attributes);
       case 'loadImport': {
-        const descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        let descriptor;
+        if (hookedEntryModule?.name === name) {
+          descriptor = hookedEntryModule.descriptor;
+          hookedEntryModule = undefined;
+        } else {
+          descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
+        }
         validateImport(descriptor.format, referrer.attributes);
         return descriptor;
       }

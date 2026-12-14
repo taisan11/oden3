@@ -6848,6 +6848,29 @@ fn synchronous_module_hooks_chain_and_load_sources() {
 }
 
 #[test]
+fn synchronous_load_hooks_run_before_typescript_entry_stripping() {
+    let f = Fixture::new();
+    f.write("hook.cjs", r#"
+        const { registerHooks } = require('node:module');
+        registerHooks({
+            load(url, context, nextLoad) {
+                const format = url.endsWith('/entry.ts') ? 'module' :
+                    url.endsWith('/entry.cts') ? 'commonjs' : undefined;
+                if (format === undefined) return nextLoad(url, context);
+                console.log('load', format);
+                return { format, source: 'console.log("hooked")', shortCircuit: true };
+            },
+        });
+    "#);
+    for (entry, format) in [("entry.ts", "module"), ("entry.cts", "commonjs")] {
+        f.write(entry, "enum NeedsTransformation { Value }");
+        let output = f.run(&["--require", "./hook.cjs", entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), format!("load {format}\nhooked\n"));
+    }
+}
+
+#[test]
 fn esm_named_imports_follow_commonjs_reexports() {
     let f = Fixture::new();
     f.write("entry.cjs", "module.exports = require('./middle.cjs');");
