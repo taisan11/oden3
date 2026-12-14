@@ -24,14 +24,16 @@
       return mode;
     });
     if (Array.isArray(modes) && modes.length > 3) throw new TypeError('Extra file descriptors are not supported');
+    let cmdShell = false;
     if (forceShell || options.shell) {
       const windows = process.platform === 'win32';
       const shell = typeof options.shell === 'string' ? options.shell :
         windows ? process.env.ComSpec || 'cmd.exe' : '/bin/sh';
-      [file, args] = host('childShell', file, args, shell, windows);
+      cmdShell = windows && /(?:^|[\\/])cmd(?:\.exe)?$/i.test(shell);
+      [file, args] = host('childShell', file, args, shell, cmdShell);
     }
     const argv0 = options.argv0 == null ? null : String(options.argv0);
-    return { request: [file, args, cwd, env, stdio, argv0], options, stdio };
+    return { request: [file, args, cwd, env, stdio, argv0, cmdShell], options, stdio };
   }
 
   function limits(options) {

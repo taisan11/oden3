@@ -34,6 +34,8 @@ pub struct Options {
     pub env: Vec<(String, String)>,
     pub stdio: [StdioConfig; 3],
     pub argv0: Option<String>,
+    #[cfg(windows)]
+    pub cmd_shell: bool,
 }
 
 fn reader(mut pipe: impl Read + Send + 'static) -> Receiver<Vec<u8>> {
@@ -76,10 +78,17 @@ fn drain(pipe: &mut Option<Receiver<Vec<u8>>>) -> Vec<u8> {
 impl Process {
     pub fn start(options: Options) -> io::Result<Self> {
         let mut command = Command::new(&options.file);
-        command
-            .args(&options.args)
-            .env_clear()
-            .envs(options.env.iter().cloned());
+        #[cfg(windows)]
+        if options.cmd_shell {
+            use std::os::windows::process::CommandExt;
+            let (expression, flags) = options.args.split_last().unwrap();
+            command.args(flags).raw_arg(format!("\"{expression}\""));
+        } else {
+            command.args(&options.args);
+        }
+        #[cfg(not(windows))]
+        command.args(&options.args);
+        command.env_clear().envs(options.env.iter().cloned());
         if let Some(cwd) = &options.cwd {
             command.current_dir(cwd);
         }

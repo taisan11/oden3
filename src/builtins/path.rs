@@ -37,6 +37,18 @@ fn has_drive(value: &[u16]) -> bool {
     matches!(value, [first, COLON, ..] if drive_letter(*first))
 }
 
+fn is_windows_device_name(value: &[u16]) -> bool {
+    let [a, b, c, suffix @ ..] = value else {
+        return false;
+    };
+    let name = [*a, *b, *c].map(|unit| u8::try_from(unit).unwrap_or_default().to_ascii_uppercase());
+    match (&name, suffix) {
+        (b"CON" | b"PRN" | b"AUX" | b"NUL", []) => true,
+        (b"COM" | b"LPT", [49..=57 | 0xb9 | 0xb2 | 0xb3]) => true,
+        _ => false,
+    }
+}
+
 struct WindowsParts<'a> {
     device: Vec<u16>,
     absolute: bool,
@@ -133,9 +145,22 @@ impl Style {
     }
 
     fn normalize(self, path: &[u16]) -> Vec<u16> {
+        let device = if matches!(self, Self::Windows) {
+            path.iter()
+                .position(|&c| c == COLON)
+                .filter(|&i| is_windows_device_name(&path[..i]))
+                .map(|i| path.split_at(i + 1))
+        } else {
+            None
+        };
         let (mut root, absolute, rest) = match self {
             Self::Posix if path.starts_with(&[SLASH]) => (vec![SLASH], true, path),
             Self::Posix => (vec![], false, path),
+            Self::Windows if let Some((device, rest)) = device => {
+                let mut root = vec![DOT, BACKSLASH];
+                root.extend(device);
+                (root, false, rest)
+            }
             Self::Windows => {
                 let parts = WindowsParts::new(path);
                 (parts.root(), parts.absolute, parts.rest)
@@ -151,6 +176,12 @@ impl Style {
         if matches!(self, Self::Windows)
             && root.is_empty()
             && (has_drive(&body)
+                || path
+                    .split_last()
+                    .is_some_and(|(_, name)| is_windows_device_name(name))
+                || path.iter().enumerate().any(|(i, &c)| {
+                    c == COLON && path.get(i + 1).is_none_or(|&next| windows_sep(next))
+                })
                 || matches!(body.as_slice(), [a, b, BACKSLASH, ..] if *a == u16::from(b'?') && *b == u16::from(b'?')))
         {
             root.extend([DOT, BACKSLASH]);

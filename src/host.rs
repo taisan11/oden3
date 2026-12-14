@@ -867,6 +867,8 @@ fn child_options(scope: &mut PinScope<'_, '_>, value: Local<Value>) -> Option<su
         env,
         stdio: [stdin, stdout, stderr],
         argv0,
+        #[cfg(windows)]
+        cmd_shell: array.get_index(scope, 6)?.is_true(),
     })
 }
 

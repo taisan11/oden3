@@ -4879,6 +4879,9 @@ fn child_process_commands_and_oden3_children() {
       if (process.platform !== 'win32') {
         const result = cp.spawnSync('printf', ['%s', , 'custom-shell'], { shell: '/bin/sh', encoding: 'utf8' });
         assert.strictEqual(result.stdout, 'custom-shell');
+      } else {
+        require('node:fs').writeFileSync('child input.txt', 'quoted argument');
+        assert.strictEqual(cp.execSync('type "child input.txt"', { encoding: 'utf8' }), 'quoted argument');
       }
       assert.throws(() => cp.execSync('echo shell', { maxBuffer: 1 }), { code: 'ENOBUFS' });
       const seen = [];
@@ -5887,6 +5890,11 @@ fn small_node_builtins() {
       const url = require('node:url');
       assert.strictEqual(path.win32, require('node:path/win32'));
       assert.strictEqual(path.win32.normalize('C:/one/../two'), 'C:\\two');
+      assert.strictEqual(path.win32.normalize('CON:foo/../bar'), '.\\CON:bar');
+      assert.strictEqual(path.win32.normalize('LpT5:/../../item'), '.\\LpT5:..\\..\\item');
+      assert.strictEqual(path.win32.normalize('COM10:'), '.\\COM10:');
+      assert.strictEqual(path.win32.normalize('COM9.'), '.\\COM9.');
+      assert.strictEqual(path.win32.normalize('C:COM1:'), 'C:COM1:');
       assert.strictEqual(path.win32.relative('C:/one', 'c:/two'), '..\\two');
       assert.strictEqual(path.win32.join('\\\\server\\share', 'one', '..', 'two'), '\\\\server\\share\\two');
       assert.strictEqual(path.posix.normalize('a//\ud800/./name'), 'a/\ud800/name');

@@ -357,6 +357,7 @@ node	node/parallel/test-timers-unrefed-in-callback.js
 node	node/parallel/test-fs-append-file-sync.js
 node	node/parallel/test-fs-read-file-sync.js
 node	node/parallel/test-fs-readfilesync-pipe-large.js
+node-win32	node/parallel/test-fs-readfilesync-enoent.js
 node	node/parallel/test-fs-syncwritestream.js
 node	node/parallel/test-fs-watch-recursive-sync-write.js
 node	node/parallel/test-fs-write-sync-optional-params.js
@@ -384,3 +385,6 @@ bun-esm	bun/path/dirname.test.js
 bun-esm	bun/path/extname.test.js
 bun-esm	bun/path/parse-format.test.js
 bun-esm	bun/path/to-namespaced-path.test.js
+node-win32	node/parallel/test-module-readonly.js
+node-win32	node/parallel/test-path-win32-normalize-device-names.js
+node-win32	node/parallel/test-require-long-path.js

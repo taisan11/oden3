@@ -16,7 +16,6 @@ node	node/parallel/test-buffer-tostring-rangeerror.js	platform-or-upstream-skip	
 node	node/parallel/test-buffer-write-fast.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-event-emitter-no-error-provided-to-error-event.js	behavior-mismatch	Error: Unhandled error. (undefined)
 node	node/parallel/test-fs-existssync-memleak-longpath.js	missing-fixture	Error: Cannot find module '../common/gc' from
-node	node/parallel/test-fs-readfilesync-enoent.js	platform-or-upstream-skip	Error: Upstream skipped: Windows specific test.
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-not-found.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-fs-rmdir-recursive-sync-warns-on-file.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-fs-sync-fd-leak.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
@@ -27,11 +26,9 @@ node	node/parallel/test-module-loading-deprecated.js	missing-fixture	Error: Cann
 node	node/parallel/test-module-multi-extensions.js	behavior-mismatch	TypeError: Cannot set properties of undefined (setting '.bar')
 node	node/parallel/test-module-parent-deprecation.js	behavior-mismatch	AssertionError: <ref *1> {
 node	node/parallel/test-module-parent-setter-deprecation.js	behavior-mismatch	called 0 times; expected 1
-node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upstream skipped: test only runs on Windows
 node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
 node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
 node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
-node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
 node	node/parallel/test-process-dlopen-error-message-crash.js	missing-fixture	access 'test/addons/not-a-binding'
@@ -48,7 +45,6 @@ node	node/parallel/test-process-load-env-file.js	missing-fixture	Error: Cannot f
 node	node/parallel/test-process-remove-all-signal-listeners.js	behavior-mismatch	AssertionError: null strictEqual 'SIGINT
 node	node/parallel/test-process-setsourcemapsenabled.js	behavior-mismatch	AssertionError: TypeError: process.setSourceMapsEnabled is not a function
 node	node/parallel/test-process-versions.js	missing-fixture	Error: Cannot find module '../../deps/acorn/acorn/package.json' from
-node	node/parallel/test-require-long-path.js	platform-or-upstream-skip	Error: Upstream skipped: this test is Windows-specific.
 node	node/parallel/test-require-symlink.js	behavior-mismatch	AssertionError: 'INCORRECT_VERSION' strictEqual 'CORRECT_VERSION'
 node	node/parallel/test-timers-immediate-queue-throw.js	behavior-mismatch	AssertionError: 0 strictEqual 1
 node	node/parallel/test-timers-max-duration-warning.js	behavior-mismatch	AssertionError: <anonymous> called 3 times; expected 6
