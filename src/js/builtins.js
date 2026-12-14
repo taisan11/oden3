@@ -2705,7 +2705,7 @@
     },
     features: { inspector: false, debug: false, uv: false, ipv6: true,
       tls_alpn: true, tls_sni: true, tls_ocsp: false, tls: true, openssl_is_boringssl: false,
-      cached_builtins: false, require_module: false, typescript: false },
+      cached_builtins: false, require_module: false, typescript: 'strip' },
     cpuUsage, availableMemory: () => host('memory', 'available'),
     constrainedMemory: () => host('memory', 'constrained'),
     _getActiveRequests: () => [...activeFileRequests],

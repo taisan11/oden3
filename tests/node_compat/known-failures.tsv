@@ -1,3 +1,45 @@
+bun-esm	bun/assert/assert-typedarray-deepequal.test.ts	behavior-mismatch	Missing expected exception (AssertionError)
+bun-esm	bun/buffer-concat.test.ts	behavior-mismatch	RangeError: Array buffer allocation failed
+bun-esm	bun/buffer.test.js	behavior-mismatch	with native Buffer.write > length overflow
+bun-esm	bun/events/event-emitter.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
+bun-esm	bun/fs/abort-signal-leak-read-write-file.test.ts	upstream-harness	expect(...).toRun is not a function
+bun-esm	bun/fs/cp.test.ts	behavior-mismatch	force: false' + 'errorOnExist: true' can throw
+bun-esm	bun/fs/dir.test.ts	behavior-mismatch	The "callback" argument must be a function. Received string
+bun-esm	bun/fs/fs-leak.test.js	missing-builtin-or-dependency	Cannot find module 'bun:internal-for-testing'
+bun-esm	bun/fs/fs-mkdir.test.ts	behavior-mismatch	throws for invalid recursive option types
+bun-esm	bun/fs/fs-oom.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:internal-for-testing'
+bun-esm	bun/fs/fs-promises-writeFile-async-iterator.test.ts	behavior-mismatch	The "data" argument must be of type string or an instance of Buffer
+bun-esm	bun/fs/fs-stats-truncate.test.ts	behavior-mismatch	TypeError: e is not iterable
+bun-esm	bun/fs/fs.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
+bun-esm	bun/fs/glob.test.ts	missing-api	fs.glob > has a length of 3
+bun-esm	bun/module/node-module-module.test.js	upstream-harness	does not provide an export named 'ospath'
+bun-esm	bun/module/require-extensions.test.ts	missing-api	require.extensions shape makes sense
+bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+bun-esm	bun/process/process-nexttick.test.js	behavior-mismatch	process.nextTick runs after queueMicrotask
+bun-esm	bun/process/process-on.test.ts	upstream-harness	process-on-fixture.ts
+bun-esm	bun/process/process-stdin.test.ts	missing-builtin-or-dependency	Bun.spawn is not a function
+bun-esm	bun/process/process-stdio.test.ts	missing-builtin-or-dependency	Cannot import module 'bun' from
+bun-esm	bun/process/process.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+bun-esm	bun/process/stdin/stdin-fixtures.test.ts	upstream-harness	Not all stdin was sent
+bun-esm	bun/timers/node-timers.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:jsc'
+bun-esm	bun/url/pathToFileURL.test.ts	upstream-harness	expect(...).toRun is not a function
+bun-esm	bun/url/url-domain-ascii-unicode.test.js	behavior-mismatch	'null' deepStrictEqual null
+bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
+bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
+bun-esm	bun/url/url-parse-format.test.js	missing-api	url.parse is not a function
+bun-esm	bun/url/url-parse-ipv6.test.ts	missing-api	url.parse is not a function
+bun-esm	bun/url/url-relative.test.js	missing-api	url.resolveObject is not a function
+bun-esm	bun/url/url.test.ts	missing-api	does not provide an export named 'parse'
+bun-esm	bun/util/bun-inspect.test.ts	missing-builtin-or-dependency	Cannot import module 'strip-ansi'
+bun-esm	bun/util/custom-inspect.test.js	behavior-mismatch	'{[Symbol(nodejs.util.inspect.custom)]:512}' strictEqual '{Symbol(nodejs.util.inspect.custom):512}'
+bun-esm	bun/util/mime-api.test.ts	missing-api	does not provide an export named 'MIMEParams'
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
+bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
+bun-esm	bun/util/test-aborted.test.ts	missing-api	does not provide an export named 'aborted'
+bun-esm	bun/util/test-util-types.test.js	missing-api	Missing isEventTarget
+bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
+bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	util.promisify > promisify.custom > double promisify
+bun-esm	bun/util/util.test.js	missing-api	util.isArray is not a function
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
 node	node/parallel/test-assert-esm-cjs-message-verify.js	upstream-harness	Upstream skipped: requires --input-type for CommonJS and ESM eval
@@ -53,52 +95,3 @@ node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject
 node	node/parallel/test-util-inspect-namespace.js	missing-api	TypeError: SourceTextModule is not a constructor
 node	node/parallel/test-util-inspect-proxy.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-util-inspect.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
-direct	bun/assert/assert-promise.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/assert/assert-typedarray-deepequal.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/assert/assert.spec.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/buffer-concat.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/buffer-resolveObjectURL.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/buffer.test.js	upstream-harness	does not provide an export named 'afterEach'
-direct	bun/events/event-emitter.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/abort-signal-leak-read-write-file.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/cp.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/dir.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/fs/fs-leak.test.js	module-interop	ReferenceError: require is not defined
-direct	bun/fs/fs-mkdir.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/fs-oom.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/fs-promises-writeFile-async-iterator.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/fs-stats-truncate.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/fs.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/fs/glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/fs/promises.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'tempDirWithFiles
-bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'bunEnv
-direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/path/matches-glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/process/process-nexttick.test.js	upstream-harness	Async tests are not supported by this shim
-direct	bun/process/process-on.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/process/process-stdin.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/process/process-stdio.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/process/process.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-direct	bun/process/stdin/stdin-fixtures.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/timers/node-timers.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/timers.promises/timers.promises.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/url/pathToFileURL.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/url/url-domain-ascii-unicode.test.js	behavior-mismatch	'null' deepStrictEqual null
-bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
-bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
-bun-esm	bun/url/url-parse-format.test.js	missing-api	Error: url.parse then url.format: url.parse: url.parse is not a function
-direct	bun/url/url-parse-ipv6.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/url/url-relative.test.js	missing-api	Error: url.resolveObject: source is false: url.resolveObject is not a function
-direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined
-direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
-bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toMatchObject is not a function
-direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/test-util-types.test.js	module-interop	ReferenceError: require is not defined
-bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
-bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	Error: util.promisify: promisify.custom: double promisify:
-bun-esm	bun/util/util.test.js	upstream-harness	Error: util: inherits: expect(...).toBeDefined is not a function

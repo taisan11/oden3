@@ -468,11 +468,11 @@ pub fn dispatch<'s>(
     let path = Path::new(&input);
     match mode.as_str() {
         "type" | "format" => {
-            let format = if input.ends_with(".mjs") {
+            let format = if input.ends_with(".mjs") || input.ends_with(".mts") {
                 Some("module")
-            } else if input.ends_with(".cjs") {
+            } else if input.ends_with(".cjs") || input.ends_with(".cts") {
                 Some("commonjs")
-            } else if input.ends_with(".js")
+            } else if (input.ends_with(".js") || input.ends_with(".ts"))
                 && let Some((_, pkg)) =
                     package_scope(scope, path.parent().unwrap_or(Path::new(".")))?
             {
