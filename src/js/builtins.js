@@ -870,6 +870,7 @@
   function encodedName(name, options) {
     const encoding = fileEncoding(options);
     if (!encoding || encoding === 'utf8') return name;
+    if (encoding === 'buffer' && ArrayBuffer.isView(name)) return Buffer.from(name);
     const bytes = Buffer.from(name);
     return encoding === 'buffer' ? bytes : bytes.toString(encoding);
   }
@@ -978,8 +979,13 @@
       fsCall('cp', async, src, dst, null, null, null, recursive, force, errorOnExist, shallow);
     if (filter === undefined) return copy(from, to, false);
     if (typeof filter !== 'function') throw invalidArgumentValue('options.filter', 'of type function', filter);
-    const children = (dir) => fileMethods.readdir(async, dir);
+    const rawNames = path.sep === '/';
+    const children = (dir) => fileMethods.readdir(async, dir, rawNames ? 'buffer' : undefined);
     const appendEntry = (parent, name) => {
+      if (rawNames) {
+        const prefix = Buffer.isBuffer(parent) ? parent : Buffer.from(parent);
+        return Buffer.concat(prefix.at(-1) === 47 ? [prefix, name] : [prefix, Buffer.from('/'), name]);
+      }
       const prefix = parent.toString();
       const needsSeparator = !prefix.endsWith(path.sep) &&
         !(path.sep === '\\' && (prefix.endsWith('/') || /^[a-z]:$/i.test(prefix)));
@@ -1021,12 +1027,12 @@
     rmdir: (async, name, opts) => fsCall('rmdir', async, filePath(name), null, null, null, null, opts?.recursive === true),
     readdir(async, name, opts) {
       const path = filePath(name);
-      return mapFile(async, fsCall('readdir', async, path), (entries) => entries.map(([name, kind]) =>
+      return mapFile(async, fsCall('readdir', async, path, fileEncoding(opts) === 'buffer'), (entries) => entries.map(([name, kind]) =>
         opts?.withFileTypes ? new Dirent(encodedName(name, opts), kind, path) : encodedName(name, opts)));
     },
     opendir(async, name, opts) {
       const path = filePath(name);
-      return mapFile(async, fsCall('opendir', async, path), (entries) =>
+      return mapFile(async, fsCall('opendir', async, path, fileEncoding(opts) === 'buffer'), (entries) =>
         new Dir(path, entries.map(([name, kind]) => new Dirent(encodedName(name, opts), kind, path))));
     },
     unlink: (async, name) => fsCall('unlink', async, filePath(name)),

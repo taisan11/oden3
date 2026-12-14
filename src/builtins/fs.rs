@@ -5,6 +5,7 @@ use crate::{
 };
 use std::{
     collections::HashMap,
+    ffi::OsString,
     fs::{self, File, Metadata, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
@@ -143,7 +144,7 @@ enum Output {
     Count(usize),
     Opened(File),
     Stats(Metadata, bool),
-    Entries(Vec<(String, u8)>),
+    Entries(Vec<(OsString, u8)>, bool),
 }
 
 struct Error {
@@ -286,18 +287,15 @@ fn utimes(path: &Path, atime: f64, mtime: f64) -> io::Result<()> {
     }
 }
 
-fn list(path: &Path) -> io::Result<Output> {
+fn list(path: &Path, raw: bool) -> io::Result<Output> {
     let mut entries = fs::read_dir(path)?
         .map(|entry| {
             let entry = entry?;
-            Ok((
-                entry.file_name().to_string_lossy().into_owned(),
-                kind(entry.file_type()?),
-            ))
+            Ok((entry.file_name(), kind(entry.file_type()?)))
         })
         .collect::<io::Result<Vec<_>>>()?;
     entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    Ok(Output::Entries(entries))
+    Ok(Output::Entries(entries, raw))
 }
 
 fn link(from: &Path, to: &Path, directory: bool) -> io::Result<()> {
@@ -611,15 +609,25 @@ fn finish<'s>(
                 .collect::<Vec<_>>();
             v8::Array::new_with_elements(scope, &fields).into()
         }
-        Output::Entries(entries) => {
+        Output::Entries(entries, raw) => {
             let entries = entries
                 .into_iter()
                 .map(|(name, kind)| {
-                    let name = js_string(scope, &name);
+                    let name = if raw {
+                        #[cfg(unix)]
+                        let bytes = name.as_bytes();
+                        #[cfg(not(unix))]
+                        let text = name.to_string_lossy();
+                        #[cfg(not(unix))]
+                        let bytes = text.as_bytes();
+                        byte_array(scope, bytes)?
+                    } else {
+                        js_string(scope, &name.to_string_lossy())
+                    };
                     let kind = v8::Integer::new(scope, i32::from(kind)).into();
-                    v8::Array::new_with_elements(scope, &[name, kind]).into()
+                    Some(v8::Array::new_with_elements(scope, &[name, kind]).into())
                 })
-                .collect::<Vec<_>>();
+                .collect::<Option<Vec<_>>>()?;
             v8::Array::new_with_elements(scope, &entries).into()
         }
     };
@@ -788,7 +796,7 @@ pub fn dispatch<'s>(
                 "fstat" => {
                     target.with_file(|f| f.metadata().map(|meta| Output::Stats(meta, bigint)))
                 }
-                "readdir" | "opendir" => list(p),
+                "readdir" | "opendir" => list(p, bigint),
                 "mkdir" => {
                     let first = recursive
                         .then(|| {

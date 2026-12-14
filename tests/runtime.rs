@@ -8460,6 +8460,22 @@ fn filesystem_buffer_paths_keep_non_utf8_bytes() {
         await fs.promises.rename(source, dest);
         assert.strictEqual(fs.existsSync(source), false);
         assert.strictEqual(await fs.promises.readFile(dest, 'utf8'), 'content');
+        fs.mkdirSync('source');
+        const rawEntry = Buffer.concat([Buffer.from('source/'), dest]);
+        fs.renameSync(dest, rawEntry);
+        const [entry] = fs.readdirSync('source', { encoding: 'buffer' });
+        assert.deepStrictEqual(entry, dest);
+        const sourceDir = fs.opendirSync('source', { encoding: 'buffer' });
+        assert.deepStrictEqual(sourceDir.readSync().name, dest);
+        sourceDir.closeSync();
+        const options = { recursive: true, filter: () => true };
+        fs.cpSync('source', 'sync-copy', options);
+        await fs.promises.cp('source', 'async-copy', options);
+        for (const dir of ['sync-copy/', 'async-copy/']) {
+          const copied = Buffer.concat([Buffer.from(dir), dest]);
+          assert.strictEqual(fs.readFileSync(copied, 'utf8'), 'content');
+        }
+        fs.renameSync(rawEntry, dest);
         console.log('buffer paths ok');
       })();
     "#,
