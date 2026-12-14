@@ -14,6 +14,7 @@ mod host_resources;
 #[cfg(unix)]
 mod posix_process;
 mod subprocess;
+mod typescript;
 
 use std::{
     path::{Path, PathBuf, Prefix},

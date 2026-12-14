@@ -5842,6 +5842,65 @@ fn commonjs_wrapper_can_start_with_a_newline() {
 }
 
 #[test]
+fn typescript_modules_and_type_stripping() {
+    let f = Fixture::new();
+    f.write("types.ts", "export type Value = number;");
+    f.write(
+        "esm.mts",
+        "import type { Value } from './types.ts'; export const result: Value = 42;",
+    );
+    f.write("cjs.cts", "const n: number = 42; exports.result = n;");
+    f.write("ambiguous.ts", "const n: number = 42; module.exports = n;");
+    f.write("cjs-entry.ts", "const n: number = 41; console.log(n + 1);");
+    f.write(
+        "entry.ts",
+        "import { result } from './esm.mts'; import cjs from './cjs.cts'; console.log(result, cjs.result);",
+    );
+    f.write("scoped/package.json", r#"{"type":"module"}"#);
+    f.write(
+        "scoped/entry.ts",
+        "const n: number = 42; console.log(import.meta.url.endsWith('/entry.ts'), n);",
+    );
+    for (entry, expected) in [
+        ("cjs-entry.ts", "42\n"),
+        ("entry.ts", "42 42\n"),
+        ("scoped/entry.ts", "true 42\n"),
+    ] {
+        let output = f.run(&[entry]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!(stdout(&output), expected);
+    }
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { stripTypeScriptTypes } = require('node:module');
+      assert.equal(require('./cjs.cts').result, 42);
+      assert.equal(require('./ambiguous.ts'), 42);
+      assert.equal(require('./esm.mts').result, 42);
+      assert.equal(stripTypeScriptTypes('const x: number = 1;'), 'const x         = 1;');
+      assert.equal(stripTypeScriptTypes('const x: number = 1;', { sourceUrl: 'foo.ts' }),
+        'const x         = 1;\n\n//# sourceURL=foo.ts');
+      assert.throws(() => stripTypeScriptTypes({}), { code: 'ERR_INVALID_ARG_TYPE' });
+      assert.throws(() => stripTypeScriptTypes('', { mode: 'invalid' }), { code: 'ERR_INVALID_ARG_VALUE' });
+      assert.throws(() => stripTypeScriptTypes('', { sourceMap: true }), { code: 'ERR_INVALID_ARG_VALUE' });
+      assert.throws(() => stripTypeScriptTypes('enum N { A }'),
+        { name: 'SyntaxError', code: 'ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX' });
+      assert.throws(() => stripTypeScriptTypes('const a: ='),
+        { name: 'SyntaxError', code: 'ERR_INVALID_TYPESCRIPT_SYNTAX' });
+      const result = stripTypeScriptTypes('enum N { A }; globalThis.answer = N.A;', {
+        mode: 'transform', sourceMap: true, sourceUrl: '日本語.ts',
+      });
+      eval(result);
+      assert.equal(globalThis.answer, 0);
+      const inline = /sourceMappingURL=data:application\/json;base64,([^\n]+)/.exec(result)[1];
+      const map = JSON.parse(Buffer.from(inline, 'base64').toString());
+      assert.deepEqual(map.sources, ['日本語.ts']);
+      assert.ok(map.mappings.length > 0);
+    "#,
+    );
+}
+
+#[test]
 fn module_builtin_create_require() {
     let f = Fixture::new();
     f.write("peer/value.js", "module.exports = { id: 42 };");

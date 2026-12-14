@@ -1,7 +1,23 @@
-import path from 'node:path';
-import shim from './bun/shim.cjs';
-Object.assign(globalThis, shim);
-const entry = path.resolve(process.argv[2]);
-globalThis.__filename = entry;
-globalThis.__dirname = path.dirname(entry);
-await import('./' + process.argv[2]);
+
+const filename = resolve(process.argv[2]);
+const fixtureRoot = pathToFileURL(resolve('bun') + sep).href;
+registerHooks({
+  load(url, context, nextLoad) {
+    const result = nextLoad(url, context);
+    if (result.format !== 'module' || !url.startsWith(fixtureRoot)) return result;
+    return {
+      ...result,
+      source: result.source.replace(
+        /^\uFEFF?(?:#![^\n]*\n)?/,
+        '$&import.meta.dir = import.meta.dirname; import.meta.path = import.meta.filename; ',
+      ),
+    };
+  },
+});
+process.argv.splice(1, 2, filename);
+Object.assign(globalThis, shim, {
+  require: createRequire(filename),
+  __filename: filename,
+  __dirname: dirname(filename),
+});
+await import(pathToFileURL(filename).href);
