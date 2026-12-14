@@ -930,6 +930,8 @@
     }
     const target = fileTarget(filename);
     const owned = typeof target !== 'number';
+    const requestedEncoding = fileEncoding(options);
+    const encoding = encodingName(typeof requestedEncoding === 'string' && requestedEncoding ? requestedEncoding : 'utf8');
     const signal = options?.signal;
     const abort = () => {
       if (signal?.aborted) throw Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
@@ -942,7 +944,7 @@
       abort();
       for await (const chunk of data) {
         abort();
-        await writeFile(true, 'writeFile', fd, chunk, options);
+        await writeFile(true, 'writeFile', fd, chunk, encoding);
       }
     } finally {
       if (owned) await fileMethods.close(true, fd);

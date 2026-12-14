@@ -7248,6 +7248,11 @@ fn filesystem_operations_across_sync_callbacks_and_promises() {
         assert(dir.startsWith('sample-') && dir.length === 13);
         const file = join(dir, 'item');
         await p.writeFile(pathToFileURL(file), 'hello');
+        let iterated = false;
+        const chunks = (async function* () { iterated = true; yield 'replacement'; })();
+        await assert.rejects(p.writeFile(file, chunks, { encoding: 'invalid' }), { code: 'ERR_UNKNOWN_ENCODING' });
+        assert.strictEqual(iterated, false);
+        assert.strictEqual(fs.readFileSync(file, 'utf8'), 'hello');
         const fd = fs.openSync(file, fs.constants.O_RDWR);
         const read = Buffer.alloc(5);
         assert.strictEqual(fs.readSync(fd, read, 1, 3, 1), 3);
