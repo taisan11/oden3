@@ -393,19 +393,31 @@ fn posix_dirname(path: &[u16]) -> &[u16] {
     }
 }
 
-fn cwd(scope: &mut PinScope<'_, '_>, getter: Local<Value>) -> Option<Vec<u16>> {
-    if let Ok(function) = Local::<v8::Function>::try_from(getter) {
+fn cwd(scope: &mut PinScope<'_, '_>, getter: Local<Value>, style: Style) -> Option<Vec<u16>> {
+    let units = if let Ok(function) = Local::<v8::Function>::try_from(getter) {
         let undefined = v8::undefined(scope).into();
         let value = function.call(scope, undefined, &[])?;
-        return argument(scope, value);
-    }
-    match std::env::current_dir() {
-        Ok(cwd) => Some(cwd.to_string_lossy().encode_utf16().collect()),
-        Err(error) => {
-            throw_error(scope, &error.to_string());
-            None
+        argument(scope, value)?
+    } else {
+        match std::env::current_dir() {
+            Ok(cwd) => cwd.to_string_lossy().encode_utf16().collect(),
+            Err(error) => {
+                throw_error(scope, &error.to_string());
+                return None;
+            }
         }
+    };
+    if cfg!(windows) && matches!(style, Style::Posix) {
+        let mut converted: Vec<u16> = units
+            .into_iter()
+            .map(|c| if c == BACKSLASH { SLASH } else { c })
+            .collect();
+        if let Some(index) = converted.iter().position(|&c| c == SLASH) {
+            converted.drain(..index);
+        }
+        return Some(converted);
     }
+    Some(units)
 }
 
 pub fn dispatch<'s>(
@@ -442,7 +454,7 @@ pub fn dispatch<'s>(
                 Some(part.ok_or(()))
             } else if !read_cwd {
                 read_cwd = true;
-                Some(cwd(scope, cwd_getter).ok_or(()))
+                Some(cwd(scope, cwd_getter, style).ok_or(()))
             } else {
                 None
             }
@@ -501,7 +513,7 @@ pub fn dispatch<'s>(
         }
         "relative" => {
             let to = argument(scope, args.get(4))?;
-            let cwd = cwd(scope, args.get(5))?;
+            let cwd = cwd(scope, args.get(5), style)?;
             js_units(scope, &style.relative(&path, &to, &cwd))
         }
         "glob" => {
@@ -528,7 +540,13 @@ pub fn dispatch<'s>(
         }
         "namespace" => {
             let resolved = style
-                .resolve([Ok::<_, ()>(path.clone()), cwd(scope, args.get(4)).ok_or(())].into_iter())
+                .resolve(
+                    [
+                        Ok::<_, ()>(path.clone()),
+                        cwd(scope, args.get(4), style).ok_or(()),
+                    ]
+                    .into_iter(),
+                )
                 .ok()?;
             if matches!(resolved.as_slice(), [BACKSLASH, BACKSLASH, third, ..] if *third != DOT && *third != u16::from(b'?'))
             {
