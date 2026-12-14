@@ -5,13 +5,13 @@ use v8::{Global, Local, PinScope, Value};
 type Finish<T> =
     for<'a> fn(&mut PinScope<'a, '_>, T) -> Option<Result<Local<'a, Value>, Local<'a, Value>>>;
 
+type StdinRequests = std::sync::mpsc::Sender<tokio::sync::oneshot::Sender<Vec<u8>>>;
+
 #[derive(Default)]
 pub struct ProcessIo {
     #[cfg(unix)]
     signals: std::collections::HashMap<i32, Arc<tokio::sync::Mutex<tokio::signal::unix::Signal>>>,
-    stdin: Option<
-        Arc<std::sync::Mutex<std::sync::mpsc::Sender<tokio::sync::oneshot::Sender<Vec<u8>>>>>,
-    >,
+    stdin: Option<Arc<std::sync::Mutex<StdinRequests>>>,
     stdin_job: Option<usize>,
 }
 
