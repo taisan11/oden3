@@ -979,6 +979,12 @@
     if (filter === undefined) return copy(from, to, false);
     if (typeof filter !== 'function') throw invalidArgumentValue('options.filter', 'of type function', filter);
     const children = (dir) => fileMethods.readdir(async, dir);
+    const appendEntry = (parent, name) => {
+      const prefix = parent.toString();
+      const needsSeparator = !prefix.endsWith(path.sep) &&
+        !(path.sep === '\\' && (prefix.endsWith('/') || /^[a-z]:$/i.test(prefix)));
+      return prefix + (needsSeparator ? path.sep : '') + name;
+    };
     const visit = (src, dst) => {
       const accepted = filter(src.toString(), dst.toString());
       if (!async && accepted && typeof accepted.then === 'function') {
@@ -989,7 +995,7 @@
         return mapFile(async, copy(src, dst, true), (directory) => {
           if (!directory) return;
           return mapFile(async, children(src), (entries) => {
-            const next = (name) => visit(path.join(src.toString(), name), path.join(dst.toString(), name));
+            const next = (name) => visit(appendEntry(src, name), appendEntry(dst, name));
             if (async) return (async () => { for (const name of entries) await next(name); })();
             for (const name of entries) next(name);
           });

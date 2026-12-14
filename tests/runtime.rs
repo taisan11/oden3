@@ -7348,6 +7348,30 @@ fn filesystem_cp_does_not_follow_destination_symlinks() {
 
 #[test]
 #[cfg(unix)]
+fn filesystem_filtered_cp_preserves_symlink_path_components() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const assert = require('node:assert/strict');
+      fs.mkdirSync('data/nested', { recursive: true });
+      fs.symlinkSync('data/nested', 'link');
+      fs.writeFileSync('data/entry', 'content');
+      const options = { recursive: true, filter: () => true };
+      (async () => {
+        fs.cpSync('link/..', 'sync-copy', options);
+        await fs.promises.cp('link/..', 'async-copy', options);
+        for (const dir of ['sync-copy', 'async-copy']) {
+          assert.strictEqual(fs.readFileSync(dir + '/entry', 'utf8'), 'content');
+        }
+        console.log('copy ok');
+      })();
+    "#,
+    );
+}
+
+#[test]
+#[cfg(unix)]
 fn filesystem_cp_preserves_destination_symlink_if_source_is_unreadable() {
     use std::os::unix::fs::PermissionsExt;
 
