@@ -519,7 +519,7 @@
     const { fs, path } = builtins;
     const files = new Set();
     const script = /\.[cm]?[jt]s$/;
-    const testName = /^(?:test(?:[-_.].+)?|.+[-_.]test)\.[cm]?[jt]s$/;
+    const testName = /^(?:test|test-[\s\S]*|[\s\S]*[._-]test)\.[cm]?[jt]s$/;
     function walk(directory, inTest, accept) {
       for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
         const filename = path.join(directory, entry.name);
@@ -530,7 +530,9 @@
         }
       }
     }
-    const defaults = (filename, base, inTest) => (inTest ? script : testName).test(base);
+    const defaults = (filename, base, inTest) =>
+      !path.relative(cwd, filename).split(path.sep).some(part => part.startsWith('.')) &&
+      (inTest ? script : testName).test(base);
     if (!requested.length) walk(cwd, false, defaults);
     for (const filename of requested) {
       const absolute = path.resolve(cwd, filename);

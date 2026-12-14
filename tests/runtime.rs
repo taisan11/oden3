@@ -5399,6 +5399,9 @@ fn node_test_cli_discovers_typescript() {
         ("tests/entry.test.ts", "ts"),
         ("tests/test-entry.mts", "mts"),
         ("test/nested/entry.cts", "cts"),
+        ("tests/test-.ts", "empty-suffix"),
+        ("tests/entry_test.mts", "underscore"),
+        ("tests/test.cts", "exact"),
     ] {
         f.write(
             file,
@@ -5406,9 +5409,18 @@ fn node_test_cli_discovers_typescript() {
         );
     }
     f.write("tests/ignored.ts", "throw Error('unmatched script ran');");
+    for file in [
+        "tests/test.setup.ts",
+        "tests/test_config.ts",
+        "tests/.hidden.test.ts",
+        ".hidden/test-entry.ts",
+        "test/.hidden/entry.ts",
+    ] {
+        f.write(file, "throw Error('unmatched script ran');");
+    }
     let output = f.run(&["--test"]);
     assert!(output.status.success(), "{}\n{}", stdout(&output), stderr(&output));
-    for label in ["ts", "mts", "cts"] {
+    for label in ["ts", "mts", "cts", "empty-suffix", "underscore", "exact"] {
         assert!(stdout(&output).contains(&format!("discovered {label}")), "{}", stdout(&output));
     }
 }
