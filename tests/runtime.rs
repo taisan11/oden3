@@ -8942,6 +8942,12 @@ fn assert_matches_exception_types_and_reports_mismatches() {
     Fixture::new().check(
         r#"
       const assert = require('node:assert');
+      const vm = require('node:vm');
+      const foreign = vm.runInNewContext("Object.assign(new Error('foreign error'), { code: 'ERR_FOREIGN' })");
+      const throwForeign = () => { throw foreign; };
+      assert.throws(throwForeign, /foreign error/);
+      assert.throws(() => assert.throws(throwForeign, /ERR_FOREIGN/),
+        error => error.code === 'ERR_ASSERTION' && error.actual === foreign);
       const error = new TypeError('wrong type');
       const throwError = () => { throw error; };
       assert.throws(() => assert.throws(throwError, RangeError), {

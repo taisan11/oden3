@@ -2497,7 +2497,7 @@
   const partialDeepStrictEqual = equality('partialDeepStrictEqual', (a, b) => deepCompare(a, b, 'partial'));
   function matchesErrorText(expected, error) {
     if (RegExp.prototype.test.call(expected, String(error))) return true;
-    return types.isNativeError(error) && typeof error.code === 'string' &&
+    return error instanceof Error && typeof error.code === 'string' &&
       RegExp.prototype.test.call(expected, error.name + ' [' + error.code + ']: ' + error.message);
   }
   const noException = Symbol('no exception');
