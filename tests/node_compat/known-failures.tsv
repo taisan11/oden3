@@ -23,7 +23,6 @@ bun-esm	bun/process/process.test.js	missing-builtin-or-dependency	Error: Cannot 
 bun-esm	bun/process/stdin/stdin-fixtures.test.ts	upstream-harness	Not all stdin was sent
 bun-esm	bun/timers/node-timers.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:jsc'
 bun-esm	bun/url/pathToFileURL.test.ts	upstream-harness	expect(...).toRun is not a function
-bun-esm	bun/url/url-domain-ascii-unicode.test.js	behavior-mismatch	'null' deepStrictEqual null
 bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format
 bun-esm	bun/url/url-is-url.test.js	module-interop	SyntaxError: The requested module 'node:url' does not provide an export named 'parse
 bun-esm	bun/url/url-parse-format.test.js	missing-api	url.parse is not a function
@@ -42,11 +41,10 @@ bun-esm	bun/util/util-promisify.test.js	behavior-mismatch	util.promisify > promi
 bun-esm	bun/util/util.test.js	missing-api	util.isArray is not a function
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
-node	node/parallel/test-assert-esm-cjs-message-verify.js	upstream-harness	Upstream skipped: requires --input-type for CommonJS and ESM eval
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
 node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
 node	node/parallel/test-assert-partial-deep-equal.js	missing-api	TypeError: vm.runInNewContext is not a constructor
-node	node/parallel/test-assert.js	behavior-mismatch	not ok - Errors created in different contexts
+node	node/parallel/test-assert.js	behavior-mismatch	not ok - assert.throws()
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-constructor-deprecation-error.js	behavior-mismatch	called 0 times; expected 1
 node	node/parallel/test-buffer-constructor-node-modules-paths.js	behavior-mismatch	AssertionError: 'oden3: No such file or directory (os error 2)' strictEqual '

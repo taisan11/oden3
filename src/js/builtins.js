@@ -207,7 +207,7 @@
   }
   function domainName(value, op) {
     if (op === undefined) throw Object.assign(new TypeError('The "domain" argument must be specified'), { code: 'ERR_MISSING_ARGS' });
-    return host('url', op, String(value));
+    return host('url', op, `${value}`);
   }
   function formatURL(value, options) {
     if (value instanceof URL) {
@@ -2287,7 +2287,7 @@
     return 'Expected values to be strictly deep-equal:\n+ actual - expected\n\n' + lines.join('\n') + '\n';
   }
   function assertion(actual, expected, operator, message) {
-    if (message instanceof Error) throw message;
+    if (types.isNativeError(message)) throw message;
     throw new AssertionError({ message, actual, expected, operator });
   }
   function ok(value, message) {
@@ -2685,7 +2685,7 @@
     else if (arg.startsWith('--redirect-warnings=')) warningFileFlag = arg.slice('--redirect-warnings='.length);
     else if (arg === '--title') processTitle = execArgv[++i];
     else if (arg.startsWith('--title=')) processTitle = arg.slice('--title='.length);
-    else if (['-e', '--eval', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
+    else if (['-e', '--eval', '-pe', '--input-type', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
   }
   const utilBinding = Object.fromEntries([
     'isAnyArrayBuffer', 'isArrayBuffer', 'isArrayBufferView', 'isAsyncFunction', 'isDataView',

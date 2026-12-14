@@ -86,6 +86,7 @@ node	node/parallel/test-process-execpath.js
 node	node/parallel/test-process-getactiveresources-track-active-requests.js
 node	node/parallel/test-require-enoent-dir.js
 node	node/parallel/test-assert-async.js
+node	node/parallel/test-assert-esm-cjs-message-verify.js
 node	node/parallel/test-assert-builtins-not-read-from-filesystem.js
 node	node/parallel/test-assert-calltracker-calls.js
 node	node/parallel/test-assert-calltracker-getCalls.js
@@ -372,6 +373,7 @@ node	node/parallel/test-querystring-escape.js
 node	node/parallel/test-querystring.js
 node	node/parallel/test-url-pathtofileurl.js
 bun-esm	bun/url/url-canParse-whatwg.test.js
+bun-esm	bun/url/url-domain-ascii-unicode.test.js
 bun-esm	bun/url/url-fileurltopath.test.js
 bun-esm	bun/url/url-format-invalid-input.test.js
 bun-esm	bun/url/url-parse-invalid-input.test.js

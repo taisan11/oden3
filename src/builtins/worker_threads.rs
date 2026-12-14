@@ -134,7 +134,7 @@ pub fn dispatch<'s>(
                 .unwrap_or_default();
 
             let (argv, eval_code) = if is_eval {
-                (vec![exec_path], Some(source))
+                (vec![exec_path], Some(crate::Eval::CommonJs(source)))
             } else {
                 let path = std::path::absolute(&source)
                     .and_then(|p| crate::canonical_path(&p))

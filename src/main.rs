@@ -52,6 +52,8 @@ struct CliOptions {
     abort_on_uncaught_exception: bool,
     expose_internals: bool,
     eval_code: Option<String>,
+    eval_module: bool,
+    print_eval: bool,
     v8_flags: Vec<String>,
     exec_argv: Vec<String>,
     script: Option<std::ffi::OsString>,
@@ -66,6 +68,8 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
         abort_on_uncaught_exception: false,
         expose_internals: false,
         eval_code: None,
+        eval_module: false,
+        print_eval: false,
         v8_flags: Vec::new(),
         exec_argv: Vec::new(),
         script: None,
@@ -142,16 +146,38 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
             };
             opts.exec_argv.push(text.into_owned());
             opts.exec_argv.push(value.to_string_lossy().into_owned());
+        } else if text == "--input-type" || text.starts_with("--input-type=") {
+            let value = if let Some(value) = text.strip_prefix("--input-type=") {
+                value.to_owned()
+            } else {
+                args.next()
+                    .ok_or("--input-type requires an argument")?
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            opts.eval_module = match value.as_str() {
+                "module" => true,
+                "commonjs" => false,
+                _ => return Err("--input-type must be \"module\" or \"commonjs\"".into()),
+            };
+            if text == "--input-type" {
+                opts.exec_argv.push(text.into_owned());
+                opts.exec_argv.push(value);
+            } else {
+                opts.exec_argv.push(text.into_owned());
+            }
         } else if matches!(text.as_ref(), "-e" | "--eval" | "-pe") {
             let Some(code) = args.next() else {
                 return Err(format!("{text} requires an argument"));
             };
             let code = code.to_string_lossy().into_owned();
+            opts.print_eval = text == "-pe";
             opts.exec_argv.push(text.into_owned());
             opts.exec_argv.push(code.clone());
             opts.eval_code = Some(code);
         } else if let Some(code) = text.strip_prefix("--eval=") {
             opts.eval_code = Some(code.to_owned());
+            opts.print_eval = false;
             opts.exec_argv.push(text.into_owned());
         } else if text.starts_with("--max-old-space-size=")
             || text.starts_with("--max-semi-space-size=")
@@ -238,9 +264,14 @@ pub(crate) fn abort_uncaught() -> ! {
     std::process::abort();
 }
 
+pub(crate) enum Eval {
+    CommonJs(String),
+    Module(String),
+}
+
 pub(crate) fn run_isolate(
     argv: Vec<String>,
-    eval_code: Option<String>,
+    eval: Option<Eval>,
     abort_on_uncaught: bool,
     expose_internals: bool,
     exec_argv: Vec<String>,
@@ -330,7 +361,7 @@ pub(crate) fn run_isolate(
     let context = Local::new(scope, context);
     let scope = &mut v8::ContextScope::new(scope, context);
     v8::tc_scope!(let scope, scope);
-    let result = run(scope, &argv, &exec_args, eval_code.as_deref());
+    let result = run(scope, &argv, &exec_args, eval.as_ref());
     builtins::napi::finalize_addons(scope);
     match result {
         Some(code) => (code, None),
@@ -396,6 +427,10 @@ fn main() -> ExitCode {
             opts.rest.into_iter(),
         ));
     }
+    if opts.eval_module && opts.print_eval {
+        eprintln!("oden3: --print cannot be used with ESM input");
+        return ExitCode::from(1);
+    }
     let exec_path = std::env::current_exe().unwrap_or_else(|_| executable.into());
     let mut argv = vec![exec_path.to_string_lossy().into_owned()];
     if opts.eval_code.is_none() {
@@ -437,7 +472,11 @@ fn main() -> ExitCode {
     initialize_v8();
     let (code, _) = run_isolate(
         argv,
-        opts.eval_code,
+        opts.eval_code.map(if opts.eval_module {
+            Eval::Module
+        } else {
+            Eval::CommonJs
+        }),
         opts.abort_on_uncaught_exception,
         opts.expose_internals,
         opts.exec_argv,
@@ -456,7 +495,7 @@ fn run(
     scope: &mut PinScope<'_, '_>,
     argv: &[String],
     exec_args: &[String],
-    eval_code: Option<&str>,
+    eval: Option<&Eval>,
 ) -> Option<u8> {
     let entry = argv.get(1).map(String::as_str).unwrap_or("[eval]");
     let init = run_script(scope, runtime_js!("bootstrap.js"), "oden3:bootstrap")?;
@@ -534,7 +573,10 @@ fn run(
         let operation = js_string(scope, "requirePreloads");
         step.call(scope, nil, &[operation])?;
     }
-    let entry_promise = if let Some(code) = eval_code {
+    let entry_promise = if let Some(Eval::Module(code)) = eval {
+        let name = std::env::current_dir().ok()?.join("[eval1]");
+        Some(esm::run_eval(scope, &name.to_string_lossy(), code)?)
+    } else if let Some(Eval::CommonJs(code)) = eval {
         let operation = js_string(scope, "eval");
         let code = js_string(scope, code);
         if let Some(status) = run_commonjs_entry(scope, step, nil, &[operation, code]) {

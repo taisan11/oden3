@@ -571,7 +571,7 @@
       runInThisContext(code, options) {
         return new Script(code, options).runInThisContext(options);
       },
-      runInNewContext(code, contextObject, options) {
+      runInNewContext: function runInNewContext(code, contextObject, options) {
         return new Script(code, options).runInNewContext(contextObject, options);
       },
       runInContext(code, contextifiedObject, options) {
@@ -1510,7 +1510,7 @@
         const require = makeRequire(process.cwd(), null);
         for (let i = 0; i < execArgv.length; i++) {
           const arg = execArgv[i];
-          if (arg === '-e' || arg === '--eval' || arg === '--max-old-space-size' || arg === '--max-semi-space-size') i++;
+          if (['-e', '--eval', '-pe', '--input-type', '--max-old-space-size', '--max-semi-space-size'].includes(arg)) i++;
           else if (arg === '-r' || arg === '--require') require(execArgv[++i]);
           else if (arg.startsWith('--require=')) require(arg.slice('--require='.length));
         }
@@ -1545,6 +1545,7 @@
         let print = false;
         for (let i = 0; i < execArgv.length; ++i) {
           const flag = execArgv[i];
+          if (flag === '--input-type') { ++i; continue; }
           if (flag.startsWith('--eval=')) print = false;
           if (['-e', '--eval', '-pe'].includes(flag)) {
             print = flag === '-pe';

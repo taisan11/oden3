@@ -415,8 +415,8 @@
       const execArgv = [];
       for (let i = 0; i < process.execArgv.length; i++) {
         const arg = process.execArgv[i];
-        if (['-e', '--eval', '-pe'].includes(arg)) i++;
-        else if (!arg.startsWith('--eval=')) execArgv.push(arg);
+        if (['-e', '--eval', '-pe', '--input-type'].includes(arg)) i++;
+        else if (!arg.startsWith('--eval=') && !arg.startsWith('--input-type=')) execArgv.push(arg);
       }
       async function work(_, workerIndex) {
         while (index < files.length && !stream.destroyed && !signal?.aborted) {

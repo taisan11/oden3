@@ -3611,6 +3611,31 @@ fn eval_uses_commonjs_require_and_preserves_script_arguments() {
 }
 
 #[test]
+fn eval_input_type_selects_commonjs_or_esm() {
+    let fixture = Fixture::new();
+    fixture.write("message.mjs", "export default 'hello';");
+    let output = fixture.run(&[
+        "--input-type=module",
+        "--eval",
+        "import message from './message.mjs'; await Promise.resolve(); console.log(message, import.meta.main, typeof require, process.argv[1]);",
+        "argument",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "hello true undefined argument\n");
+    let output = fixture.run(&[
+        "--input-type",
+        "commonjs",
+        "--eval",
+        "console.log(typeof require, process.execArgv[1]);",
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(stdout(&output), "function commonjs\n");
+    let output = fixture.run(&["--input-type=module", "-pe", "1"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(stderr(&output).contains("--print cannot be used with ESM input"));
+}
+
+#[test]
 fn dropped_fetch_bodies_release_connections_while_the_runtime_is_alive() {
     use std::{
         io::{BufRead, BufReader, Read, Write},
@@ -4393,6 +4418,26 @@ fn wintertc_url_interfaces() {
       }
       assert.strictEqual(new URLPattern().test(), true);
     "#);
+}
+
+#[test]
+fn node_url_domain_conversion_coerces_input_and_parses_hostname() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const { domainToASCII, domainToUnicode } = require('node:url');
+      for (const convert of [domainToASCII, domainToUnicode]) {
+        assert.strictEqual(convert(null), 'null');
+        assert.strictEqual(convert(undefined), 'undefined');
+        assert.strictEqual(convert('exam\tple.com/path?q'), 'example.com');
+        assert.strictEqual(convert('a@b'), '');
+        assert.throws(() => convert(), { code: 'ERR_MISSING_ARGS' });
+        assert.throws(() => convert(Symbol()), TypeError);
+      }
+      assert.strictEqual(domainToASCII({ toString: () => 'españa.es' }), 'xn--espaa-rta.es');
+      assert.strictEqual(domainToUnicode('xn--espaa-rta.es'), 'españa.es');
+    "#,
+    );
 }
 
 #[test]
@@ -8796,6 +8841,19 @@ fn assert_async_errors_and_call_tracking() {
         finished = true;
       })();
       process.on('exit', () => assert(finished));
+    "#,
+    );
+}
+
+#[test]
+fn assert_accepts_native_errors_from_a_vm_context() {
+    Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const vm = require('node:vm');
+      const error = new vm.runInNewContext("new SyntaxError('cross-realm')");
+      assert.strictEqual(error instanceof Error, false);
+      assert.throws(() => assert.ok(false, error), thrown => thrown === error);
     "#,
     );
 }
