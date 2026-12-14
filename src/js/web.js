@@ -200,7 +200,7 @@
               try {
                 callEventListener(callback, target, record.node && nodeArgs ? nodeArgs[0] : event);
               } catch (error) {
-                if (event.#type === 'abort' && target instanceof AbortSignal) nextTick(reportException, error);
+                if (event.#type === 'abort' && target instanceof AbortSignal) nextTick(() => { throw error; });
                 else reportException(error);
               } finally {
                 event.#passive = false;
