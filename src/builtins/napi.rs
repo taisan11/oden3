@@ -365,7 +365,7 @@ fn load(path: &str) -> Result<Register, String> {
     let path_key = std::fs::canonicalize(path).unwrap_or_else(|_| path.into());
     let mut cache = LIBRARIES.lock().unwrap();
     if let Some(&register) = cache.get(&path_key) {
-        return register.ok_or_else(|| format!("{path}: module did not register"));
+        return register.ok_or_else(|| format!("Module did not self-register: '{path}'."));
     }
     REGISTRATION.with(|slot| slot.set(Some(None)));
     let library = unsafe { libloading::Library::new(path) };
@@ -381,7 +381,7 @@ fn load(path: &str) -> Result<Register, String> {
     // addresses beyond an individual isolate. Do not unload a successful dlopen.
     std::mem::forget(library);
     cache.insert(path_key, register);
-    register.ok_or_else(|| format!("{path}: module did not register"))
+    register.ok_or_else(|| format!("Module did not self-register: '{path}'."))
 }
 
 fn dlopen_failed(scope: &mut PinScope<'_, '_>, message: &str) {

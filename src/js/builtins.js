@@ -2302,6 +2302,11 @@
   const partialDeepStrictEqual = (a, b, message) => {
     if (!deepCompare(a, b, 'partial')) assertion(a, b, 'partialDeepStrictEqual', message);
   };
+  function matchesErrorText(expected, error) {
+    if (expected.test(String(error))) return true;
+    return error instanceof Error && typeof error.code === 'string' &&
+      expected.test(error.name + ' [' + error.code + ']: ' + error.message);
+  }
   function throws(fn, expected, message) {
     if (typeof fn !== 'function') throw new TypeError('Expected a function');
     if (typeof expected === 'string') [message, expected] = [expected, undefined];
@@ -2309,7 +2314,7 @@
       fn();
     } catch (error) {
       if (expected == null) return;
-      if (expected instanceof RegExp && expected.test(String(error))) return;
+      if (expected instanceof RegExp && matchesErrorText(expected, error)) return;
       if (typeof expected === 'function') {
         if ((expected.prototype && error instanceof expected) ||
             (!(expected === Error || expected.prototype instanceof Error) && expected(error) === true)) return;
@@ -2352,7 +2357,7 @@
   }
   function rejectionMatch(actual, expected) {
     if (expected == null) return { matched: true };
-    if (expected instanceof RegExp) return { matched: expected.test(String(actual)) };
+    if (expected instanceof RegExp) return { matched: matchesErrorText(expected, actual) };
     if (typeof expected === 'function') {
       if (expected.prototype && actual instanceof expected) return { matched: true };
       if (expected === Error || Error.isPrototypeOf(expected)) return { matched: false };
@@ -2566,12 +2571,17 @@
     key = key.split('\0', 1)[0];
     if (key && !key.includes('=')) {
       Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
+      if (key === 'TZ' && mainThread) host('timeZone', value);
     }
     return true;
   }
   const env = new Proxy(Object.fromEntries(host('env')), {
     set(object, key, value) {
       return setEnvironmentValue(object, key, value);
+    },
+    deleteProperty(object, key) {
+      if (key === 'TZ' && Object.hasOwn(object, key) && mainThread) host('timeZone');
+      return delete object[key];
     },
     defineProperty(object, key, descriptor) {
       const invalidDescriptor = (reason) => Object.assign(new TypeError("'process.env' " + reason),
@@ -2848,6 +2858,46 @@
     },
   });
   if (execArgv.includes('--no-deprecation')) process.noDeprecation = true;
+  const environmentFlags = [
+    '--abort-on-uncaught-exception', '--enable-source-maps', '--env-file', '--max-old-space-size',
+    '--max-semi-space-size', '--no-deprecation', '--no-use-env-proxy', '--no-warnings', '--pending-deprecation',
+    '--perf-basic-prof', '--preserve-symlinks', '--redirect-warnings', '--require', '-r', '--stack-trace-limit',
+    '--title', '--use-env-proxy',
+  ];
+  class NodeEnvironmentFlagsSet extends Set {
+    #flags;
+    constructor(flags) {
+      super();
+      this.#flags = new Set(flags);
+    }
+    add() { return this; }
+    delete() { return false; }
+    clear() {}
+    has(key) {
+      if (typeof key !== 'string') return false;
+      const [, dashes, name] = /^(-*)(.*)$/s.exec(key.split('=', 1)[0]);
+      const normalized = name.replaceAll('_', '-');
+      if (dashes) return this.#flags.has(dashes + normalized);
+      return this.#flags.has('-' + normalized) || this.#flags.has('--' + normalized);
+    }
+    get size() { return this.#flags.size; }
+    entries() { return this.#flags.entries(); }
+    keys() { return this.#flags.keys(); }
+    values() { return this.#flags.values(); }
+    [Symbol.iterator]() { return this.#flags.values(); }
+    forEach(callback, thisArg) {
+      for (const flag of this.#flags) Reflect.apply(callback, thisArg, [flag, flag, this]);
+    }
+  }
+  let allowedNodeEnvironmentFlags;
+  Object.defineProperty(process, 'allowedNodeEnvironmentFlags', {
+    enumerable: true,
+    configurable: true,
+    get: () => allowedNodeEnvironmentFlags ??= Object.freeze(new NodeEnvironmentFlagsSet(environmentFlags)),
+    set(value) {
+      Object.defineProperty(process, 'allowedNodeEnvironmentFlags', { value, writable: true, enumerable: true, configurable: true });
+    },
+  });
   function finishExit() {
     if (!process._exiting) {
       process._exiting = true;

@@ -452,6 +452,61 @@
   installCompressionCrypto(host, builtins, web.globals.crypto, invalidArgumentValue);
   installFileStreams(builtins.stream);
   builtins.child_process = makeChildProcess(host, process, timers, builtins.events, Buffer, builtins.stream);
+  if (host('workerThreads', 'isMainThread')) {
+    const previous = process.stdin;
+    const stdin = new builtins.stream.Readable({
+      read() {
+        host('processIo', 'stdinRead', wantsInput()).then((chunk) => {
+          if (chunk === null || chunk.byteLength === 0) this.push(null);
+          else this.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+        });
+      },
+    });
+    stdin.fd = 0;
+    if (previous.isTTY) stdin.isTTY = true;
+    const wantsInput = () => !stdin.destroyed &&
+      (stdin.readableFlowing !== false || stdin.listenerCount('readable') > 0);
+    const updateRef = () => host('processIo', 'stdinRef', wantsInput());
+    stdin.on('pause', updateRef);
+    stdin.on('resume', updateRef);
+    stdin.on('close', updateRef);
+    stdin.on('newListener', (name) => {
+      if (name === 'readable') host('processIo', 'stdinRef', !stdin.destroyed);
+    });
+    stdin.on('removeListener', (name) => {
+      if (name === 'readable') updateRef();
+    });
+    process.stdin = stdin;
+    if (process.platform !== 'win32') {
+      const signals = builtins.os.constants.signals;
+      const watched = new Set();
+      const watch = (name) => {
+        host('processIo', 'signalWatch', signals[name]);
+        watched.add(name);
+        const next = () => host('processIo', 'signalWait', signals[name]).then(() => {
+          if (process.listenerCount(name) === 0) {
+            watched.delete(name);
+            host('processIo', 'signalDefault', signals[name]);
+            return;
+          }
+          process.emit(name, name, signals[name]);
+          next();
+        });
+        next();
+      };
+      const isSignal = (name) => typeof name === 'string' && name.startsWith('SIG') && Object.hasOwn(signals, name);
+      process.on('newListener', (name) => {
+        if (!isSignal(name)) return;
+        if (!watched.has(name)) watch(name);
+        else if (process.listenerCount(name) === 0) host('processIo', 'signalWatch', signals[name]);
+      });
+      process.on('removeListener', (name) => {
+        if (isSignal(name) && watched.has(name) && process.listenerCount(name) === 0) {
+          host('processIo', 'signalReset', signals[name]);
+        }
+      });
+    }
+  }
   {
     const vmContexts = new WeakMap();
     const vmContextRegistry = new FinalizationRegistry((ctxId) => {
@@ -531,10 +586,19 @@
       constructor(filename, options = {}) {
         super();
         const isEval = Boolean(options && options.eval);
-        const execArgv = options?.execArgv;
-        const inheritExecArgv = !Array.isArray(execArgv) || execArgv.length !== 0;
-        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, inheritExecArgv);
+        const execArgv = Array.isArray(options?.execArgv) ? options.execArgv.map(String) : undefined;
+        const captureStdout = Boolean(options?.stdout);
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, execArgv, captureStdout);
         this.threadId = threadId;
+        if (captureStdout) {
+          this.stdout = new builtins.stream.Readable({ read() {} });
+          const pump = () => host('workerThreads', 'stdoutRead', threadId).then((chunk) => {
+            if (chunk === null) return this.stdout.push(null);
+            this.stdout.push(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+            pump();
+          });
+          pump();
+        }
         this._exitPromise = done.then(([exitCode, errorMessage]) => {
           if (errorMessage != null) {
             const err = new Error(errorMessage);
@@ -944,6 +1008,33 @@
         path.join(prefix, 'lib', 'node')];
       moduleBuiltin.globalPaths = globalPaths.slice();
     },
+  };
+  let sourceMapsSupport = Object.freeze({ enabled: false, nodeModules: false, generatedCode: false });
+  function setSourceMapsSupport(enabled, options = {}) {
+    if (typeof enabled !== 'boolean') throw invalidArgumentValue('enabled', 'of type boolean', enabled);
+    if (options === null || typeof options !== 'object') throw invalidArgumentValue('options', 'of type object', options);
+    const { nodeModules = false, generatedCode = false } = options;
+    if (typeof nodeModules !== 'boolean') throw invalidArgumentValue('options.nodeModules', 'of type boolean', nodeModules);
+    if (typeof generatedCode !== 'boolean') {
+      throw invalidArgumentValue('options.generatedCode', 'of type boolean', generatedCode);
+    }
+    sourceMapsSupport = Object.freeze({ enabled, nodeModules: enabled && nodeModules, generatedCode: enabled && generatedCode });
+  }
+  moduleBuiltin.setSourceMapsSupport = setSourceMapsSupport;
+  moduleBuiltin.getSourceMapsSupport = () => sourceMapsSupport;
+  process.setSourceMapsEnabled = (enabled) => {
+    if (typeof enabled !== 'boolean') throw invalidArgumentValue('val', 'of type boolean', enabled);
+    setSourceMapsSupport(enabled, { nodeModules: true, generatedCode: true });
+  };
+  Object.defineProperty(process, 'sourceMapsEnabled', {
+    enumerable: true, configurable: true, get: () => sourceMapsSupport.enabled,
+  });
+  if (execArgv.includes('--enable-source-maps')) process.setSourceMapsEnabled(true);
+  process.loadEnvFile = (path = '.env') => {
+    const values = host('parseEnv', builtins.fs.readFileSync(path, 'utf8'));
+    for (const [name, value] of Object.entries(values)) {
+      if (!Object.hasOwn(process.env, name)) process.env[name] = value;
+    }
   };
   builtins.module = moduleBuiltin;
   moduleBuiltin.Module = moduleBuiltin;

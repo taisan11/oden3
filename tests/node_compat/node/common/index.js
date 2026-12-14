@@ -54,6 +54,16 @@ function mustCall(fn = () => {}, expected = 1) {
   };
 }
 
+function mustCallAtLeast(fn = () => {}, minimum = 1) {
+  if (typeof fn === 'number') [fn, minimum] = [() => {}, fn];
+  const entry = { actual: 0, minimum, name: fn.name || '<anonymous>' };
+  calls.push(entry);
+  return function (...args) {
+    entry.actual++;
+    return Reflect.apply(fn, this, args);
+  };
+}
+
 function mustNotCall(message = 'Unexpected callback') {
   return function mustNotCall() { assert.fail(message); };
 }
@@ -87,7 +97,11 @@ function invalidArgTypeHelper(value) {
 function verifyCalls() {
   for (let i = 0; i < immutableChecks.length; i++) immutableChecks[i]();
   for (let i = 0; i < calls.length; i++) {
-    const { actual, expected, name } = calls[i];
+    const { actual, expected, minimum, name } = calls[i];
+    if (minimum !== undefined) {
+      assert(actual >= minimum, name + ' called ' + actual + ' times; expected at least ' + minimum);
+      continue;
+    }
     assert.strictEqual(actual, expected, name + ' called ' + actual + ' times; expected ' + expected);
   }
   if (allowedGlobals.size) {
@@ -152,7 +166,7 @@ function spawnPromisified(...args) {
 
 const tmpdir = path.resolve(process.cwd(), 'tmp', String(process.pid));
 module.exports = {
-  mustCall, mustNotCall, mustSucceed, expectsError, expectWarning, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
+  mustCall, mustCallAtLeast, mustNotCall, mustSucceed, expectsError, expectWarning, invalidArgTypeHelper, verifyCalls, skip, tmpdir,
   mustNotMutateObjectDeep, escapePOSIXShell, platformTimeout, canCreateSymLink,
   printSkipMessage(reason) { console.log('Skipping: ' + reason); },
   spawnPromisified,

@@ -1885,9 +1885,17 @@
 
   if (builtins.child_process && typeof builtins.child_process.fork === 'function') {
     const origFork = builtins.child_process.fork;
+    const origSpawn = builtins.child_process.spawn;
     builtins.child_process.fork = function fork(file, args, options) {
       if (!Array.isArray(args)) [args, options] = [[], args ?? options];
-      options ??= {};
+      return withIpc(options ?? {}, (ipcOptions) => origFork(file, args, ipcOptions));
+    };
+    builtins.child_process.spawn = function spawn(file, args, options) {
+      if (!Array.isArray(args)) [args, options] = [[], args ?? options];
+      if (!Array.isArray(options?.stdio) || !options.stdio.includes('ipc')) return origSpawn(file, args, options);
+      return withIpc(options, (ipcOptions) => origSpawn(file, args, ipcOptions));
+    };
+    function withIpc(options, start) {
       const ipcServer = new Server();
       ipcServer.listen(0, '127.0.0.1');
       ipcServer.unref();
@@ -1898,7 +1906,7 @@
         ODEN3_IPC_ADDR: `127.0.0.1:${ipcPort}`,
         ODEN3_IPC_TOKEN: ipcToken,
       };
-      const child = origFork(file, args, { ...options, env });
+      const child = start({ ...options, env });
       let ipcSock = null;
       const outQueue = [];
       child.connected = true;
@@ -1968,7 +1976,7 @@
       });
 
       return child;
-    };
+    }
   }
 
   // Child-side IPC initialization
