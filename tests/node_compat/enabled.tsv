@@ -315,6 +315,7 @@ bun-esm	bun/process/process-nexttick.test.js
 bun-esm	bun/process/process-on.test.ts
 bun-esm	bun/process/process-stdin.test.ts
 bun-esm	bun/process/process-stdio.test.ts
+bun-esm	bun/process/process.test.js
 bun-esm	bun/process/stdin/stdin-fixtures.test.ts
 bun-esm	bun/util/bun-inspect.test.ts
 bun-esm	bun/util/node-inspect-tests/import.test.mjs

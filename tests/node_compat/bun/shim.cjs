@@ -54,6 +54,7 @@ const afterEach = hook(nodeTest.afterEach);
 
 const matchingObject = Symbol('matchingObject');
 const matchingString = Symbol('matchingString');
+const matchingType = Symbol('matchingType');
 const extensions = new Map();
 
 function inlineSnapshot(snapshot) {
@@ -105,7 +106,14 @@ function matchObject(actual, expected) {
   }
 }
 
-function normalizePlainObjects(value, seen = new WeakMap()) {
+function normalizePlainObjects(value, seen = new WeakMap(), actual) {
+  if (value?.[matchingType]) {
+    const type = value[matchingType];
+    const primitives = new Map([[Number, 'number'], [String, 'string'], [Boolean, 'boolean'],
+      [BigInt, 'bigint'], [Symbol, 'symbol'], [Function, 'function']]);
+    assert.ok(typeof actual === primitives.get(type) || actual instanceof type, 'Expected ' + type.name);
+    return normalizePlainObjects(actual);
+  }
   if (value === null || typeof value !== 'object') return value;
   if (seen.has(value)) return seen.get(value);
   const prototype = Object.getPrototypeOf(value);
@@ -115,7 +123,9 @@ function normalizePlainObjects(value, seen = new WeakMap()) {
   seen.set(value, copy);
   for (const key of Reflect.ownKeys(value)) {
     if (!Object.prototype.propertyIsEnumerable.call(value, key)) continue;
-    Object.defineProperty(copy, key, { value: normalizePlainObjects(value[key], seen), enumerable: true });
+    Object.defineProperty(copy, key, {
+      value: normalizePlainObjects(value[key], seen, actual?.[key]), enumerable: true,
+    });
   }
   return copy;
 }
@@ -123,7 +133,9 @@ function normalizePlainObjects(value, seen = new WeakMap()) {
 function expect(actual) {
   const matchers = {
     toBe(expected) { assert.strictEqual(actual, expected); },
-    toEqual(expected) { assert.deepStrictEqual(normalizePlainObjects(actual), normalizePlainObjects(expected)); },
+    toEqual(expected) {
+      assert.deepStrictEqual(normalizePlainObjects(actual), normalizePlainObjects(expected, new WeakMap(), actual));
+    },
     toStrictEqual(expected) { assert.deepStrictEqual(actual, expected); },
     toBeTrue() { assert.strictEqual(actual, true); },
     toBeFalse() { assert.strictEqual(actual, false); },
@@ -245,6 +257,7 @@ function expect(actual) {
 }
 
 expect.unreachable = () => assert.fail('Unreachable');
+expect.any = type => ({ [matchingType]: type });
 expect.objectContaining = expected => ({ [matchingObject]: expected });
 expect.stringContaining = expected => ({ [matchingString]: expected });
 expect.extend = matchers => {

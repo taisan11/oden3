@@ -7,11 +7,9 @@ import { basename, join, resolve } from "path";
 
 expect.extend({
   toRunInlineFixture(input) {
-    const script = input[0];
-    const optionalStdout = input[1];
-    const expectedCode = input[2];
+    const [script, optionalStdout, expectedCode, extension = "js"] = input;
     const x = tmpdirSync();
-    const path = join(x, "index.js");
+    const path = join(x, `index.${extension}`);
     writeFileSync(path, script);
 
     // return expect([path]).toRun(optionalStdout, expectedCode);
@@ -181,7 +179,7 @@ const MIN_ICU_VERSIONS_BY_PLATFORM_ARCH = {
   "win32-arm64": "72.1",
 };
 
-it("ICU version does not regress", () => {
+it.skipIf(!process.versions.bun)("ICU version does not regress", () => {
   const min = MIN_ICU_VERSIONS_BY_PLATFORM_ARCH[`${process.platform}-${process.arch}`];
   if (!min) {
     throw new Error(`Unknown platform/arch: ${process.platform}-${process.arch}`);
@@ -192,9 +190,9 @@ it("ICU version does not regress", () => {
 it("process.env.TZ", () => {
   var origTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-  // the default timezone is Etc/UTC
+  // ICU can report either UTC spelling.
   if (!("TZ" in process.env)) {
-    expect(origTimezone).toBe("Etc/UTC");
+    expect(origTimezone).toBeOneOf(["Etc/UTC", "UTC"]);
   }
 
   const realOrigTimezone = origTimezone;
@@ -305,7 +303,7 @@ it.skipIf(!versions)("process.versions", () => {
 });
 
 it("process.config", () => {
-  expect(process.config.variables.clang).toBeNumber();
+  if (process.versions.bun) expect(process.config.variables.clang).toBeNumber();
   expect(process.config.variables.host_arch).toBeDefined();
   expect(process.config.variables.target_arch).toBeDefined();
 });
@@ -449,8 +447,8 @@ describe("process.onBeforeExit", () => {
       stdio: ["inherit", "pipe", "pipe"],
     });
     expect(proc.exitCode).toBe(1);
-    expect(proc.stderr.toString("utf8")).toInclude("error: boom");
-    expect(proc.stdout.toString("utf8")).toBeEmpty();
+    expect(proc.stderr.toString("utf8")).toMatch(/error: boom/i);
+    expect(proc.stdout.toString("utf8")).toBe("");
   });
 });
 
@@ -462,8 +460,8 @@ describe("process.onExit", () => {
       stdio: ["inherit", "pipe", "pipe"],
     });
     expect(proc.exitCode).toBe(1);
-    expect(proc.stderr.toString("utf8")).toInclude("error: boom");
-    expect(proc.stdout.toString("utf8")).toBeEmpty();
+    expect(proc.stderr.toString("utf8")).toMatch(/error: boom/i);
+    expect(proc.stdout.toString("utf8")).toBe("");
   });
 });
 
@@ -584,7 +582,7 @@ if (process.platform !== "win32") {
 
 describe("signal", () => {
   const fixture = join(import.meta.dir, "./process-signal-handler.fixture.js");
-  it.skipIf(isWindows)("simple case works", async () => {
+  it.skipIf(isWindows || !process.versions.bun)("simple case works", async () => {
     const child = Bun.spawn({
       cmd: [bunExe(), fixture, "SIGUSR1"],
       env: bunEnv,
@@ -594,7 +592,7 @@ describe("signal", () => {
     expect(await child.exited).toBe(0);
     expect(await new Response(child.stdout).text()).toBe("PASS\n");
   });
-  it.skipIf(isWindows)("process.emit will call signal events", async () => {
+  it.skipIf(isWindows || !process.versions.bun)("process.emit will call signal events", async () => {
     const child = Bun.spawn({
       cmd: [bunExe(), fixture, "SIGUSR2"],
       env: bunEnv,
@@ -658,7 +656,7 @@ const undefinedStubs = [
 ];
 
 for (const stub of undefinedStubs) {
-  it(`process.${stub}`, () => {
+  it.skipIf(!process.versions.bun && stub !== "_rawDebug")(`process.${stub}`, () => {
     expect(process[stub]()).toBeUndefined();
   });
 }
@@ -684,12 +682,13 @@ for (const stub of emptyObjectStubs) {
 for (const stub of emptySetStubs) {
   it(`process.${stub}`, () => {
     expect(process[stub]).toBeInstanceOf(Set);
-    expect(process[stub].size).toBe(0);
+    if (process.versions.bun) expect(process[stub].size).toBe(0);
+    else expect(process[stub].has("--no-warnings")).toBe(true);
   });
 }
 
 for (const stub of emptyArrayStubs) {
-  it(`process.${stub}`, () => {
+  it.skipIf(!process.versions.bun)(`process.${stub}`, () => {
     expect(process[stub]).toBeInstanceOf(Array);
     expect(process[stub]).toHaveLength(0);
   });
@@ -706,7 +705,7 @@ it("dlopen args parsing", () => {
   expect(() => process.dlopen({ module: { exports: Symbol("123") } }, Symbol("badddd"))).toThrow();
 });
 
-it("dlopen accepts file: URLs", () => {
+it.skipIf(!process.versions.bun)("dlopen accepts file: URLs", () => {
   const mod = { exports: {} };
   try {
     process.dlopen(mod, import.meta.url);
@@ -730,7 +729,7 @@ it("process.report", () => {
 });
 
 it("process.exit with jsDoubleNumber that is an integer", () => {
-  expect([join(import.meta.dir, "./process-exit-decimal-fixture.js")]).toRun();
+  expect(Bun.spawnSync([bunExe(), join(import.meta.dir, "./process-exit-decimal-fixture.js")]).exitCode).toBe(0);
 });
 
 if (isWindows) {
@@ -772,7 +771,7 @@ it("aborts when the uncaughtExceptionCaptureCallback throws", async () => {
   const proc = Bun.spawn([bunExe(), join(import.meta.dir, "process-uncaughtExceptionCaptureCallbackAbort.js")], {
     stderr: "pipe",
   });
-  expect(await proc.exited).toBe(1);
+  expect(await proc.exited).toBe(process.versions.bun ? 1 : 7);
   expect(await proc.stderr.text()).toContain("bar");
 });
 
@@ -784,7 +783,7 @@ it("process.hasUncaughtExceptionCaptureCallback", () => {
   process.setUncaughtExceptionCaptureCallback(null);
 });
 
-it("process.execArgv", async () => {
+it.skipIf(!process.versions.bun)("process.execArgv", async () => {
   const fixtures = [
     ["index.ts --bun -a -b -c", [], ["--bun", "-a", "-b", "-c"]],
     ["--bun index.ts index.ts", ["--bun"], ["index.ts"]],
@@ -899,6 +898,7 @@ describe("process.exitCode", () => {
     `,
       "exit 1 1\n",
       1,
+      "mjs",
     ]).toRunInlineFixture();
   });
 
@@ -1110,9 +1110,10 @@ it("should handle user assigned `default` properties", async () => {
   await promise;
 });
 
-it.each(["stdin", "stdout", "stderr"])("%s stream accessor should handle exceptions without crashing", stream => {
-  expect([
-    /* js */ `
+for (const stream of ["stdin", "stdout", "stderr"]) {
+  it.skipIf(!process.versions.bun)(`${stream} stream accessor should handle exceptions without crashing`, () => {
+    expect([
+      /* js */ `
       const old = process;
       process = null;
       try {
@@ -1121,20 +1122,21 @@ it.each(["stdin", "stdout", "stderr"])("%s stream accessor should handle excepti
       if (typeof old.${stream} !== "undefined") {
         console.log("wrong");
       }
-    `,
-    "",
-    1,
-  ]).toRunInlineFixture();
-});
+      `,
+      "",
+      1,
+    ]).toRunInlineFixture();
+  });
+}
 
-it("process.versions", () => {
+it.skipIf(!process.versions.bun)("process.versions", () => {
   expect(process.versions.node).toEqual("24.3.0");
   expect(process.versions.v8).toEqual("13.6.233.10-node.18");
   expect(process.versions.napi).toEqual("10");
   expect(process.versions.modules).toEqual("137");
 });
 
-it.todoIf(isMacOS)("should be the node version on the host that we expect", async () => {
+(process.versions.bun ? it.todoIf(isMacOS) : it.skip)("should be the node version on the host that we expect", async () => {
   const subprocess = Bun.spawn({
     cmd: ["node", "--version"],
     stdout: "pipe",

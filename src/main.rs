@@ -4,6 +4,7 @@ macro_rules! runtime_js {
     };
 }
 
+mod array_buffer_memory;
 mod async_jobs;
 mod builtins;
 mod cli;
@@ -218,6 +219,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
 }
 
 pub(crate) struct Runtime {
+    array_buffer_bytes: array_buffer_memory::Counter,
     start: Instant,
     time_origin: f64,
     timers: builtins::timers::Deadlines,
@@ -285,7 +287,14 @@ pub(crate) fn run_isolate(
         libc::umask(mask);
         mask
     };
-    let mut engine = deno_core::JsRuntime::new(Default::default());
+    let array_buffer_bytes = array_buffer_memory::Counter::default();
+    let mut engine = deno_core::JsRuntime::new(deno_core::RuntimeOptions {
+        create_params: Some(
+            v8::CreateParams::default()
+                .array_buffer_allocator(array_buffer_memory::allocator(&array_buffer_bytes)),
+        ),
+        ..Default::default()
+    });
     let context = engine.main_context();
     // The engine owns this isolate; Oden enters it on the same thread.
     let mut isolate =
@@ -325,6 +334,7 @@ pub(crate) fn run_isolate(
     let _guard = handle.enter();
     let exec_args = exec_argv.clone();
     isolate.set_slot(Runtime {
+        array_buffer_bytes,
         start: Instant::now(),
         time_origin: std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -577,13 +587,13 @@ fn run(
         let operation = js_string(scope, "requirePreloads");
         step.call(scope, nil, &[operation])?;
     }
-    let entry_promise = if let Some(Eval::Module(code)) = eval {
+    let mut entry_promise = if let Some(Eval::Module(code)) = eval {
         let name = std::env::current_dir().ok()?.join("[eval1]");
         Some(esm::run_eval(scope, &name.to_string_lossy(), code)?)
     } else if let Some(Eval::CommonJs(code)) = eval {
         let operation = js_string(scope, "eval");
         let code = js_string(scope, code);
-        if let Some(status) = run_commonjs_entry(scope, step, nil, &[operation, code]) {
+        if let Some(status) = run_entry_step(scope, step, nil, &[operation, code], "") {
             return status;
         }
         None
@@ -597,7 +607,7 @@ fn run(
             Some(esm::run_entry(scope, &entry)?)
         } else {
             let op = js_string(scope, "entry");
-            if let Some(status) = run_commonjs_entry(scope, step, nil, &[op]) {
+            if let Some(status) = run_entry_step(scope, step, nil, &[op], "") {
                 return status;
             }
             None
@@ -606,15 +616,25 @@ fn run(
         Some(esm::run_entry(scope, entry)?)
     } else {
         let entry = js_string(scope, "entry");
-        if let Some(status) = run_commonjs_entry(scope, step, nil, &[entry]) {
+        if let Some(status) = run_entry_step(scope, step, nil, &[entry], "") {
             return status;
         }
         None
     };
+    if let Some(promise) = entry_promise {
+        promise.mark_as_handled();
+        let promise = Global::new(scope, promise);
+        scope
+            .get_slot_mut::<Runtime>()?
+            .rejections
+            .retain(|queued| queued.promise != promise);
+    }
     let ticks = js_string(scope, "ticks");
     let timers = js_string(scope, "timers");
     let before_exit = js_string(scope, "beforeExit");
     let exit = js_string(scope, "exit");
+    let entry_rejection = js_string(scope, "entryRejection");
+    let fatal_exit = js_string(scope, "fatalExit");
     let rejection = js_string(scope, "rejection");
     let rejection_handled = js_string(scope, "rejectionHandled");
     let destroy = js_string(scope, "destroyAsyncResources");
@@ -657,13 +677,15 @@ fn run(
         if let Some(promise) = entry_promise
             && promise.state() == v8::PromiseState::Rejected
         {
+            entry_promise = None;
             let error = promise.result(scope);
             if !scope.get_slot::<Runtime>()?.is_main_thread {
                 scope.throw_exception(error);
                 return None;
             }
-            report_error(scope, error);
-            return Some(1);
+            if let Some(status) = run_entry_step(scope, step, nil, &[entry_rejection, error], "") {
+                return status;
+            }
         }
         while !scope.get_slot::<Runtime>().unwrap().rejections.is_empty() {
             let UnhandledRejection {
@@ -684,9 +706,20 @@ fn run(
             {
                 continue;
             }
-            eprint!("Unhandled promise rejection: ");
-            report_error(scope, reason);
-            return Some(1);
+            if !scope.get_slot::<Runtime>()?.is_main_thread {
+                eprint!("Unhandled promise rejection: ");
+                report_error(scope, reason);
+                return Some(1);
+            }
+            if let Some(status) = run_entry_step(
+                scope,
+                step,
+                nil,
+                &[entry_rejection, reason],
+                "Unhandled promise rejection: ",
+            ) {
+                return status;
+            }
         }
         let handled =
             std::mem::take(&mut scope.get_slot_mut::<Runtime>().unwrap().handled_rejections);
@@ -764,8 +797,7 @@ fn run(
                     }
                 };
                 if failed {
-                    let fatal = js_string(scope, "fatalExit");
-                    return Some(step.call(scope, nil, &[fatal])?.uint32_value(scope)? as u8);
+                    return Some(step.call(scope, nil, &[fatal_exit])?.uint32_value(scope)? as u8);
                 }
                 emitted_before_exit = true;
                 continue;
@@ -840,11 +872,12 @@ fn report_error(scope: &mut PinScope<'_, '_>, error: Local<Value>) {
     eprintln!("{}", format_error(scope, error));
 }
 
-fn run_commonjs_entry<'s>(
+fn run_entry_step<'s>(
     scope: &mut PinScope<'s, '_>,
     step: Local<'s, v8::Function>,
     receiver: Local<'s, Value>,
     args: &[Local<'s, Value>],
+    prefix: &str,
 ) -> Option<Option<u8>> {
     let error = {
         v8::tc_scope!(let scope, scope);
@@ -868,7 +901,7 @@ fn run_commonjs_entry<'s>(
         }
         format_error(scope, error)
     };
-    eprintln!("{error}");
+    eprintln!("{prefix}{error}");
     let fatal = js_string(scope, "fatalExit");
     Some(
         step.call(scope, receiver, &[fatal])

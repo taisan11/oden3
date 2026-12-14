@@ -5985,6 +5985,76 @@ fn process_timing_resources_and_uncaught_callbacks() {
 }
 
 #[test]
+fn process_memory_usage_and_diagnostic_reports() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const initial = process.memoryUsage();
+      assert(process.memoryUsage.rss() > 0);
+      assert(initial.rss > 0 && initial.heapTotal >= initial.heapUsed && initial.heapUsed > 0);
+      const array = new ArrayBuffer(4 * 1024 * 1024);
+      const bytes = Buffer.alloc(array.byteLength);
+      const later = process.memoryUsage();
+      assert(later.arrayBuffers >= initial.arrayBuffers + array.byteLength + bytes.length);
+      assert(later.external >= later.arrayBuffers);
+
+      const error = Object.assign(new Error('diagnostic'), { code: 'EXAMPLE' });
+      const report = process.report.getReport(error);
+      assert.strictEqual(report.header.processId, process.pid);
+      assert.strictEqual(report.header.trigger, 'GetReport');
+      assert.strictEqual(report.header.filename, null);
+      assert.strictEqual(report.javascriptStack.message, 'Error: diagnostic');
+      assert.strictEqual(report.javascriptStack.errorProperties.code, 'EXAMPLE');
+      assert(report.javascriptStack.stack.length > 0);
+      assert(report.javascriptHeap.memoryLimit > 0 && report.resourceUsage.rss > 0);
+      assert('environmentVariables' in report && 'networkInterfaces' in report.header);
+      assert.throws(() => process.report.getReport('invalid'), { code: 'ERR_INVALID_ARG_TYPE' });
+      process.report.directory = 'reports';
+      fs.mkdirSync('reports');
+      process.report.filename = 'runtime.json';
+      process.report.excludeEnv = true;
+      process.report.excludeNetwork = true;
+      process.report.compact = true;
+      assert.strictEqual(process.report.writeReport(error), 'runtime.json');
+      const contents = fs.readFileSync('reports/runtime.json', 'utf8');
+      const written = JSON.parse(contents);
+      assert.strictEqual(contents.trim().split('\n').length, 1);
+      assert.strictEqual(written.header.filename, 'runtime.json');
+      assert.strictEqual(written.header.trigger, 'WriteReport');
+      assert(!('environmentVariables' in written) && !('networkInterfaces' in written.header));
+        "#,
+    );
+    f.write(
+        "fatal.cjs",
+        "process.report.reportOnUncaughtException = true; process.report.filename = 'uncaught.json'; throw Error('fatal');",
+    );
+    let output = f.run(&["fatal.cjs"]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let report = std::fs::read_to_string(f.0.join("uncaught.json")).unwrap();
+    assert!(report.contains("\"trigger\": \"Exception\"") && report.contains("Error: fatal"));
+}
+
+#[test]
+fn esm_entry_exceptions_reach_process_handlers_once() {
+    let f = Fixture::new();
+    f.write(
+        "entry.mjs",
+        "import assert from 'node:assert/strict';
+         const origins = [];
+         process.on('uncaughtExceptionMonitor', (error, origin) => origins.push(origin));
+         process.on('unhandledRejection', () => assert.fail('entry rejection leaked'));
+         process.setUncaughtExceptionCaptureCallback(error => assert.strictEqual(error.message, 'entry'));
+         setTimeout(() => assert.deepStrictEqual(origins, ['unhandledRejection']), 5);
+         await Promise.resolve();
+         throw Error('entry');",
+    );
+    let output = f.run(&["entry.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn commonjs_wrapper_can_start_with_a_newline() {
     let f = Fixture::new();
     f.write("dep.cjs", "module.exports = value;");

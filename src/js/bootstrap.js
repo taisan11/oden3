@@ -212,7 +212,7 @@
   };
 
   const { builtins, path, process, Buffer, finishExit, invalidArgumentValue, ERR_OUT_OF_RANGE, bufferBinding,
-    validateAbortOptions, abortError, setWebEvents, installFileStreams, osBinding } =
+    validateAbortOptions, abortError, automaticReport, setWebEvents, installFileStreams, osBinding } =
     makeBuiltins(host, argv, timers, nextTick, execArgv);
   const asyncHooks = makeAsyncHooks(host, process, invalidArgumentValue);
   delete globalThis.Deno;
@@ -1472,15 +1472,15 @@
       microtaskFailed = true;
     }
   }
-  process._fatalException = function fatalException(error) {
+  process._fatalException = function fatalException(error, fromPromise = false) {
     if (fireGlobal(errorEvent(error))) return true;
-    const origin = 'uncaughtException';
+    const origin = fromPromise ? 'unhandledRejection' : 'uncaughtException';
     process.emit('uncaughtExceptionMonitor', error, origin);
     if (!captureCallback) return process.emit('uncaughtException', error, origin);
     captureCallback(error);
     return true;
   };
-  function dispatchUncaught(error) {
+  function dispatchUncaught(error, fromPromise = false) {
     if (!host('workerThreads', 'isMainThread')) {
       if (!process._fatalException(error)) throw error;
       return;
@@ -1495,12 +1495,16 @@
     }
     let handled;
     try {
-      handled = process._fatalException(error);
+      handled = process._fatalException(error, fromPromise);
     } catch (fatal) {
       host('stderr', (fatal?.stack ?? String(fatal)) + '\n');
       process.reallyExit(7);
     }
-    if (!handled) throw error;
+    if (!handled) {
+      if (process.report.reportOnUncaughtException) automaticReport(error instanceof Error ? error : undefined,
+        'Exception', 'Exception');
+      throw error;
+    }
   }
 
   function invoke(callback, receiver, args) {
@@ -1512,6 +1516,7 @@
   }
 
   return function step(operation, name, referrer, context) {
+    if (operation === 'entryRejection') return dispatchUncaught(name, true);
     if (operation === 'rejection') {
       return asyncHooks.runRejection(referrer, context, () =>
         fireGlobal(new PromiseRejectionEvent('unhandledrejection', { cancelable: true, promise: referrer, reason: name })) ||

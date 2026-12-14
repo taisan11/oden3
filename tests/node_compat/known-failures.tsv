@@ -6,7 +6,6 @@ bun-esm	bun/fs/fs-stats-truncate.test.ts	behavior-mismatch	TypeError: e is not i
 bun-esm	bun/fs/fs.test.ts	missing-fixture	Cannot import module './export-from.js'
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	does not provide an export named 'ospath'
 bun-esm	bun/module/require-extensions.test.ts	missing-api	require.extensions shape makes sense
-bun-esm	bun/process/process.test.js	missing-api	process.memoryUsage is not a function
 bun-esm	bun/timers/node-timers.test.ts	missing-builtin-or-dependency	Cannot import module 'bun:jsc'
 bun-esm	bun/url/pathToFileURL.test.ts	upstream-harness	expect(...).toRun is not a function
 bun-esm	bun/url/url-format.test.js	behavior-mismatch	wonky format

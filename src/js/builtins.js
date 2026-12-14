@@ -3188,6 +3188,114 @@
     const [user, system] = host('cpuUsage');
     return { user: user - previousUser, system: system - previousSystem };
   }
+  function memoryUsage() {
+    const rss = host('processRss');
+    const [heapTotal, heapUsed, external, arrayBuffers] = host('heapStats');
+    return { rss, heapTotal, heapUsed, external, arrayBuffers };
+  }
+  memoryUsage.rss = function rss() { return host('processRss'); };
+  let reportSequence = 0;
+  function diagnosticReport(error, event, trigger, filename) {
+    if (error !== undefined && (error === null || typeof error !== 'object')) {
+      throw invalidArgumentValue('err', 'of type object', error);
+    }
+    const [totalMemory, usedMemory, externalMemory, , executableMemory, totalCommittedMemory,
+      availableMemory, memoryLimit, mallocedMemory, peakMallocedMemory, nativeContextCount,
+      detachedContextCount, totalGlobalHandlesMemory, usedGlobalHandlesMemory] = host('heapStats');
+    const now = new Date();
+    const [message = 'No stack.', ...stack] = typeof error?.stack === 'string' ? error.stack.split('\n') : [];
+    const { user, system } = cpuUsage();
+    return {
+      header: {
+        reportVersion: 5, event, trigger, filename, dumpEventTime: now.toISOString(),
+        dumpEventTimeStamp: String(now.getTime()), processId: process.pid,
+        threadId: host('workerThreads', 'threadId'), cwd: process.cwd(),
+        commandLine: [process.execPath, ...process.execArgv, ...process.argv.slice(1)],
+        nodejsVersion: process.version, arch: process.arch, platform: process.platform,
+        componentVersions: { ...process.versions }, release: { ...process.release },
+        osName: os.type(), osRelease: os.release(), osVersion: os.version(), osMachine: os.machine(),
+        cpus: os.cpus(), host: os.hostname(),
+        ...(!processReport.excludeNetwork && { networkInterfaces: os.networkInterfaces() }),
+      },
+      javascriptStack: { message, stack: stack.map(line => line.trim()),
+        errorProperties: Object.fromEntries(Object.entries(error ?? {}).map(([key, value]) => [key, String(value)])) },
+      javascriptHeap: { totalMemory, executableMemory, totalCommittedMemory,
+        availableMemory, totalGlobalHandlesMemory, usedGlobalHandlesMemory, usedMemory, memoryLimit,
+        mallocedMemory, externalMemory, peakMallocedMemory, nativeContextCount, detachedContextCount },
+      resourceUsage: {
+        rss: memoryUsage.rss(), free_memory: os.freemem(), total_memory: os.totalmem(),
+        constrained_memory: process.constrainedMemory(), available_memory: process.availableMemory(),
+        userCpuSeconds: user / 1e6, kernelCpuSeconds: system / 1e6,
+      },
+      ...(!processReport.excludeEnv && { environmentVariables: { ...process.env } }),
+    };
+  }
+  function writeDiagnosticReport(filename, error, event, trigger) {
+    filename ||= processReport.filename ||
+      'report.' + new Date().toISOString().replace(/\D/g, '').slice(0, 14) +
+      '.' + process.pid + '.' + host('workerThreads', 'threadId') + '.' + ++reportSequence + '.json';
+    const report = diagnosticReport(error, event, trigger, filename);
+    const contents = JSON.stringify(report, null, processReport.compact ? 0 : 2) + '\n';
+    if (filename === 'stdout' || filename === 'stderr') host(filename, contents);
+    else fs.writeFileSync(path.resolve(processReport.directory, filename), contents);
+    return filename;
+  }
+  function automaticReport(error, event, trigger) {
+    try { writeDiagnosticReport('', error, event, trigger); }
+    catch (error) { host('stderr', 'Unable to write diagnostic report: ' + error.message + '\n'); }
+  }
+  const processReport = {
+    getReport(error = new Error('JavaScript CallStack')) {
+      return diagnosticReport(error, 'JavaScript API', 'GetReport', null);
+    },
+    writeReport(filename, error) {
+      if (filename !== null && typeof filename === 'object') [filename, error] = ['', filename];
+      if (filename !== undefined && typeof filename !== 'string') {
+        throw invalidArgumentValue('file', 'of type string', filename);
+      }
+      if (error === undefined) error = new Error('JavaScript CallStack');
+      return writeDiagnosticReport(filename, error, 'JavaScript API', 'WriteReport');
+    },
+  };
+  let reportSignal = 'SIGUSR2', reportOnSignal = false;
+  const reportSignalListener = name => automaticReport(undefined, name, 'Signal');
+  for (const [key, initial] of Object.entries({
+    directory: '', filename: '', compact: false, excludeEnv: false, excludeNetwork: false,
+    reportOnUncaughtException: false,
+  })) {
+    let value = initial;
+    Object.defineProperty(processReport, key, {
+      enumerable: true, configurable: true, get: () => value,
+      set(next) {
+        if (typeof next !== typeof initial) throw invalidArgumentValue(key, 'of type ' + typeof initial, next);
+        value = next;
+      },
+    });
+  }
+  Object.defineProperties(processReport, {
+    signal: {
+      enumerable: true, configurable: true, get: () => reportSignal,
+      set(next) {
+        if (typeof next !== 'string') throw invalidArgumentValue('signal', 'of type string', next);
+        if (!Object.hasOwn(os.constants.signals, next)) {
+          throw Object.assign(new TypeError('Unknown signal: ' + next), { code: 'ERR_UNKNOWN_SIGNAL' });
+        }
+        if (reportOnSignal) process.removeListener(reportSignal, reportSignalListener);
+        reportSignal = next;
+        if (reportOnSignal) process.on(reportSignal, reportSignalListener);
+      },
+    },
+    reportOnSignal: {
+      enumerable: true, configurable: true, get: () => reportOnSignal,
+      set(enabled) {
+        if (typeof enabled !== 'boolean') throw invalidArgumentValue('reportOnSignal', 'of type boolean', enabled);
+        if (enabled === reportOnSignal) return;
+        if (enabled) process.on(reportSignal, reportSignalListener);
+        else process.removeListener(reportSignal, reportSignalListener);
+        reportOnSignal = enabled;
+      },
+    },
+  });
   const nodeVersion = host('processVersion');
   const nodeModuleVersion = host('nodeModuleVersion');
   const nodeRelease = 'https://nodejs.org/download/release/v' + nodeVersion + '/node-v' + nodeVersion;
@@ -3212,7 +3320,8 @@
     title: processTitle ?? host('argv0'),
     version: 'v' + nodeVersion, versions: { node: nodeVersion, modules: String(nodeModuleVersion) },
     config: Object.freeze({ target_defaults: Object.freeze({}),
-      variables: Object.freeze({ node_module_version: nodeModuleVersion }) }),
+      variables: Object.freeze({ node_module_version: nodeModuleVersion,
+        host_arch: host('arch'), target_arch: host('arch') }) }),
     release: {
       name: 'node', lts: 'Jod',
       sourceUrl: nodeRelease + '.tar.gz', headersUrl: nodeRelease + '-headers.tar.gz',
@@ -3220,7 +3329,7 @@
     features: { inspector: false, debug: false, uv: false, ipv6: true,
       tls_alpn: true, tls_sni: true, tls_ocsp: false, tls: true, openssl_is_boringssl: false,
       cached_builtins: false, require_module: false, typescript: 'strip' },
-    cpuUsage, availableMemory: () => host('memory', 'available'),
+    cpuUsage, memoryUsage, report: processReport, availableMemory: () => host('memory', 'available'),
     constrainedMemory: () => host('memory', 'constrained'),
     _getActiveRequests: () => [...activeFileRequests],
     _rawDebug(...args) { host('stderr', format(...args) + os.EOL); },
@@ -3271,6 +3380,10 @@
       if (typeof mask === 'string' && !/^[0-7]+$/.test(mask)) {
         throw Object.assign(new TypeError("The argument 'mask' must be a 32-bit unsigned integer or an octal string. Received " + inspect(mask)),
           { code: 'ERR_INVALID_ARG_VALUE' });
+      }
+      if (mask !== undefined && typeof mask !== 'string' && typeof mask !== 'number') {
+        if (typeof mask === 'function') throw invalidArgument('mask', 'of type number', 'function ' + mask.name);
+        throw invalidArgumentValue('mask', 'of type number', mask);
       }
       return host('umask', mask === undefined ? mask : fileMode(mask));
     },
@@ -3626,5 +3739,5 @@
     return bufferFill(buffer, value, start, end, encoding);
   } };
   return { builtins, path, process, Buffer, finishExit, invalidArgumentValue, ERR_OUT_OF_RANGE, bufferBinding,
-    validateAbortOptions, abortError, installFileStreams, osBinding, setWebEvents: (web) => { webEvents = web; } };
+    validateAbortOptions, abortError, automaticReport, installFileStreams, osBinding, setWebEvents: (web) => { webEvents = web; } };
 })
