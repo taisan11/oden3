@@ -2106,35 +2106,28 @@
     return next === expected.length;
   }
   function matchLooseEntries(actual, expected, matches) {
-    const assigned = new Map();
-    for (const other of expected) {
-      const index = actual.findIndex((item, i) => !assigned.has(i) && matches(item, other));
-      if (index !== -1) {
-        assigned.set(index, other);
-        continue;
-      }
-      const parents = new Map();
-      const pending = [-1];
-      let free = -1;
-      for (let next = 0; next < pending.length && free === -1; next++) {
-        const from = pending[next];
-        const entry = from === -1 ? other : assigned.get(from);
-        for (let i = 0; i < actual.length; i++) {
-          if (parents.has(i) || !matches(actual[i], entry)) continue;
-          parents.set(i, from);
-          if (!assigned.has(i)) {
-            free = i;
-            break;
-          }
-          pending.push(i);
+    let start = 0;
+    let end = expected.length - 1;
+    let fromStart = true;
+    for (const item of actual) {
+      let first = start;
+      if (fromStart) {
+        if (matches(item, expected[start])) {
+          start++;
+          continue;
         }
+        if (start === end) return false;
+        fromStart = false;
+        first++;
       }
-      if (free === -1) return false;
-      while (free !== -1) {
-        const from = parents.get(free);
-        assigned.set(free, from === -1 ? other : assigned.get(from));
-        free = from;
+      if (!matches(item, expected[end])) {
+        fromStart = true;
+        let index = end - 1;
+        while (index >= first && !matches(item, expected[index])) index--;
+        if (index < first) return false;
+        expected[index] = expected[end];
       }
+      end--;
     }
     return true;
   }
