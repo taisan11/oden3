@@ -8868,6 +8868,15 @@ fn dns_hostname_resolution() {
           assert.deepEqual(await resolver.resolve4('fixture.test', { ttl: true }),
                            [{ address: '192.0.2.42', ttl: 30 }]);
           assert.deepEqual(await resolver.reverse('127.0.0.1'), ['fixture.test']);
+          const silent = dgram.createSocket('udp4');
+          silent.bind(0, '127.0.0.1');
+          await once(silent, 'listening');
+          resolver.setServers([
+            `127.0.0.1:${silent.address().port}`,
+            `127.0.0.1:${fixture.address().port}`,
+          ]);
+          assert.deepEqual(await resolver.resolve4('fixture.test'), ['192.0.2.42']);
+          silent.close();
           fixture.close();
 
           const tcp = net.createServer(socket => socket.end());

@@ -43,7 +43,7 @@ impl Default for Dns {
     }
 }
 
-type RecordResolver = NameServerPool<TokioRuntimeProvider>;
+type RecordResolver = Arc<[NameServerPool<TokioRuntimeProvider>]>;
 
 impl Dns {
     fn records(&mut self, servers: Vec<String>) -> Result<RecordResolver, NetError> {
@@ -77,11 +77,16 @@ impl Dns {
         options.timeout = Duration::from_secs(3);
         options.num_concurrent_reqs = 1;
         options.server_ordering_strategy = ServerOrderingStrategy::UserProvidedOrder;
-        let resolver = NameServerPool::from_config(
-            name_servers,
-            Arc::new(PoolContext::new(options, TlsConfig::new()?)),
-            TokioRuntimeProvider::default(),
-        );
+        let context = Arc::new(PoolContext::new(options, TlsConfig::new()?));
+        let resolver: RecordResolver = name_servers
+            .map(|server| {
+                NameServerPool::from_config(
+                    [server],
+                    context.clone(),
+                    TokioRuntimeProvider::default(),
+                )
+            })
+            .collect();
         self.record_resolvers
             .push_front((servers, resolver.clone()));
         self.record_resolvers.truncate(MAX_CONFIGS);
@@ -671,22 +676,36 @@ async fn do_resolve(
     let ascii = to_ascii_hostname(&hostname).map_err(|_| error("ENOTFOUND"))?;
     let mut name = Name::from_ascii(&ascii).map_err(|_| error("EBADNAME"))?;
     name.set_fqdn(true);
-    let response = resolver
-        .map_err(|err| error(query_error(err)))?
-        .lookup(Query::query(name, qtype), DnsRequestOptions::default())
-        .first_answer()
-        .await
-        .map_err(|err| error(query_error(err)))?;
-    let records: Vec<_> = response
-        .answers
-        .iter()
-        .filter(|record| qtype == RecordType::ANY || qtype == record.record_type())
-        .filter_map(record_from_hickory)
-        .collect();
-    if records.is_empty() {
-        return Err(error("ENODATA"));
+    let resolver = resolver.map_err(|err| error(query_error(err)))?;
+    let query = Query::query(name, qtype);
+    let mut last_error = NetError::NoConnections;
+    for server in resolver.iter() {
+        let response = match server
+            .lookup(query.clone(), DnsRequestOptions::default())
+            .first_answer()
+            .await
+        {
+            Ok(response) => response,
+            Err(err) if err.is_transport_error()
+                || response_code(&err) == Some(ResponseCode::ServFail) =>
+            {
+                last_error = err;
+                continue;
+            }
+            Err(err) => return Err(error(query_error(err))),
+        };
+        let records: Vec<_> = response
+            .answers
+            .iter()
+            .filter(|record| qtype == RecordType::ANY || qtype == record.record_type())
+            .filter_map(record_from_hickory)
+            .collect();
+        if records.is_empty() {
+            return Err(error("ENODATA"));
+        }
+        return Ok((records, rrtype));
     }
-    Ok((records, rrtype))
+    Err(error(query_error(last_error)))
 }
 
 fn record_to_v8<'s>(
