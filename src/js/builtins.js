@@ -3048,9 +3048,11 @@
         if (result.line) result.emit('line', result.line);
         result.close();
       }
+      function onError(error) { result.emit('error', error); }
       result.close = () => {
         source.off('data', data);
         source.off('end', ended);
+        source.off('error', onError);
         if (!result.closed) { result.closed = true; result.emit('close'); }
       };
       result.prompt = () => { options.output?.write(options.prompt ?? '> '); };
@@ -3059,6 +3061,7 @@
         if (result.closed) return;
         for await (const [line] of EventEmitter.on(result, 'line', { close: ['close'] })) yield line;
       };
+      source.on('error', onError);
       source.on('data', data);
       source.on('end', ended);
       return result;

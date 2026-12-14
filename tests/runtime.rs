@@ -8774,6 +8774,26 @@ fn add_abort_listener_exceptions_do_not_stop_notification() {
 }
 
 #[test]
+fn readline_async_iterator_receives_input_errors() {
+    let output = Fixture::new().check(
+        r#"
+      const assert = require('node:assert/strict');
+      const input = require('node:fs').createReadStream('missing.txt');
+      const lines = require('node:readline').createInterface({ input });
+      (async () => {
+        await assert.rejects(async () => {
+          for await (const line of lines) assert.fail(line);
+        }, { code: 'ENOENT' });
+        lines.close();
+        assert.strictEqual(input.listenerCount('error'), 0);
+        console.log('caught');
+      })();
+    "#,
+    );
+    assert_eq!(stdout(&output), "caught\n");
+}
+
+#[test]
 fn async_rejections_reach_process_listeners() {
     let f = Fixture::new();
     let output = f.check(
