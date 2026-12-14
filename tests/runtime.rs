@@ -7347,6 +7347,33 @@ fn filesystem_cp_does_not_follow_destination_symlinks() {
 }
 
 #[test]
+fn filesystem_filtered_cp_normalizes_child_filter_paths() {
+    let f = Fixture::new();
+    f.check(
+        r#"
+      const fs = require('node:fs');
+      const { join } = require('node:path');
+      const assert = require('node:assert/strict');
+      fs.mkdirSync('source');
+      fs.writeFileSync('source/entry', 'content');
+      (async () => {
+        for (const [copy, dest] of [[fs.cpSync, 'sync-copy'], [fs.promises.cp, 'async-copy']]) {
+          const calls = [];
+          await copy('./source', './' + dest, {
+            recursive: true,
+            filter(src, dst) { calls.push([src, dst]); return true; }
+          });
+          assert.deepStrictEqual(calls, [
+            ['./source', './' + dest],
+            [join('source', 'entry'), join(dest, 'entry')],
+          ]);
+        }
+      })();
+    "#,
+    );
+}
+
+#[test]
 #[cfg(unix)]
 fn filesystem_filtered_cp_preserves_symlink_path_components() {
     let f = Fixture::new();

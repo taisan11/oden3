@@ -991,8 +991,8 @@
         !(path.sep === '\\' && (prefix.endsWith('/') || /^[a-z]:$/i.test(prefix)));
       return prefix + (needsSeparator ? path.sep : '') + name;
     };
-    const visit = (src, dst) => {
-      const accepted = filter(src.toString(), dst.toString());
+    const visit = (src, dst, displaySrc, displayDst) => {
+      const accepted = filter(displaySrc, displayDst);
       if (!async && accepted && typeof accepted.then === 'function') {
         throw Object.assign(new TypeError('The filter must return a boolean, not a Promise'), { code: 'ERR_INVALID_RETURN_VALUE' });
       }
@@ -1001,14 +1001,15 @@
         return mapFile(async, copy(src, dst, true), (directory) => {
           if (!directory) return;
           return mapFile(async, children(src), (entries) => {
-            const next = (name) => visit(appendEntry(src, name), appendEntry(dst, name));
+            const next = (name) => visit(appendEntry(src, name), appendEntry(dst, name),
+              path.join(displaySrc, name.toString()), path.join(displayDst, name.toString()));
             if (async) return (async () => { for (const name of entries) await next(name); })();
             for (const name of entries) next(name);
           });
         });
       });
     };
-    return visit(from, to);
+    return visit(from, to, from.toString(), to.toString());
   }
   const fileMethods = {
     open: (async, name, flags = 'r', mode) => fsCall('open', async, filePath(name), fileFlags(flags), fileMode(mode, 0o666)),
