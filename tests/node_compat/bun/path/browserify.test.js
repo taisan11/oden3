@@ -3,7 +3,7 @@ import { describe, expect, it, test } from "../test.mjs";
 import { isWindows } from "../harness.mjs";
 import path from "node:path";
 
-const { file } = import.meta;
+const file = import.meta.file ?? import.meta.filename;
 const sep = isWindows ? "\\" : "/";
 
 describe("browserify path tests", () => {

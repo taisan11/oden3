@@ -377,3 +377,10 @@ bun-esm	bun/url/url-parse-invalid-input.test.js
 bun-esm	bun/url/url-parse-query.test.js
 bun-esm	bun/url/url-pathtofileurl.test.js
 bun-esm	bun/url/url-revokeobjecturl.test.js
+node	node/parallel/test-path-dirname.js
+bun-esm	bun/path/basename.test.js
+bun-esm	bun/path/browserify.test.js
+bun-esm	bun/path/dirname.test.js
+bun-esm	bun/path/extname.test.js
+bun-esm	bun/path/parse-format.test.js
+bun-esm	bun/path/to-namespaced-path.test.js

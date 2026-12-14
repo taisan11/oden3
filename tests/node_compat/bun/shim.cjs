@@ -34,6 +34,7 @@ function expect(actual) {
   return {
     toBe(expected) { assert.strictEqual(actual, expected); },
     toEqual(expected) { assert.deepStrictEqual(actual, expected); },
+    toStrictEqual(expected) { assert.deepStrictEqual(actual, expected); },
     toBeTrue() { assert.strictEqual(actual, true); },
     toBeFalse() { assert.strictEqual(actual, false); },
     toBeUndefined() { assert.strictEqual(actual, undefined); },

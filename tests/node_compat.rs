@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Workspace(PathBuf);
+struct Workspace {
+    outer: PathBuf,
+    root: PathBuf,
+}
 
 const MODULE_FIXTURES: &[&str] = &[
     "fixtures/GH-7131",
@@ -40,9 +43,20 @@ fn is_module_fixture(fixture: &str) -> bool {
         || fixture.starts_with("node/parallel/test-require-")
 }
 
+fn uses_test_dir(fixture: &str) -> bool {
+    is_module_fixture(fixture) || fixture == "node/parallel/test-path-dirname.js"
+}
+
+fn uses_node_dir_for_bun(fixture: &str) -> bool {
+    fixture == "bun/path/dirname.test.js"
+}
+
 impl Workspace {
-    fn new(source: &Path, module_fixture: bool) -> Self {
-        let path = std::env::temp_dir().join(format!(
+    fn new(source: &Path, fixture: &str) -> Self {
+        let module_fixture = is_module_fixture(fixture);
+        let test_dir = uses_test_dir(fixture);
+        let bun_as_node = uses_node_dir_for_bun(fixture);
+        let outer = std::env::temp_dir().join(format!(
             "oden3-compat-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -50,17 +64,18 @@ impl Workspace {
                 .unwrap()
                 .as_nanos()
         ));
-        fs::create_dir(&path).unwrap();
-        let workspace = Self(path);
+        let root = outer.join("work");
+        fs::create_dir_all(&root).unwrap();
+        let workspace = Self { outer, root };
         for entry in fs::read_dir(source).unwrap() {
             let entry = entry.unwrap();
-            if entry.file_name() == "node-main" {
+            if entry.file_name() == "node-main" || (bun_as_node && entry.file_name() == "node") {
                 continue;
             }
-            let target = if entry.file_name() == "node" && module_fixture {
-                workspace.0.join("test")
+            let target = if entry.file_name() == "node" && test_dir {
+                workspace.root.join("test")
             } else {
-                workspace.0.join(entry.file_name())
+                workspace.root.join(entry.file_name())
             };
             if entry.file_type().unwrap().is_dir() {
                 fs::create_dir(&target).unwrap();
@@ -69,11 +84,16 @@ impl Workspace {
                 fs::copy(entry.path(), target).unwrap();
             }
         }
+        if bun_as_node {
+            let node_dir = workspace.root.join("node");
+            fs::create_dir(&node_dir).unwrap();
+            copy_tree(&source.join("bun"), &node_dir).unwrap();
+        }
         if module_fixture {
             let upstream = source.join("node-main/test");
             for relative in MODULE_FIXTURES {
                 let from = upstream.join(relative);
-                let to = workspace.0.join("test").join(relative);
+                let to = workspace.root.join("test").join(relative);
                 if from.is_dir() {
                     fs::create_dir_all(&to).unwrap();
                     copy_tree(&from, &to).unwrap();
@@ -89,7 +109,7 @@ impl Workspace {
 
 impl Drop for Workspace {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.outer);
     }
 }
 
@@ -166,8 +186,10 @@ fn run(root: &Path, runner: &str, fixture: &str) -> Option<String> {
             }
         }
     }
-    let entry = if is_module_fixture(fixture) {
+    let entry = if uses_test_dir(fixture) {
         fixture.replacen("node/", "test/", 1)
+    } else if uses_node_dir_for_bun(fixture) {
+        fixture.replacen("bun/", "node/", 1)
     } else {
         fixture.to_owned()
     };
@@ -216,8 +238,8 @@ fn upstream_compatibility() {
             assert!(fixtures.insert(fixture), "duplicate fixture: {fixture}");
             assert!(root.join(fixture).is_file(), "missing fixture: {fixture}");
 
-            let workspace = Workspace::new(&root, is_module_fixture(fixture));
-            match run(&workspace.0, runner, fixture) {
+            let workspace = Workspace::new(&root, fixture);
+            match run(&workspace.root, runner, fixture) {
                 None if !expected_failure => {
                     println!("PASS  {fixture}");
                     passed += 1;
@@ -258,14 +280,14 @@ fn timer_web_platform_tests() {
 fn run_web_platform_tests(group: &str) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/node_compat");
     let wpt = root.join("node-main/test/fixtures/wpt");
-    let workspace = Workspace::new(&root, false);
+    let workspace = Workspace::new(&root, "");
     fs::copy(
         wpt.join("resources/testharness.js"),
-        workspace.0.join("testharness.cjs"),
+        workspace.root.join("testharness.cjs"),
     )
     .unwrap();
     fs::write(
-        workspace.0.join("wpt-suite.cjs"),
+        workspace.root.join("wpt-suite.cjs"),
         r#"
 const assert = require('node:assert/strict');
 require('./testharness.cjs');
@@ -294,9 +316,9 @@ require('./wpt-fixture.cjs');
     assert!(!files.is_empty());
     let mut failures = Vec::new();
     for file in files {
-        fs::copy(&file, workspace.0.join("wpt-fixture.cjs")).unwrap();
+        fs::copy(&file, workspace.root.join("wpt-fixture.cjs")).unwrap();
         let name = file.file_name().unwrap().to_str().unwrap();
-        if let Some(failure) = run(&workspace.0, "direct", "wpt-suite.cjs") {
+        if let Some(failure) = run(&workspace.root, "direct", "wpt-suite.cjs") {
             failures.push(format!("{name}: {failure}"));
         } else {
             println!("PASS  {name}");

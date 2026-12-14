@@ -31,7 +31,6 @@ node	node/parallel/test-module-readonly.js	platform-or-upstream-skip	Error: Upst
 node	node/parallel/test-module-setsourcemapssupport.js	behavior-mismatch	AssertionError: TypeError: Module.setSourceMapsSupport is not a function
 node	node/parallel/test-module-strip-types.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
 node	node/parallel/test-module-version.js	missing-api	TypeError: Cannot read properties of undefined (reading 'variables')
-node	node/parallel/test-path-dirname.js	behavior-mismatch	AssertionError: 'node/parallel' strictEqual 'test/parallel
 node	node/parallel/test-path-win32-normalize-device-names.js	platform-or-upstream-skip	Error: Upstream skipped: Windows only
 node	node/parallel/test-process-binding-internalbinding-allowlist.js	missing-api	Error: No such module: async_wrap
 node	node/parallel/test-process-config.js	behavior-mismatch	AssertionError: false == true
@@ -85,13 +84,7 @@ bun-esm	bun/module/module-sourcemap.test.js	module-interop	ReferenceError: requi
 bun-esm	bun/module/node-module-module.test.js	upstream-harness	SyntaxError: The requested module '../harness.mjs' does not provide an export named 'bunEnv
 direct	bun/module/require-extensions.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/module/sourcemap.test.js	module-interop	ReferenceError: require is not defined
-bun-esm	bun/path/basename.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
-bun-esm	bun/path/browserify.test.js	upstream-harness	Error: browserify path tests: path.parse().name: Expected a string
-bun-esm	bun/path/dirname.test.js	module-interop	Error: path.dirname: platform: __filename is not defined
-bun-esm	bun/path/extname.test.js	module-interop	Error: path.extname: general: __filename is not defined
 direct	bun/path/matches-glob.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/path/parse-format.test.js	behavior-mismatch	Error: path.parse: general: TypeError: The "pathObject" argument must be of type object
-bun-esm	bun/path/to-namespaced-path.test.js	module-interop	SyntaxError: The requested module './common/fixtures.js' does not provide an export named 'default
 bun-esm	bun/process/process-args.test.js	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/process/process-nexttick.test.js	upstream-harness	Async tests are not supported by this shim
 direct	bun/process/process-on.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
@@ -114,7 +107,7 @@ bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require i
 direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
-bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toStrictEqual is not a function
+bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toMatchObject is not a function
 direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/test-util-types.test.js	module-interop	ReferenceError: require is not defined
 bun-esm	bun/util/util-callbackify.test.js	upstream-harness	Error: Cannot import module 'node-harness' from
