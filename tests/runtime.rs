@@ -5890,6 +5890,11 @@ fn module_source_maps() {
         &format!("export default new Error('mapped'); //# sourceMappingURL=data:application/json,{map}\n//# sourceURL=https://example.test/entry.mjs\n"),
     );
     f.write(
+        "alias.mjs",
+        "export default new Error('alias');\n//# sourceMappingURL=alias.mjs.map\n",
+    );
+    f.write("alias.mjs.map", &map.replace("original.ts", "alias.ts"));
+    f.write(
         "literal.cjs",
         "module.exports = `\n//# sourceMappingURL=entry.cjs.map\n`;\n",
     );
@@ -5906,6 +5911,7 @@ fn module_source_maps() {
         r#"
         import assert from 'node:assert/strict';
         import Module, { SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport } from 'node:module';
+        import { appendFileSync } from 'node:fs';
         import { fileURLToPath } from 'node:url';
         const require = Module.createRequire(import.meta.url);
         const payload = { version: 3, sources: ['original.ts'], names: ['original'], mappings: 'AASEA,C;AACA' };
@@ -5941,6 +5947,13 @@ fn module_source_maps() {
         assert.strictEqual(findSourceMap('https://example.test/entry.mjs'), findSourceMap(esm.href));
         assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')).findEntry(0, 0).name, 'original');
         assert.strictEqual(findSourceMap('https://example.test/entry.cjs'), findSourceMap(require.resolve('./entry.cjs')));
+        const alias = new URL('./alias.mjs', import.meta.url);
+        const aliasSource = new URL('./alias.ts', import.meta.url);
+        appendFileSync(fileURLToPath(alias), '//# sourceURL=' + esm.href + '\n');
+        const aliasError = (await import(alias.href)).default;
+        assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap(alias.href).findEntry(0, 0).originalSource, aliasSource.href);
+        assert.ok(aliasError.stack.includes(fileURLToPath(aliasSource) + ':10:3'), aliasError.stack);
         assert.ok(error.stack.includes(fileURLToPath(original) + ':10:3)'), error.stack);
         assert.ok(esmError.stack.includes(fileURLToPath(original) + ':10:3'), esmError.stack);
         process.setSourceMapsEnabled(false);

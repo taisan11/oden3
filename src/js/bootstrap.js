@@ -1081,6 +1081,7 @@
   }
 
   const sourceMaps = new Map();
+  const sourceMapAliases = new Map();
   let sourceMapsSupport;
   function sourceMapArgumentError(name, type, value) {
     const error = invalidArgumentValue(name, 'of type ' + type, value);
@@ -1150,14 +1151,17 @@
       resolveSources(payload);
       const lineLengths = source.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.length);
       const map = new SourceMap(payload, { lineLengths });
-      sourceMaps.set(file, map);
-      if (alias) sourceMaps.set(alias, map);
+      if (!generated) sourceMaps.set(file, map);
+      if (alias) sourceMapAliases.set(alias, map);
     } catch {}
   }
   function findSourceMap(filename) {
     if (typeof filename !== 'string' || filename.startsWith('node:') ||
         (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return undefined;
-    try { return sourceMaps.get(sourceMapKey(filename)); } catch { return undefined; }
+    try {
+      const key = sourceMapKey(filename);
+      return sourceMaps.get(key) ?? sourceMapAliases.get(key);
+    } catch { return undefined; }
   }
   function prepareMappedStack(error, sites) {
     return [String(error), ...sites.map((site) => {
