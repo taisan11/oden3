@@ -8886,6 +8886,25 @@ fn assert_async_errors_and_call_tracking() {
 }
 
 #[test]
+fn assertions_distinguish_self_references_from_independent_longer_cycles() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        const { isDeepStrictEqual } = require('node:util');
+        const self = {};
+        self.next = self;
+        const longer = { next: {} };
+        longer.next.next = longer;
+        assert.notDeepEqual(self, longer);
+        assert.notDeepStrictEqual(self, longer);
+        assert.strictEqual(isDeepStrictEqual(longer, self), false);
+        assert.throws(() => assert.partialDeepStrictEqual(self, longer), assert.AssertionError);
+        assert.deepStrictEqual(self, { next: { next: self } });
+        "#,
+    );
+}
+
+#[test]
 fn assert_accepts_native_errors_from_a_vm_context() {
     Fixture::new().check(
         r#"
