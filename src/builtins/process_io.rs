@@ -11,9 +11,15 @@ type StdinRequests = std::sync::mpsc::Sender<tokio::sync::oneshot::Sender<Vec<u8
 pub struct ProcessIo {
     #[cfg(unix)]
     signals: std::collections::HashMap<i32, Arc<tokio::sync::Mutex<tokio::signal::unix::Signal>>>,
+    #[cfg(unix)]
+    reset: std::collections::HashMap<i32, libc::sigaction>,
     stdin: Option<Arc<std::sync::Mutex<StdinRequests>>>,
     stdin_job: Option<usize>,
+    stdin_unref: bool,
 }
+
+#[cfg(unix)]
+const KEEP_DISPOSITION: [i32; 4] = [libc::SIGCHLD, libc::SIGWINCH, libc::SIGURG, libc::SIGCONT];
 
 pub fn dispatch<'s>(
     scope: &mut PinScope<'s, '_>,
@@ -26,6 +32,10 @@ pub fn dispatch<'s>(
             let signal = args.get(2).int32_value(scope)?;
             let runtime = scope.get_slot_mut::<Runtime>()?;
             if runtime.process_io.signals.contains_key(&signal) {
+                if let Some(action) = runtime.process_io.reset.remove(&signal) {
+                    // SAFETY: reinstalls the handler saved by `signalReset`.
+                    unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) };
+                }
                 return Some(v8::undefined(scope).into());
             }
             let handle = runtime.io.handle();
@@ -74,9 +84,29 @@ pub fn dispatch<'s>(
             Some(promise.into())
         }
         #[cfg(unix)]
+        "signalReset" => {
+            let signal = args.get(2).int32_value(scope)?;
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            if !KEEP_DISPOSITION.contains(&signal)
+                && runtime.process_io.signals.contains_key(&signal)
+                && !runtime.process_io.reset.contains_key(&signal)
+            {
+                // SAFETY: zeroed sigaction with SIG_DFL is a valid default disposition.
+                unsafe {
+                    let mut default: libc::sigaction = std::mem::zeroed();
+                    default.sa_sigaction = libc::SIG_DFL;
+                    let mut previous: libc::sigaction = std::mem::zeroed();
+                    if libc::sigaction(signal, &default, &mut previous) == 0 {
+                        runtime.process_io.reset.insert(signal, previous);
+                    }
+                }
+            }
+            Some(v8::undefined(scope).into())
+        }
+        #[cfg(unix)]
         "signalDefault" => {
             let signal = args.get(2).int32_value(scope)?;
-            if ![libc::SIGCHLD, libc::SIGWINCH, libc::SIGURG, libc::SIGCONT].contains(&signal) {
+            if !KEEP_DISPOSITION.contains(&signal) {
                 // SAFETY: restoring the default disposition and re-raising terminates the process.
                 unsafe {
                     libc::signal(signal, libc::SIG_DFL);
@@ -122,17 +152,21 @@ pub fn dispatch<'s>(
             let global = Global::new(scope, resolver);
             let finish: Finish<Vec<u8>> =
                 |scope, bytes| Some(Ok(crate::host::byte_array(scope, bytes)?));
-            let id = scope.get_slot_mut::<Runtime>()?.io.submit(
+            let runtime = scope.get_slot_mut::<Runtime>()?;
+            let refed = !runtime.process_io.stdin_unref;
+            let id = runtime.io.submit_with_ref(
                 global,
+                refed,
                 async move { chunk.await.unwrap_or_default() },
                 finish,
             );
-            scope.get_slot_mut::<Runtime>()?.process_io.stdin_job = Some(id);
+            runtime.process_io.stdin_job = Some(id);
             Some(promise.into())
         }
         "stdinRef" => {
             let refed = args.get(2).is_true();
             let runtime = scope.get_slot_mut::<Runtime>()?;
+            runtime.process_io.stdin_unref = !refed;
             if let Some(id) = runtime.process_io.stdin_job {
                 runtime.io.set_ref(id, refed);
             }

@@ -466,6 +466,7 @@
     if (previous.isTTY) stdin.isTTY = true;
     stdin.on('pause', () => host('processIo', 'stdinRef', false));
     stdin.on('resume', () => host('processIo', 'stdinRef', true));
+    stdin.on('close', () => host('processIo', 'stdinRef', false));
     process.stdin = stdin;
     if (process.platform !== 'win32') {
       const signals = builtins.os.constants.signals;
@@ -484,9 +485,15 @@
         });
         next();
       };
+      const isSignal = (name) => typeof name === 'string' && name.startsWith('SIG') && Object.hasOwn(signals, name);
       process.on('newListener', (name) => {
-        if (typeof name === 'string' && name.startsWith('SIG') && Object.hasOwn(signals, name) && !watched.has(name)) {
-          watch(name);
+        if (!isSignal(name)) return;
+        if (!watched.has(name)) watch(name);
+        else if (process.listenerCount(name) === 0) host('processIo', 'signalWatch', signals[name]);
+      });
+      process.on('removeListener', (name) => {
+        if (isSignal(name) && watched.has(name) && process.listenerCount(name) === 0) {
+          host('processIo', 'signalReset', signals[name]);
         }
       });
     }
