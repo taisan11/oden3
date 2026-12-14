@@ -8918,6 +8918,23 @@ fn assert_accepts_native_errors_from_a_vm_context() {
 }
 
 #[test]
+fn assertions_throw_proxy_wrapped_error_messages_unchanged() {
+    Fixture::new().check(
+        r#"
+        const assert = require('node:assert');
+        const error = new Proxy(new Error('wrapped'), {});
+        for (const fail of [
+          () => assert.strictEqual(1, 2, error),
+          () => assert.ok(false, error),
+          () => assert.match('a', /b/, error),
+        ]) {
+          assert.throws(fail, thrown => thrown === error);
+        }
+        "#,
+    );
+}
+
+#[test]
 fn assert_matches_exception_types_and_reports_mismatches() {
     Fixture::new().check(
         r#"

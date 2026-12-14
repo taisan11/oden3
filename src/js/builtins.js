@@ -2447,8 +2447,11 @@
       return inspect(copy, { ...options, customInspect: false, depth: 0 });
     }
   }
+  function throwErrorMessage(message) {
+    if (types.isNativeError(message) || message instanceof Error) throw message;
+  }
   function assertion(actual, expected, operator, message) {
-    if (types.isNativeError(message)) throw message;
+    throwErrorMessage(message);
     throw new AssertionError({ message, actual, expected, operator });
   }
   function assertionExpression() {
@@ -2476,7 +2479,7 @@
   }
   function checkOk(caller, count, value, message) {
     if (value) return;
-    if (types.isNativeError(message)) throw message;
+    throwErrorMessage(message);
     const generated = message == null;
     if (count === 0) {
       message = 'No value argument passed to `assert.ok()`';
@@ -2752,7 +2755,7 @@
         ' the regular expression ' + inspect(regexp) + '. Input:\n\n' + inspect(value) + '\n';
     }
     if (generated === undefined) return;
-    if (types.isNativeError(message)) throw message;
+    throwErrorMessage(message);
     const error = new AssertionError({ actual: value, expected: regexp,
       operator: negate ? 'doesNotMatch' : 'match', message: message ?? generated });
     error.generatedMessage = message == null;
