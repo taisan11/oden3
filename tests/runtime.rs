@@ -8479,6 +8479,45 @@ fn buffer_inspect_and_assert_compatibility() {
         b.self = b;
         assert.deepStrictEqual(a, b);
         assert.notDeepStrictEqual([,], [undefined]);
+        assert.deepEqual({ score: '3' }, { score: 3 });
+        assert.deepEqual(new Set([1, '1']), new Set(['1', '01']));
+        const looseMap = new Map([[1, 0], ['1', 0]]);
+        const coercedMap = new Map([['1', 0], ['01', 0]]);
+        assert.deepEqual(looseMap, coercedMap);
+        assert.deepEqual(coercedMap, looseMap);
+        const sharedKey = { k: 0 };
+        assert.deepEqual(
+          new Map([[sharedKey, 0], [{ k: '' }, 0]]),
+          new Map([[{ k: '0' }, 0], [sharedKey, 0]]),
+        );
+        assert.notDeepEqual(new Set([false, '']), new Set([0, '0']));
+        assert.notDeepEqual(
+          new Map([[false, 0], ['', 0]]),
+          new Map([[0, 0], ['0', 0]]),
+        );
+        assert.deepEqual(new Set([false, true, '']), new Set([1, 0, '0']));
+        assert.deepEqual(
+          new Map([[false, 0], [true, 0], ['', 0]]),
+          new Map([[1, 0], [0, 0], ['0', 0]]),
+        );
+        assert.notDeepEqual(
+          new Map([[false, 0], [true, 0], ['', 0]]),
+          new Map([[1, 0], [0, 1], ['0', 0]]),
+        );
+        assert.notDeepEqual(Float32Array.of(1), Float64Array.of(1));
+        strict.throws(() => strict.deepEqual({ score: '3' }, { score: 3 }), assert.AssertionError);
+        assert.partialDeepStrictEqual({ scores: [1, 2, 3], extra: true }, { scores: [1, 3] });
+        assert.partialDeepStrictEqual(Uint16Array.of(256, 1, 512), Uint16Array.of(256, 512));
+        assert.throws(() => assert.partialDeepStrictEqual([1, 2, 3], [3, 1]), assert.AssertionError);
+        assert.notDeepStrictEqual(new Error('x'), new Error('x', { cause: undefined }));
+        for (const Collection of [Map, Set]) {
+          const first = Collection === Map ? [[1, 1]] : [1];
+          const second = Collection === Map ? [[1, 2]] : [2];
+          const proxy = new Proxy(new Collection(first), {});
+          const real = new Collection(second);
+          assert.notDeepStrictEqual(proxy, real);
+          assert.notDeepStrictEqual(real, proxy);
+        }
 
         const bytes = Buffer.from([0, 251, 255]);
         assert.strictEqual(bytes.toString('base64'), 'APv/');
@@ -8531,6 +8570,23 @@ fn buffer_inspect_and_assert_compatibility() {
           "Map(1) { 'a' => Set(2) { 1, ... 1 more item } }");
         assert.strictEqual(inspect({ 'odd key': '\ud800' }, { breakLength: 8 }),
           "{\n  'odd key': '\ud800'\n}");
+        const handler = { get() { throw new Error('proxy trap called'); } };
+        const proxy = new Proxy({ answer: 42 }, handler);
+        assert.strictEqual(inspect(proxy), '{ answer: 42 }');
+        assert.strictEqual(inspect(proxy, { showProxy: true }), 'Proxy [ { answer: 42 }, { get: [Function: get] } ]');
+        assert.strictEqual(inspect(1234567.1234567, { numericSeparator: true }), '1_234_567.123_456_7');
+        const detached = new ArrayBuffer(4);
+        detached.transfer();
+        assert.strictEqual(inspect(detached), 'ArrayBuffer { (detached), byteLength: 0 }');
+        assert.strictEqual(inspect({ b: detached }, { depth: 0 }), '{ b: [ArrayBuffer] }');
+        assert.strictEqual(inspect({ b: new ArrayBuffer(2) }, { depth: 0 }), '{ b: [ArrayBuffer] }');
+        assert.strictEqual(inspect({ b: new SharedArrayBuffer(2) }, { depth: 0 }), '{ b: [SharedArrayBuffer] }');
+        assert.strictEqual(inspect({ [inspect.custom](depth, options, render) {
+          assert.strictEqual(depth, 0);
+          assert.strictEqual(render, inspect);
+          assert.strictEqual(options.stylize('plain', 'string'), 'plain');
+          return { custom: true };
+        } }, { depth: 0 }), '{ custom: true }');
         console.log({ "1st": 'a', nested: [1, 2] }, new Map([[1, new Set([2])]]));
     "#);
     assert_eq!(

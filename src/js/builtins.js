@@ -1596,25 +1596,90 @@
     };
   };
 
-  function inspectAdapter(op, item, limit, customInspect) {
-    const error = item instanceof Error;
+  const omitInspectStack = Symbol('omitInspectStack');
+  const arrayBufferDetached = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'detached').get;
+  function inspectConstructor(item, nativeName) {
+    const prototype = Object.getPrototypeOf(item);
+    if (prototype === null) return '[' + (nativeName || 'Object') + ': null prototype]';
+    const constructor = Object.getOwnPropertyDescriptor(prototype, 'constructor')?.value;
+    return typeof constructor === 'function' && constructor !== Object ? constructor.name : '';
+  }
+  function inspectNumber(item, numericSeparator) {
+    if (Object.is(item, -0)) return '-0';
+    let text = String(item);
+    if (numericSeparator && !text.includes('e')) {
+      const [integer, fraction] = text.split('.');
+      text = integer.replace(/\B(?=(?:\d{3})+(?!\d))/g, '_') +
+        (fraction === undefined ? '' : '.' + fraction.replace(/\d{3}(?=\d)/g, '$&_'));
+    }
+    return typeof item === 'bigint' ? text + 'n' : text;
+  }
+  function inspectAdapter(op, item, limit, options, depth) {
+    const { showHidden, getters, numericSeparator, customInspect } = options;
+    const functionLabel = () => {
+      const async = types.isAsyncFunction(item);
+      const generator = types.isGeneratorFunction(item);
+      const kind = (async ? 'Async' : '') + (generator ? 'Generator' : '') + 'Function';
+      const prototype = Object.getPrototypeOf(item);
+      const name = Object.getOwnPropertyDescriptor(item, 'name')?.value;
+      const constructor = prototype && inspectConstructor(item);
+      const tag = item[Symbol.toStringTag];
+      return '[' + kind + (prototype === null ? ' (null prototype)' : '') +
+        (name ? ': ' + name : ' (anonymous)') + ']' +
+        (constructor && constructor !== kind && constructor !== 'Function' ? ' ' + constructor : '') +
+        (typeof tag === 'string' && tag !== kind && tag !== constructor ? ' [' + tag + ']' : '');
+    };
+    const errorLabel = () => (!options[omitInspectStack] && item.stack) || '[' + String(item) + ']';
+    const error = item instanceof Error || types.isNativeError(item);
     if (op === 0) {
-      if (typeof item === 'function') return '[Function' + (item.name ? ': ' + item.name : '') + ']';
-      if (typeof item === 'bigint') return String(item) + 'n';
-      if (typeof item === 'number' && Object.is(item, -0)) return '-0';
+      if (typeof item === 'function') {
+        if (!showHidden && Reflect.ownKeys(item).every((key) => !Object.prototype.propertyIsEnumerable.call(item, key))) {
+          return functionLabel();
+        }
+        return;
+      }
+      if (typeof item === 'number' || typeof item === 'bigint') return inspectNumber(item, numericSeparator);
       if (item === null || typeof item !== 'object') return String(item);
       if (error && !Object.hasOwn(item, 'cause') &&
           !Object.keys(item).some((key) => !['name', 'message', 'stack'].includes(key))) {
-        return item.stack || String(item);
+        return errorLabel();
       }
       if (item instanceof RegExp) return String(item);
       if (item instanceof Date) return Number.isNaN(item.getTime()) ? 'Invalid Date' : item.toISOString();
       return;
     }
     if (op === 1) {
+      if (typeof item === 'function') return functionLabel();
       const name = typedArrayName.call(item);
-      return name ? '[' + (Buffer.isBuffer(item) ? 'Buffer' : name) + ']' :
-        Array.isArray(item) ? '[Array]' : item instanceof Map ? '[Map]' : item instanceof Set ? '[Set]' : '[Object]';
+      if (name) return '[' + (Buffer.isBuffer(item) ? 'Buffer' : name) + ']';
+      const constructor = inspectConstructor(item, depth);
+      if (types.isAnyArrayBuffer(item)) {
+        const name = types.isSharedArrayBuffer(item) ? 'SharedArrayBuffer' : 'ArrayBuffer';
+        return '[' + (constructor && constructor !== name ? constructor + ' [' + name + ']' : name) + ']';
+      }
+      const empty = !Reflect.ownKeys(item).some((key) =>
+        (key !== 'length' || !Array.isArray(item)) && (showHidden || Object.prototype.propertyIsEnumerable.call(item, key)));
+      if (Array.isArray(item)) {
+        if (item.length || !empty || showHidden) return '[Array]';
+        return constructor && constructor !== 'Array' ? constructor + '(0) []' : '[]';
+      }
+      if (item instanceof Map) return item.size || !empty ? '[Map]' : 'Map(0) {}';
+      if (item instanceof Set) return item.size || !empty ? '[Set]' : 'Set(0) {}';
+      if (empty && !error) return (constructor ? constructor + ' ' : '') + '{}';
+      return constructor && constructor !== '[Object: null prototype]' ? '[' + constructor + ']' : '[Object]';
+    }
+    if (op === 5) {
+      if (types.isArrayBuffer(item) && arrayBufferDetached.call(item)) return 'ArrayBuffer { (detached), byteLength: 0 }';
+      if (types.isAnyArrayBuffer(item) && !showHidden) {
+        const bytes = new Uint8Array(item);
+        const contents = Array.from(bytes.subarray(0, limit), (b) => b.toString(16).padStart(2, '0')).join(' ');
+        const omitted = Math.max(0, bytes.length - limit);
+        return (types.isSharedArrayBuffer(item) ? 'SharedArrayBuffer' : 'ArrayBuffer') +
+          ' { [Uint8Contents]: <' + contents +
+          (omitted ? (contents ? ' ' : '') + '... ' + omitted + ' more byte' + (omitted === 1 ? '' : 's') : '') +
+          '>, byteLength: ' + bytes.length + ' }';
+      }
+      return;
     }
     const array = Array.isArray(item);
     const typedArray = typedArrayName.call(item);
@@ -1626,18 +1691,31 @@
     const set = item instanceof Set;
     const keys = typedArray ? host('buffer', 'nonIndexKeys', item) : Reflect.ownKeys(item).filter((key) =>
       (!error || !['name', 'message', 'stack', 'cause'].includes(key)) &&
-      Object.prototype.propertyIsEnumerable.call(item, key));
+      (showHidden || Object.prototype.propertyIsEnumerable.call(item, key)));
     const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && Number(key) < item.length;
     const remaining = (count) => '... ' + count + ' more item' + (count === 1 ? '' : 's');
     const holes = (count) => '<' + count + ' empty item' + (count === 1 ? '' : 's') + '>';
-    function property(key, label) {
-      const descriptor = Object.getOwnPropertyDescriptor(item, key);
+    function property(key, label, owner = item) {
+      const descriptor = Object.getOwnPropertyDescriptor(owner, key);
+      const tag = typeof key === 'symbol' || label !== key || /^[a-z_$][\w$]*$/i.test(key) ? 3 : 4;
       const accessor = descriptor?.get ? (descriptor.set ? '[Getter/Setter]' : '[Getter]') :
         descriptor?.set ? '[Setter]' : null;
+      const evaluate = descriptor?.get &&
+        (getters === true || (getters === 'get' && !descriptor.set) || (getters === 'set' && descriptor.set));
+      let value;
+      if (evaluate) {
+        try { value = Reflect.apply(descriptor.get, item, []); }
+        catch (error) {
+          const thrown = accessor.slice(0, -1) + ': <Inspection threw (' + String(error) + ')>]';
+          return label === undefined ? [0, thrown] : [tag, label, thrown, true];
+        }
+      }
+      if (evaluate) return [tag + 2, label, value, accessor];
       if (label === undefined) return accessor ? [0, accessor] : [1, descriptor?.value];
-      const tag = typeof key === 'symbol' || (error && key === 'cause') || /^[a-z_$][\w$]*$/i.test(key) ? 3 : 4;
       return accessor ? [tag, label, accessor, true] : [tag, label, descriptor?.value];
     }
+    const labelFor = (key, owner) => typeof key === 'symbol' || !Object.prototype.propertyIsEnumerable.call(owner, key)
+      ? '[' + String(key) + ']' : key;
     function* entries() {
       if (typedArray && !buffer) {
         let index = 0;
@@ -1673,48 +1751,63 @@
       }
       for (let i = 0; i < keys.length; i++) {
         const key = keys[i];
-        if (!array || !indexKey(key)) yield property(key, String(key));
+        if (!array || !indexKey(key)) yield property(key, labelFor(key, item));
       }
       if (error && Object.hasOwn(item, 'cause')) yield property('cause', '[cause]');
+      if (showHidden && !array && !map && !set && !error && typeof item !== 'function') {
+        const seen = new Set(Reflect.ownKeys(item));
+        const prototype = Object.getPrototypeOf(item);
+        if (prototype && prototype !== Object.prototype) {
+          for (const key of Reflect.ownKeys(prototype)) {
+            const descriptor = Object.getOwnPropertyDescriptor(prototype, key);
+            if (!seen.has(key) && (descriptor.get || descriptor.set)) {
+              yield property(key, labelFor(key, prototype), prototype);
+            }
+          }
+        }
+      }
     }
     const iterator = entries();
+    const constructor = !map && !set && !error && typeof item !== 'function' ? inspectConstructor(item, depth) : '';
     return [() => iterator.next().value,
       () => buffer ? '<Buffer' + (bytes || keys.length === 0 ? ' ' + bytes : '') +
           (bytes && keys.length ? ',' : '') :
-        typedArray ? (isBuffer ? 'Buffer(' + size + ') [Uint8Array]' : typedArray + '(' + size + ')') + ' [' : array ? '[' :
+        typedArray ? (isBuffer ? 'Buffer(' + size + ') [Uint8Array]' : typedArray + '(' + size + ')') + ' [' :
+        array ? (constructor && constructor !== 'Array' ? constructor + '(' + item.length + ') ' : '') + '[' :
         map ? 'Map(' + item.size + ') {' : set ? 'Set(' + item.size + ') {' :
-        error ? (item.stack || String(item)) + ' {' : Object.getPrototypeOf(item) === null ? '[Object: null prototype] {' : '{',
-      buffer ? 62 : array || typedArray ? 93 : 125, error];
+        error ? errorLabel() + ' {' : typeof item === 'function' ? functionLabel() + ' {' :
+        constructor ? constructor + ' {' : '{', buffer ? 62 : array || typedArray ? 93 : 125, error];
   }
   function inspect(value, options = {}) {
     return inspectValue(value, options);
   }
   function inspectValue(value, options, skipCustom) {
     const settings = { ...inspectDefaults, ...options };
-    const { depth, maxArrayLength, breakLength, compact, colors, customInspect } = settings;
+    const { depth, maxArrayLength, breakLength, compact, colors, showProxy, customInspect } = settings;
     function stylize(text, style) {
       text = String(text);
       const color = colors && inspect.colors[inspect.styles[style]];
       return color ? '\x1b[' + color[0] + 'm' + text + '\x1b[' + color[1] + 'm' : text;
     }
-    const adapter = (op, item, limit) => {
+    const adapter = (op, item, limit, detail) => {
       if (op === 2) {
         if (!customInspect || item === skipCustom) return;
         const hook = item[inspectCustom];
         if (typeof hook !== 'function' || hook === inspect || hook === bufferInspect ||
             Object.getOwnPropertyDescriptor(item, 'constructor')?.value?.prototype === item) return;
-        const output = Reflect.apply(hook, item, [depth === null ? null : limit, { ...settings, stylize }, inspect]);
-        if (output !== item) return [output];
+        const output = Reflect.apply(hook, detail, [depth === null ? null : limit, { ...settings, stylize }, inspect]);
+        if (output !== item && output !== detail) return [output];
         return;
       }
       if (op === 4) return stylize(limit, item === null ? 'null' : typeof item);
-      return inspectAdapter(op, item, limit, customInspect);
+      return inspectAdapter(op, item, limit, settings, detail);
     };
     return host('util', true, value, adapter, depth === null ? Infinity : depth,
       maxArrayLength === null ? Infinity : Math.max(0, maxArrayLength),
-      compact === false ? 0 : breakLength, colors);
+      compact === false ? 0 : breakLength, colors, showProxy);
   }
-  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false, customInspect: true };
+  const inspectDefaults = { depth: 2, maxArrayLength: 100, breakLength: 80, compact: 3, colors: false,
+    numericSeparator: false, showHidden: false, getters: false, showProxy: false, customInspect: true };
   inspect.custom = inspectCustom;
   Object.defineProperty(inspect, 'defaultOptions', {
     enumerable: true, get: () => inspectDefaults,
@@ -1726,13 +1819,30 @@
   function formatValue(token, value, options) {
     switch (token) {
       case undefined: return typeof value === 'string' ? value : inspect(value, options);
-      case 's': return value !== null && typeof value === 'object' ? inspect(value, { depth: 0, ...options }) : String(value);
+      case 's': {
+        if (typeof value === 'number' || typeof value === 'bigint') {
+          return inspectNumber(value, options?.numericSeparator ?? inspectDefaults.numericSeparator);
+        }
+        if (types.isProxy(value)) return inspect(value, { ...options, depth: 0, colors: false });
+        if (value !== null && typeof value === 'object') {
+          const primitive = value[Symbol.toPrimitive];
+          const toString = value.toString;
+          if ((typeof primitive === 'function' && primitive !== Date.prototype[Symbol.toPrimitive]) ||
+              (typeof toString === 'function' && ![Object, Date, Array, RegExp, Error, Map, Set, Number, String,
+                Boolean, BigInt, Symbol].some((type) => type.prototype.toString === toString))) return String(value);
+          return inspect(value, { ...options, depth: 0, colors: false });
+        }
+        return String(value);
+      }
       case 'd': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : Number(value), options);
       case 'i': return inspect(typeof value === 'bigint' ? value : typeof value === 'symbol' ? NaN : parseInt(value, 10), options);
       case 'f': return inspect(typeof value === 'symbol' ? NaN : parseFloat(value), options);
-      case 'j': try { return String(JSON.stringify(value)); } catch { return '[Circular]'; }
+      case 'j': try { return String(JSON.stringify(value)); } catch (error) {
+        if (error instanceof TypeError && error.message.startsWith('Converting circular structure to JSON')) return '[Circular]';
+        throw error;
+      }
       case 'c': return '';
-      case 'o': return inspect(value, { depth: 4, ...options });
+      case 'o': return inspect(value, { showHidden: true, showProxy: true, depth: 4, ...options });
       default: return inspect(value, options);
     }
   }
@@ -1989,46 +2099,159 @@
   };
 
   function deepStrict(a, b, active = new Map()) {
+    return deepCompare(a, b, 'strict', active);
+  }
+  const typedArrayKind = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype), Symbol.toStringTag).get;
+  function orderedSubset(actual, expected, matches) {
+    let next = 0;
+    for (let i = 0; i < actual.length && next < expected.length; i++) {
+      if (matches(actual, i, expected, next)) next++;
+    }
+    return next === expected.length;
+  }
+  function matchLooseEntries(actual, expected, matches) {
+    let start = 0;
+    let end = expected.length - 1;
+    let fromStart = true;
+    for (const item of actual) {
+      let first = start;
+      if (fromStart) {
+        if (matches(item, expected[start])) {
+          start++;
+          continue;
+        }
+        if (start === end) return false;
+        fromStart = false;
+        first++;
+      }
+      if (!matches(item, expected[end])) {
+        fromStart = true;
+        let index = end - 1;
+        while (index >= first && !matches(item, expected[index])) index--;
+        if (index < first) return false;
+        expected[index] = expected[end];
+      }
+      end--;
+    }
+    return true;
+  }
+  function deepCompare(a, b, mode, active = new Map()) {
     if (Object.is(a, b)) return true;
-    if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null ||
-        Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
+    const partial = mode === 'partial';
+    const loose = mode === 'loose';
+    const aObject = a !== null && typeof a === 'object';
+    const bObject = b !== null && typeof b === 'object';
+    if (!aObject || !bObject) {
+      return loose && !aObject && !bObject && typeof a !== 'function' && typeof b !== 'function' && a == b;
+    }
+    if (mode === 'strict' && Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false;
     if (active.has(a)) return active.get(a) === b;
     if ([...active.values()].includes(b)) return false;
     active.set(a, b);
     try {
-      if (a instanceof Date && !Object.is(a.getTime(), b.getTime())) return false;
-      if (a instanceof RegExp && (a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex)) return false;
-      if (a instanceof Error && (a.name !== b.name || a.message !== b.message || !deepStrict(a.cause, b.cause, active))) return false;
-      if (Array.isArray(a) && a.length !== b.length) return false;
-      if (ArrayBuffer.isView(a) || a instanceof ArrayBuffer) {
-        const view = (item) => item instanceof ArrayBuffer ? new Uint8Array(item) :
-          new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
-        if (Buffer.compare(view(a), view(b)) !== 0) return false;
-      }
-      if (a instanceof Map || a instanceof Set) {
-        if (a.size !== b.size) return false;
-        const map = a instanceof Map;
-        const unmatched = [...b];
-        for (const item of a) {
-          const index = unmatched.findIndex((other) => map
-            ? deepStrict(item[0], other[0], active) && deepStrict(item[1], other[1], active)
-            : deepStrict(item, other, active));
-          if (index === -1) return false;
-          unmatched.splice(index, 1);
+      const compare = (left, right) => deepCompare(left, right, mode, active);
+      const tag = Object.prototype.toString.call(a);
+      if (tag !== Object.prototype.toString.call(b)) return false;
+      if (types.isDate(a) && (!types.isDate(b) || !Object.is(Date.prototype.getTime.call(a), Date.prototype.getTime.call(b)))) return false;
+      if (types.isRegExp(a) && (!types.isRegExp(b) || a.source !== b.source || a.flags !== b.flags || a.lastIndex !== b.lastIndex)) return false;
+      if (types.isNativeError(a)) {
+        if (!types.isNativeError(b) || a.name !== b.name) return false;
+        for (const key of ['message', 'cause', 'errors']) {
+          const expected = Object.hasOwn(b, key);
+          if (partial && !expected) continue;
+          if (key !== 'message' && Object.hasOwn(a, key) !== expected) return false;
+          if (!compare(a[key], b[key])) return false;
         }
       }
-      if (a instanceof Promise || a instanceof WeakMap || a instanceof WeakSet) return false;
-      for (const type of [Number, String, Boolean, BigInt, Symbol]) {
-        if (a instanceof type && !Object.is(type.prototype.valueOf.call(a), type.prototype.valueOf.call(b))) return false;
-      }
+      const array = Array.isArray(a);
+      if (array && (!Array.isArray(b) || (partial ? a.length < b.length : a.length !== b.length))) return false;
       const elements = ArrayBuffer.isView(a);
-      const keys = (object) => Reflect.ownKeys(object).filter((key) =>
+      const buffer = types.isAnyArrayBuffer(a);
+      if (elements || buffer) {
+        const kind = typedArrayKind.call(a);
+        if (elements !== ArrayBuffer.isView(b) || buffer !== types.isAnyArrayBuffer(b) ||
+            (elements && kind !== typedArrayKind.call(b)) ||
+            (buffer && types.isSharedArrayBuffer(a) !== types.isSharedArrayBuffer(b))) return false;
+        const view = (item) => buffer ? new Uint8Array(item) :
+          new Uint8Array(item.buffer, item.byteOffset, item.byteLength);
+        const left = view(a);
+        const right = view(b);
+        if (partial && left.length !== right.length) {
+          const match = (a, i, b, j) => Object.is(a[i], b[j]);
+          if (!orderedSubset(kind ? a : left, kind ? b : right, match)) return false;
+        } else if (host('buffer', 'compare', left, right) !== 0) {
+          if (!loose || !kind?.startsWith('Float') || a.length !== b.length) return false;
+          for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+        }
+      }
+      const map = types.isMap(a);
+      const set = types.isSet(a);
+      if (map !== types.isMap(b) || set !== types.isSet(b)) return false;
+      if (map || set) {
+        if (partial ? a.size < b.size : a.size !== b.size) return false;
+        const matches = (item, other) => map
+          ? compare(item[0], other[0]) && compare(item[1], other[1]) : compare(item, other);
+        if (loose) {
+          const exact = new Set();
+          const expected = [];
+          for (const item of b) {
+            const key = map ? item[0] : item;
+            if (map && key !== null && typeof key === 'object') {
+              expected.push(item);
+              continue;
+            }
+            if (a.has(key) && (!map || compare(a.get(key), item[1]))) {
+              exact.add(key);
+              continue;
+            }
+            if (map) {
+              if (key == null) {
+                const alternate = key === null ? undefined : null;
+                if (!a.has(alternate) || b.has(alternate) || !compare(a.get(alternate), item[1])) return false;
+              } else if (typeof key === 'symbol' || Number.isNaN(key) ||
+                  (typeof key === 'string' && Number.isNaN(+key))) return false;
+            }
+            expected.push(item);
+          }
+          const unmatched = [...a].filter((item) => !exact.has(map ? item[0] : item));
+          if (!matchLooseEntries(unmatched, expected, matches)) return false;
+        } else {
+          const unmatched = [...a];
+          for (const other of b) {
+            const index = unmatched.findIndex((item) => matches(item, other));
+            if (index === -1) return false;
+            unmatched.splice(index, 1);
+          }
+        }
+      }
+      if (types.isPromise(a) || types.isWeakMap(a) || types.isWeakSet(a)) return false;
+      if (a instanceof URL && (!(b instanceof URL) || a.href !== b.href)) return false;
+      if (types.isBoxedPrimitive(a)) {
+        if (!types.isBoxedPrimitive(b)) return false;
+        for (const [test, type] of [['isNumberObject', Number], ['isStringObject', String], ['isBooleanObject', Boolean],
+          ['isBigIntObject', BigInt], ['isSymbolObject', Symbol]]) {
+          if (types[test](a) && (!types[test](b) ||
+              !Object.is(type.prototype.valueOf.call(a), type.prototype.valueOf.call(b)))) return false;
+        }
+      }
+      const indexKey = (key) => typeof key === 'string' && String(key >>> 0) === key && key >>> 0 < 0xffffffff;
+      if (partial && array) {
+        const indexed = (object) => Object.keys(object).filter(indexKey);
+        const left = indexed(a);
+        const right = indexed(b);
+        if (right.length < b.length) {
+          if (!right.every((key) => Object.hasOwn(a, key) && compare(a[key], b[key]))) return false;
+        } else if (!orderedSubset(left, right, (left, i, right, j) => compare(a[left[i]], b[right[j]]))) return false;
+      }
+      const keys = (object) => (loose || elements ? Object.keys(object).concat(loose ? [] :
+        Object.getOwnPropertySymbols(object)) : Reflect.ownKeys(object)).filter((key) =>
         Object.prototype.propertyIsEnumerable.call(object, key) &&
-        !(elements && typeof key === 'string' && String(key >>> 0) === key && key >>> 0 < object.length));
+        !((elements || (partial && array)) && indexKey(key) && key >>> 0 < object.length));
       const left = keys(a);
-      const right = new Set(keys(b));
-      return left.length === right.size &&
-        left.every((key) => right.has(key) && deepStrict(a[key], b[key], active));
+      const right = keys(b);
+      const available = new Set(left);
+      return (partial || left.length === right.length) &&
+        right.every((key) => available.has(key) && compare(a[key], b[key]));
     } finally {
       active.delete(a);
     }
@@ -2037,11 +2260,29 @@
   class AssertionError extends Error {
     constructor({ message, actual, expected, operator } = {}) {
       const options = { customInspect: false };
-      super(message ?? (inspect(actual, options) + ' ' + operator + ' ' + inspect(expected, options)));
+      super(message ?? (operator === 'fail' ? 'Failed' :
+        operator === 'deepStrictEqual' && types.isNativeError(actual) && types.isNativeError(expected) ?
+          errorComparisonMessage(actual, expected) : inspect(actual, options) + ' ' + operator + ' ' + inspect(expected, options)));
       this.name = 'AssertionError';
       this.code = 'ERR_ASSERTION';
       Object.assign(this, { actual, expected, operator, generatedMessage: message == null });
     }
+  }
+  function errorComparisonMessage(actual, expected) {
+    const options = { compact: false, depth: Infinity, customInspect: false, [omitInspectStack]: true };
+    const left = inspect(actual, options).split('\n');
+    const right = inspect(expected, options).split('\n');
+    let start = 0, end = 0;
+    while (start < left.length && start < right.length && left[start] === right[start]) start++;
+    while (end < left.length - start && end < right.length - start &&
+      left.at(-end - 1) === right.at(-end - 1)) end++;
+    const lines = [
+      ...left.slice(0, start).map((line) => '  ' + line),
+      ...left.slice(start, left.length - end).map((line) => '+ ' + line),
+      ...right.slice(start, right.length - end).map((line) => '- ' + line),
+      ...(end ? left.slice(-end).map((line) => '  ' + line) : []),
+    ];
+    return 'Expected values to be strictly deep-equal:\n+ actual - expected\n\n' + lines.join('\n') + '\n';
   }
   function assertion(actual, expected, operator, message) {
     if (message instanceof Error) throw message;
@@ -2054,6 +2295,11 @@
   const notStrictEqual = (a, b, message) => { if (Object.is(a, b)) assertion(a, b, 'notStrictEqual', message); };
   const deepStrictEqual = (a, b, message) => { if (!deepStrict(a, b)) assertion(a, b, 'deepStrictEqual', message); };
   const notDeepStrictEqual = (a, b, message) => { if (deepStrict(a, b)) assertion(a, b, 'notDeepStrictEqual', message); };
+  const deepEqual = (a, b, message) => { if (!deepCompare(a, b, 'loose')) assertion(a, b, 'deepEqual', message); };
+  const notDeepEqual = (a, b, message) => { if (deepCompare(a, b, 'loose')) assertion(a, b, 'notDeepEqual', message); };
+  const partialDeepStrictEqual = (a, b, message) => {
+    if (!deepCompare(a, b, 'partial')) assertion(a, b, 'partialDeepStrictEqual', message);
+  };
   function throws(fn, expected, message) {
     if (typeof fn !== 'function') throw new TypeError('Expected a function');
     if (typeof expected === 'string') [message, expected] = [expected, undefined];
@@ -2230,13 +2476,14 @@
     if (regexp.test(value) === negate) assertion(value, regexp, negate ? 'doesNotMatch' : 'match', message);
   }
   const assert = Object.assign(ok, {
-    ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, throws,
+    ok, AssertionError, strictEqual, notStrictEqual, deepStrictEqual, notDeepStrictEqual, deepEqual, notDeepEqual,
+    partialDeepStrictEqual, throws,
     rejects, doesNotReject, ifError, CallTracker,
     equal(a, b, message) { if (a != b) assertion(a, b, '==', message); },
     notEqual(a, b, message) { if (a == b) assertion(a, b, '!=', message); },
     match(value, regexp, message) { matchString(value, regexp, message, false); },
     doesNotMatch(value, regexp, message) { matchString(value, regexp, message, true); },
-    fail(message = 'Failed') { assertion(undefined, undefined, 'fail', message); },
+    fail(message) { assertion(undefined, undefined, 'fail', message); },
   });
   const assertStrict = Object.assign((value, message) => ok(value, message), assert, {
     equal: strictEqual, notEqual: notStrictEqual, deepEqual: deepStrictEqual, notDeepEqual: notDeepStrictEqual,

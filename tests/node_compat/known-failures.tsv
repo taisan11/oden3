@@ -1,12 +1,9 @@
 node	node/parallel/test-assert-checktag.js	platform-or-upstream-skip	Error: Upstream skipped: requires crypto
-node	node/parallel/test-assert-deep-with-error.js	behavior-mismatch	AssertionError: AssertionError: Error: a
 node	node/parallel/test-assert-deep.js	behavior-mismatch	AssertionError: AssertionError: Uint8Array(4) [ 120, 121, 122, 10 ] deepStrictEqual Buffer(4) [Uint8Array] [ 120, 121, 122, 10 ]
 node	node/parallel/test-assert-esm-cjs-message-verify.js	upstream-harness	Upstream skipped: requires --input-type for CommonJS and ESM eval
 node	node/parallel/test-assert-fail-deprecation.js	behavior-mismatch	not ok - Two args only, operator defaults to "!="
-node	node/parallel/test-assert-fail.js	behavior-mismatch	AssertionError: AssertionError: Failed
 node	node/parallel/test-assert-first-line.js	missing-fixture	AssertionError: Error: Cannot find module
-node	node/parallel/test-assert-partial-deep-equal.js	behavior-mismatch	not ok - Object Comparison Tests > partialDeepStrictEqual
-node	node/parallel/test-assert-typedarray-deepequal.js	missing-api	TypeError: assert.deepEqual is not a function
+node	node/parallel/test-assert-partial-deep-equal.js	missing-api	TypeError: vm.runInNewContext is not a constructor
 node	node/parallel/test-assert.js	behavior-mismatch	not ok - Errors created in different contexts
 node	node/parallel/test-buffer-backing-arraybuffer.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-buffer-constructor-deprecation-error.js	behavior-mismatch	called 0 times; expected 1
@@ -63,8 +60,6 @@ node	node/parallel/test-url-parse-format.js	missing-api	TypeError: url.parse is 
 node	node/parallel/test-url-parse-invalid-input.js	behavior-mismatch	AssertionError: TypeError: url.parse is not a function
 node	node/parallel/test-url-parse-query.js	missing-api	TypeError: url.parse is not a function
 node	node/parallel/test-url-relative.js	missing-api	TypeError: url.resolveObject is not a function
-node	node/parallel/test-util-format.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
-node	node/parallel/test-util-inspect-getters-accessing-this.js	behavior-mismatch	AssertionError: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
 node	node/parallel/test-util-inspect-namespace.js	missing-api	TypeError: SourceTextModule is not a constructor
 node	node/parallel/test-util-inspect-proxy.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
 node	node/parallel/test-util-inspect.js	missing-builtin-or-dependency	Error: Cannot find module 'internal/test/binding' from
@@ -117,11 +112,7 @@ direct	bun/url/url.test.ts	typescript	SyntaxError: Cannot use import statement o
 direct	bun/util/bun-inspect.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
 bun-esm	bun/util/custom-inspect.test.js	module-interop	ReferenceError: require is not defined
 direct	bun/util/mime-api.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
-bun-esm	bun/util/node-inspect-tests/internal-inspect.test.js	behavior-mismatch	'4000' strictEqual '4_000'
-bun-esm	bun/util/node-inspect-tests/parallel/util-format.test.js	behavior-mismatch	strictEqual '118_059_162_071_741_140_000 118_059_162_071_741_140_000 123_123_123'
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-getters-accessing-this.test.js	behavior-mismatch	Error: no assertion failures: '{ _y: 123 }' strictEqual 'X { _y: 123, [y]: [Getter: 123] }
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect-proxy.test.js	behavior-mismatch	Error: no assertion failures: getPrototypeOf
-bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	'[Function]' strictEqual '[Function (anonymous)]'
+bun-esm	bun/util/node-inspect-tests/parallel/util-inspect.test.js	behavior-mismatch	strictEqual `"1,1,1
 bun-esm	bun/util/parse_args/default-args.test.mjs	missing-builtin-or-dependency	Error: Cannot import module 'bun' from
 bun-esm	bun/util/parse_args/parse-args.test.mjs	upstream-harness	expect(...).toStrictEqual is not a function
 direct	bun/util/test-aborted.test.ts	typescript	SyntaxError: Cannot use import statement outside a module
