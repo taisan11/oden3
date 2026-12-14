@@ -2675,6 +2675,7 @@
     return { user: user - previousUser, system: system - previousSystem };
   }
   const nodeVersion = host('processVersion');
+  const nodeModuleVersion = host('nodeModuleVersion');
   const nodeRelease = 'https://nodejs.org/download/release/v' + nodeVersion + '/node-v' + nodeVersion;
   let warnedProcessAssert = false;
   let warningFileFlag, processTitle;
@@ -2695,7 +2696,9 @@
     argv, execArgv, env, platform, arch: host('arch'), execPath: argv[0], argv0: host('argv0'), pid: host('pid'), nextTick,
     ppid: host('ppid'),
     title: processTitle ?? host('argv0'),
-    version: 'v' + nodeVersion, versions: { node: nodeVersion },
+    version: 'v' + nodeVersion, versions: { node: nodeVersion, modules: String(nodeModuleVersion) },
+    config: Object.freeze({ target_defaults: Object.freeze({}),
+      variables: Object.freeze({ node_module_version: nodeModuleVersion }) }),
     release: {
       name: 'node', lts: 'Jod',
       sourceUrl: nodeRelease + '.tar.gz', headersUrl: nodeRelease + '-headers.tar.gz',

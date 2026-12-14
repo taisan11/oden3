@@ -6,6 +6,7 @@ use std::{
 use v8::{Local, PinScope, Value};
 
 pub(crate) const NODE_VERSION: &str = "22.14.0";
+const NODE_MODULE_VERSION: u32 = 127;
 
 fn is_util_type(name: &str, value: Local<Value>) -> bool {
     match name {
@@ -143,6 +144,7 @@ fn invoke<'s>(
             return None;
         }
         "processVersion" => js_string(scope, NODE_VERSION),
+        "nodeModuleVersion" => v8::Integer::new_from_unsigned(scope, NODE_MODULE_VERSION).into(),
         "cpuUsage" => match crate::host_resources::cpu_usage() {
             Ok((user, system)) => {
                 let user = v8::Number::new(scope, user).into();

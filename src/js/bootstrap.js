@@ -588,7 +588,8 @@
         const isEval = Boolean(options && options.eval);
         const execArgv = Array.isArray(options?.execArgv) ? options.execArgv.map(String) : undefined;
         const captureStdout = Boolean(options?.stdout);
-        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, execArgv, captureStdout);
+        const preserveSymlinks = options?.env == null ? undefined : String(options.env.NODE_PRESERVE_SYMLINKS) === '1';
+        const [threadId, done] = host('workerThreads', 'start', String(filename), isEval, execArgv, captureStdout, preserveSymlinks);
         this.threadId = threadId;
         if (captureStdout) {
           this.stdout = new builtins.stream.Readable({ read() {} });
@@ -710,7 +711,7 @@
   const preparsedCommonJS = new Map();
   const loadedCommonJSSources = new WeakMap();
   const preserveSymlinks = execArgv.includes('--preserve-symlinks') ||
-    process.env.NODE_PRESERVE_SYMLINKS === '1';
+    (host('workerThreads', 'preserveSymlinks') ?? (process.env.NODE_PRESERVE_SYMLINKS === '1'));
   let main;
   let globalPaths;
   const readText = (filename) => host('decode', host('read', filename));
@@ -991,8 +992,186 @@
   function wrap(script) {
     return moduleBuiltin.wrapper[0] + script + moduleBuiltin.wrapper[1];
   }
+
+  const base64Digits = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  function decodeMapping(segment) {
+    const values = [];
+    let value = 0, factor = 1;
+    for (const character of segment) {
+      const digit = base64Digits.indexOf(character);
+      if (digit < 0) return [];
+      value += (digit & 31) * factor;
+      if (!Number.isSafeInteger(value)) return [];
+      if (digit & 32) {
+        factor *= 32;
+      } else {
+        values.push(Math.floor(value / 2) * (value % 2 ? -1 : 1));
+        value = 0;
+        factor = 1;
+      }
+    }
+    return factor === 1 ? values : [];
+  }
+
+  function parseMappings(entries, map, line = 0, column = 0) {
+    if (Array.isArray(map.sections)) {
+      for (const { offset, map: section } of map.sections) {
+        parseMappings(entries, section, line + offset.line, offset.column + (offset.line === 0 ? column : 0));
+      }
+      return;
+    }
+    let source = 0, originalLine = 0, originalColumn = 0, name = 0;
+    for (const mappings of map.mappings.split(';')) {
+      for (const segment of mappings.split(',')) {
+        const values = decodeMapping(segment);
+        if (values.length !== 1 && values.length !== 4 && values.length !== 5) continue;
+        column += values[0];
+        if (values.length === 1) {
+          entries.push([line, column]);
+        } else {
+          source += values[1];
+          originalLine += values[2];
+          originalColumn += values[3];
+          if (values.length === 5) name += values[4];
+          entries.push([line, column, map.sources[source], originalLine, originalColumn,
+            values.length === 5 ? map.names?.[name] : undefined]);
+        }
+      }
+      line++;
+      column = 0;
+    }
+  }
+
+  class SourceMap {
+    #payload;
+    #lineLengths;
+    #entries = [];
+    constructor(payload, { lineLengths } = {}) {
+      if (payload === null || typeof payload !== 'object' || Array.isArray(payload)) {
+        throw sourceMapArgumentError('payload', 'object', payload);
+      }
+      this.#payload = structuredClone(payload);
+      this.#lineLengths = Array.isArray(lineLengths) && lineLengths.length ? lineLengths.slice() : undefined;
+      parseMappings(this.#entries, this.#payload);
+      this.#entries.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    }
+    get payload() { return structuredClone(this.#payload); }
+    get lineLengths() { return this.#lineLengths?.slice(); }
+    findEntry(lineOffset, columnOffset) {
+      let low = 0, high = this.#entries.length;
+      while (low < high) {
+        const middle = Math.floor((low + high) / 2);
+        const [line, column] = this.#entries[middle];
+        if (line < lineOffset || (line === lineOffset && column <= columnOffset)) low = middle + 1;
+        else high = middle;
+      }
+      if (!low) return {};
+      const [generatedLine, generatedColumn, originalSource, originalLine, originalColumn, name] = this.#entries[low - 1];
+      return { generatedLine, generatedColumn, originalSource, originalLine, originalColumn, name };
+    }
+    findOrigin(lineNumber, columnNumber) {
+      const entry = this.findEntry(lineNumber - 1, columnNumber - 1);
+      if (entry.originalSource === undefined) return {};
+      return {
+        name: entry.name, fileName: entry.originalSource,
+        lineNumber: entry.originalLine + lineNumber - entry.generatedLine,
+        columnNumber: entry.originalColumn + columnNumber - entry.generatedColumn,
+      };
+    }
+  }
+
+  const sourceMaps = new Map();
+  let sourceMapsSupport;
+  function sourceMapArgumentError(name, type, value) {
+    const error = invalidArgumentValue(name, 'of type ' + type, value);
+    return Object.defineProperty(error, 'toString', {
+      value() { return `${this.name} [${this.code}]: ${this.message}`; },
+      writable: true, configurable: true,
+    });
+  }
+  function setSourceMapsSupport(enabled, options = { __proto__: null }) {
+    if (typeof enabled !== 'boolean') throw sourceMapArgumentError('enabled', 'boolean', enabled);
+    if (options === null || typeof options !== 'object' || Array.isArray(options)) {
+      throw sourceMapArgumentError('options', 'object', options);
+    }
+    const { nodeModules = false, generatedCode = false } = options;
+    for (const [name, value] of [['nodeModules', nodeModules], ['generatedCode', generatedCode]]) {
+      if (typeof value !== 'boolean') throw sourceMapArgumentError('options.' + name, 'boolean', value);
+    }
+    sourceMapsSupport = Object.freeze({ __proto__: null, enabled, nodeModules, generatedCode });
+    if (enabled && Error.prepareStackTrace === undefined) Error.prepareStackTrace = prepareMappedStack;
+    else if (!enabled && Error.prepareStackTrace === prepareMappedStack) delete Error.prepareStackTrace;
+  }
+  function getSourceMapsSupport() { return sourceMapsSupport; }
+  const inNodeModules = (name) => /(?:^|[/\\])node_modules[/\\]/.test(name);
+
+  function cacheSourceMap(filename, source, generated = false) {
+    if (!sourceMapsSupport.enabled || (generated && !sourceMapsSupport.generatedCode) ||
+        (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return;
+    const directives = /^\s*\/[/\*]#\s+sourceMappingURL=([^\s]+?)(?:\s*\*\/)?[ \t]*$/gm;
+    let reference;
+    for (const [, url] of source.matchAll(directives)) reference = url;
+    if (!reference) return;
+    try {
+      const sourceURL = generated && [...source.matchAll(/^\s*\/\/#\s+sourceURL=(\S+)[ \t]*$/gm)].at(-1)?.[1];
+      if (generated && !sourceURL) return;
+      const file = moduleURL(sourceURL ? path.resolve(sourceURL) : filename);
+      const url = new builtins.url.URL(reference, file);
+      const inline = url.protocol === 'data:';
+      let text;
+      if (inline) {
+        const comma = reference.indexOf(',');
+        if (comma < 0 || !/^data:application\/json(?:;|$)/i.test(reference.slice(0, comma))) return;
+        text = decodeURIComponent(reference.slice(comma + 1));
+        if (/;base64$/i.test(reference.slice(0, comma))) text = Buffer.from(text, 'base64').toString();
+      } else {
+        if (url.protocol !== 'file:') return;
+        text = readText(moduleFilename(url.href));
+      }
+      const payload = JSON.parse(text.replace(/^\uFEFF/, ''));
+      const base = inline ? file : url;
+      function resolveSources(map) {
+        if (Array.isArray(map.sections)) {
+          for (const section of map.sections) resolveSources(section.map);
+        } else {
+          const root = map.sourceRoot ? new builtins.url.URL(map.sourceRoot.replace(/\/?$/, '/'), base) : base;
+          map.sources = map.sources.map((source) => new builtins.url.URL(source, root).href);
+          map.sourceRoot = '';
+        }
+      }
+      resolveSources(payload);
+      const lineLengths = source.split(/\r\n|[\r\n\u2028\u2029]/).map((line) => line.length);
+      sourceMaps.set(file, new SourceMap(payload, { lineLengths }));
+    } catch {}
+  }
+  function findSourceMap(filename) {
+    if (typeof filename !== 'string' || filename.startsWith('node:') ||
+        (!sourceMapsSupport.nodeModules && inNodeModules(filename))) return undefined;
+    return sourceMaps.get(moduleURL(path.isAbsolute(filename) || /^[a-z][a-z\d+.-]*:/i.test(filename) ? filename : path.resolve(filename)));
+  }
+  function prepareMappedStack(error, sites) {
+    return [String(error), ...sites.map((site) => {
+      const raw = String(site);
+      const filename = site.getScriptNameOrSourceURL();
+      const line = site.getLineNumber(), column = site.getColumnNumber();
+      const origin = filename && findSourceMap(filename)?.findOrigin(line, column);
+      if (origin?.fileName === undefined) return '    at ' + raw;
+      const file = origin.fileName.startsWith('file:') ? moduleFilename(origin.fileName) : origin.fileName;
+      return '    at ' + raw.replace(`${filename}:${line}:${column}`, `${file}:${origin.lineNumber}:${origin.columnNumber}`);
+    })].join('\n');
+  }
+  const enableSourceMaps = execArgv.lastIndexOf('--enable-source-maps') > execArgv.lastIndexOf('--no-enable-source-maps');
+  setSourceMapsSupport(enableSourceMaps, enableSourceMaps ? { nodeModules: true, generatedCode: true } : undefined);
+  Object.defineProperty(process, 'sourceMapsEnabled', {
+    get: () => sourceMapsSupport.enabled, enumerable: true, configurable: true,
+  });
+  process.setSourceMapsEnabled = function setSourceMapsEnabled(enabled) {
+    setSourceMapsSupport(enabled, { nodeModules: enabled, generatedCode: enabled });
+  };
+
   const moduleBuiltin = {
     createRequire, isBuiltin, registerHooks, wrap, wrapper,
+    SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport,
     runMain(filename = argv[1]) { return load(filename, null); },
     _nodeModulePaths: nodeModulePaths,
     _resolveLookupPaths: (request, parent) => lookupPaths(request, parent?.path),
@@ -1009,27 +1188,6 @@
       moduleBuiltin.globalPaths = globalPaths.slice();
     },
   };
-  let sourceMapsSupport = Object.freeze({ enabled: false, nodeModules: false, generatedCode: false });
-  function setSourceMapsSupport(enabled, options = {}) {
-    if (typeof enabled !== 'boolean') throw invalidArgumentValue('enabled', 'of type boolean', enabled);
-    if (options === null || typeof options !== 'object') throw invalidArgumentValue('options', 'of type object', options);
-    const { nodeModules = false, generatedCode = false } = options;
-    if (typeof nodeModules !== 'boolean') throw invalidArgumentValue('options.nodeModules', 'of type boolean', nodeModules);
-    if (typeof generatedCode !== 'boolean') {
-      throw invalidArgumentValue('options.generatedCode', 'of type boolean', generatedCode);
-    }
-    sourceMapsSupport = Object.freeze({ enabled, nodeModules: enabled && nodeModules, generatedCode: enabled && generatedCode });
-  }
-  moduleBuiltin.setSourceMapsSupport = setSourceMapsSupport;
-  moduleBuiltin.getSourceMapsSupport = () => sourceMapsSupport;
-  process.setSourceMapsEnabled = (enabled) => {
-    if (typeof enabled !== 'boolean') throw invalidArgumentValue('val', 'of type boolean', enabled);
-    setSourceMapsSupport(enabled, { nodeModules: true, generatedCode: true });
-  };
-  Object.defineProperty(process, 'sourceMapsEnabled', {
-    enumerable: true, configurable: true, get: () => sourceMapsSupport.enabled,
-  });
-  if (execArgv.includes('--enable-source-maps')) process.setSourceMapsEnabled(true);
   process.loadEnvFile = (path = '.env') => {
     const values = host('parseEnv', builtins.fs.readFileSync(path, 'utf8'));
     for (const [name, value] of Object.entries(values)) {
@@ -1044,7 +1202,9 @@
   function loadSelected(id, parent, descriptor) {
     switch (descriptor.format) {
       case 'builtin': return builtins[resolve(id, process.cwd()).slice(5)];
-      case 'module': return host('requireModule', id, descriptor);
+      case 'module':
+        cacheSourceMap(id, descriptor.source);
+        return host('requireModule', id, descriptor);
       case 'json':
       case 'commonjs':
       case 'addon': return load(id, parent, false, descriptor);
@@ -1106,6 +1266,7 @@
           wrapper[0] === wrapperHeader && wrapper[1] === wrapperFooter
           ? host('compile', id, body)
           : host('compile', id, 'return ' + moduleBuiltin.wrap(body).trimStart())();
+        cacheSourceMap(id, source);
         compiled.call(module.exports, module.exports, require, module, filename, dirname);
       }
       module.loaded = true;
@@ -1313,6 +1474,7 @@
           }
         }
         const compiled = host('compile', filename, print ? 'return eval(' + JSON.stringify(name) + ');' : name);
+        cacheSourceMap(filename, name, true);
         const result = invoke(compiled, mod.exports, [mod.exports, req, mod, filename, dirname]);
         if (print) builtins.console.log(result);
         return result;
@@ -1323,6 +1485,7 @@
       case 'loadImport': {
         const descriptor = moduleSource(name, 'import', referrer.format, referrer.attributes);
         validateImport(descriptor.format, referrer.attributes);
+        if (descriptor.format === 'module') cacheSourceMap(name, descriptor.source);
         return descriptor;
       }
       case 'validateImport': return validateImport(referrer.format, referrer.attributes);

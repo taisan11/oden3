@@ -5877,6 +5877,67 @@ fn module_builtin_create_require() {
 }
 
 #[test]
+fn module_source_maps() {
+    let f = Fixture::new();
+    let map = r#"{"version":3,"sources":["original.ts"],"names":["original"],"mappings":"AASEA"}"#;
+    f.write(
+        "entry.cjs",
+        "module.exports = new Error('mapped');\n//# sourceMappingURL=entry.cjs.map\n",
+    );
+    f.write("entry.cjs.map", map);
+    f.write(
+        "entry.mjs",
+        &format!("export default 42;\n//# sourceMappingURL=data:application/json,{map}\n"),
+    );
+    f.write(
+        "node_modules/pkg/index.js",
+        "module.exports = 42;\n//# sourceMappingURL=../../entry.cjs.map\n",
+    );
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import Module, { SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport } from 'node:module';
+        import { fileURLToPath } from 'node:url';
+        const require = Module.createRequire(import.meta.url);
+        const payload = { version: 3, sources: ['original.ts'], names: ['original'], mappings: 'AASEA,C;AACA' };
+        const lengths = [32, 36];
+        const sm = new SourceMap(payload, { lineLengths: lengths });
+        assert.deepStrictEqual(sm.payload, payload);
+        assert.notStrictEqual(sm.payload, payload);
+        assert.deepStrictEqual(sm.lineLengths, lengths);
+        assert.notStrictEqual(sm.lineLengths, lengths);
+        assert.deepStrictEqual(sm.findOrigin(1, 1), {
+          name: 'original', fileName: 'original.ts', lineNumber: 10, columnNumber: 3
+        });
+        assert.deepStrictEqual(sm.findOrigin(1, 2), {});
+        assert.strictEqual(sm.findEntry(1, 5).originalLine, 10);
+        assert.strictEqual(process.versions.modules, String(process.config.variables.node_module_version));
+        assert.strictEqual(getSourceMapsSupport().enabled, true);
+        assert.strictEqual(process.sourceMapsEnabled, true);
+        assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')), undefined);
+
+        setSourceMapsSupport(true);
+        require('pkg');
+        assert.strictEqual(getSourceMapsSupport().nodeModules, false);
+        assert.strictEqual(findSourceMap(require.resolve('pkg')), undefined);
+        const error = require('./entry.cjs');
+        const esm = new URL('./entry.mjs', import.meta.url);
+        assert.strictEqual((await import(esm.href)).default, 42);
+        const original = new URL('./original.ts', import.meta.url);
+        assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')).findEntry(0, 0).name, 'original');
+        assert.ok(error.stack.includes(fileURLToPath(original) + ':10:'), error.stack);
+        process.setSourceMapsEnabled(false);
+        assert.strictEqual(getSourceMapsSupport().enabled, false);
+        assert.strictEqual(process.sourceMapsEnabled, false);
+        "#,
+    );
+    let output = f.run(&["--enable-source-maps", "main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+}
+
+#[test]
 fn small_node_builtins() {
     let f = Fixture::new();
     f.check(r#"

@@ -98,6 +98,7 @@ fn parse_cli(mut args: std::env::ArgsOs) -> Result<(std::ffi::OsString, CliOptio
                 | "--pending-deprecation"
                 | "--preserve-symlinks"
                 | "--enable-source-maps"
+                | "--no-enable-source-maps"
         ) || text.starts_with("--title=")
             || text.starts_with("--redirect-warnings=")
         {
