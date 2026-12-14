@@ -6,6 +6,7 @@ use std::{
 use v8::{Local, PinScope, Value};
 
 pub(crate) const NODE_VERSION: &str = "22.14.0";
+const NODE_MODULE_VERSION: u32 = 127;
 
 fn is_util_type(name: &str, value: Local<Value>) -> bool {
     match name {
@@ -143,6 +144,7 @@ fn invoke<'s>(
             return None;
         }
         "processVersion" => js_string(scope, NODE_VERSION),
+        "nodeModuleVersion" => v8::Integer::new_from_unsigned(scope, NODE_MODULE_VERSION).into(),
         "cpuUsage" => match crate::host_resources::cpu_usage() {
             Ok((user, system)) => {
                 let user = v8::Number::new(scope, user).into();
@@ -777,6 +779,27 @@ fn invoke<'s>(
             let filename = string(scope, value)?;
             let code = args.get(2).to_string(scope)?;
             compile_commonjs(scope, &filename, code)?
+        }
+        "sourceMapDirectives" => {
+            let (map, source) = if let Ok(function) = Local::<v8::Function>::try_from(value) {
+                let origin = function.get_script_origin(scope);
+                (origin.source_map_url()?, origin.resource_name()?)
+            } else {
+                v8::tc_scope!(let scope, scope);
+                let code = Local::<v8::String>::try_from(value).ok()?;
+                let Some(script) = v8::Script::compile(scope, code, None) else {
+                    return Some(v8::undefined(scope).into());
+                };
+                let script = script.get_unbound_script(scope);
+                (
+                    script.get_source_mapping_url(scope),
+                    script.get_source_url(scope),
+                )
+            };
+            if !map.is_string() {
+                return Some(v8::undefined(scope).into());
+            }
+            v8::Array::new_with_elements(scope, &[map, source]).into()
         }
         "kind" => {
             let path = string(scope, value)?;

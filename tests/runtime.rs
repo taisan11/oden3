@@ -5877,6 +5877,127 @@ fn module_builtin_create_require() {
 }
 
 #[test]
+fn module_source_maps() {
+    let f = Fixture::new();
+    let map = r#"{"version":3,"sources":["original.ts"],"names":["original"],"mappings":"AASEA"}"#;
+    f.write(
+        "entry.cjs",
+        "module.exports = new Error('mapped'); //# sourceMappingURL=entry.cjs.map\n//# sourceURL=https://example.test/entry.cjs\n",
+    );
+    f.write("entry.cjs.map", map);
+    f.write(
+        "entry.mjs",
+        &format!("export default new Error('mapped'); //# sourceMappingURL=data:application/json,{map}\n//# sourceURL=https://example.test/entry.mjs\n"),
+    );
+    f.write(
+        "alias.mjs",
+        "export default new Error('alias');\n//# sourceMappingURL=alias.mjs.map\n",
+    );
+    f.write("alias.mjs.map", &map.replace("original.ts", "alias.ts"));
+    f.write(
+        "literal.cjs",
+        "module.exports = `\n//# sourceMappingURL=entry.cjs.map\n`;\n",
+    );
+    f.write(
+        "last.cjs",
+        "module.exports = 42; //# sourceMappingURL=missing.map\n//# sourceMappingURL=entry.cjs.map\n",
+    );
+    f.write(
+        "node_modules/pkg/index.js",
+        "module.exports = 42;\n//# sourceMappingURL=../../entry.cjs.map\n",
+    );
+    f.write(
+        "main.mjs",
+        r#"
+        import assert from 'node:assert/strict';
+        import Module, { SourceMap, findSourceMap, getSourceMapsSupport, setSourceMapsSupport } from 'node:module';
+        import { appendFileSync } from 'node:fs';
+        import { fileURLToPath } from 'node:url';
+        const require = Module.createRequire(import.meta.url);
+        const payload = { version: 3, sources: ['original.ts'], names: ['original'], mappings: 'AASEA,C;AACA' };
+        const lengths = [32, 36];
+        const sm = new SourceMap(payload, { lineLengths: lengths });
+        assert.deepStrictEqual(sm.payload, payload);
+        assert.notStrictEqual(sm.payload, payload);
+        assert.deepStrictEqual(sm.lineLengths, lengths);
+        assert.notStrictEqual(sm.lineLengths, lengths);
+        assert.deepStrictEqual(sm.findOrigin(1, 1), {
+          name: 'original', fileName: 'original.ts', lineNumber: 10, columnNumber: 3
+        });
+        assert.deepStrictEqual(sm.findOrigin(1, 2), {});
+        assert.strictEqual(sm.findEntry(1, 5).originalLine, 10);
+        assert.strictEqual(process.versions.modules, String(process.config.variables.node_module_version));
+        assert.strictEqual(getSourceMapsSupport().enabled, true);
+        assert.strictEqual(process.sourceMapsEnabled, true);
+        assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')), undefined);
+
+        setSourceMapsSupport(true);
+        require('pkg');
+        assert.strictEqual(getSourceMapsSupport().nodeModules, false);
+        assert.strictEqual(findSourceMap(require.resolve('pkg')), undefined);
+        const error = require('./entry.cjs');
+        require('./literal.cjs');
+        require('./last.cjs');
+        assert.strictEqual(findSourceMap(require.resolve('./literal.cjs')), undefined);
+        assert.strictEqual(findSourceMap(require.resolve('./last.cjs')).findEntry(0, 0).name, 'original');
+        const esm = new URL('./entry.mjs', import.meta.url);
+        const esmError = (await import(esm.href)).default;
+        const original = new URL('./original.ts', import.meta.url);
+        assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap('https://example.test/entry.mjs'), findSourceMap(esm.href));
+        assert.strictEqual(findSourceMap(require.resolve('./entry.cjs')).findEntry(0, 0).name, 'original');
+        assert.strictEqual(findSourceMap('https://example.test/entry.cjs'), findSourceMap(require.resolve('./entry.cjs')));
+        const alias = new URL('./alias.mjs', import.meta.url);
+        const aliasSource = new URL('./alias.ts', import.meta.url);
+        appendFileSync(fileURLToPath(alias), '//# sourceURL=' + esm.href + '\n');
+        const aliasError = (await import(alias.href)).default;
+        assert.strictEqual(findSourceMap(esm.href).findEntry(0, 0).originalSource, original.href);
+        assert.strictEqual(findSourceMap(alias.href).findEntry(0, 0).originalSource, aliasSource.href);
+        assert.ok(aliasError.stack.includes(fileURLToPath(aliasSource) + ':10:3'), aliasError.stack);
+        assert.ok(error.stack.includes(fileURLToPath(original) + ':10:3)'), error.stack);
+        assert.ok(esmError.stack.includes(fileURLToPath(original) + ':10:3'), esmError.stack);
+        process.setSourceMapsEnabled(false);
+        assert.strictEqual(getSourceMapsSupport().enabled, false);
+        assert.strictEqual(process.sourceMapsEnabled, false);
+        "#,
+    );
+    let output = f.run(&["--enable-source-maps", "main.mjs"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let eval = format!(
+        "console.log(new Error('mapped').stack);\n//# sourceURL=https://example.test/eval.js\n//# sourceMappingURL=data:application/json,{map}"
+    );
+    let output = f.run(&["--enable-source-maps", "-e", &eval]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert!(
+        stdout(&output).contains("https://example.test/original.ts:10:3"),
+        "{}",
+        stdout(&output)
+    );
+    f.write("cli-eval.map", &map.replace("original.ts", "cli-eval.ts"));
+    let eval_with_preload = r#"
+        const assert = require('node:assert/strict');
+        const stack = new Error('eval').stack;
+        const preloadStack = require('./entry.cjs').stack;
+        const map = require('node:module').findSourceMap(require.resolve('./entry.cjs'));
+        assert.ok(stack.includes('cli-eval.ts:10:3'), stack);
+        assert.ok(preloadStack.includes('original.ts:10:3'), preloadStack);
+        assert.ok(map.payload.sources[0].endsWith('/original.ts'));
+        //# sourceURL=./entry.cjs
+        //# sourceMappingURL=cli-eval.map
+    "#;
+    for flag in ["-e", "-pe"] {
+        let output = f.run(&[
+            "--enable-source-maps",
+            "-r",
+            "./entry.cjs",
+            flag,
+            eval_with_preload,
+        ]);
+        assert!(output.status.success(), "{flag}: {}", stderr(&output));
+    }
+}
+
+#[test]
 fn small_node_builtins() {
     let f = Fixture::new();
     f.check(r#"
